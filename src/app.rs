@@ -1,0 +1,80 @@
+//! Application state and the error type every layer reports through.
+//!
+//! One owned struct, no interior mutability. Selection lives in exactly one place so the
+//! sidebar, the sheet and the console cannot disagree. See ADR-5.
+
+use crate::audio::AudioState;
+use crate::ui::chords::ChordUi;
+use crate::ui::console::Console;
+use crate::ui::details::DetailsUi;
+use crate::ui::library::Library;
+use crate::ui::overlays::Overlays;
+use crate::ui::save::SaveMachine;
+use crate::ui::sheet::SheetDoc;
+
+/// What the window is showing. One enum, because every surface reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Selection {
+    #[default]
+    None,
+    Song(uuid::Uuid),
+    Section {
+        song: uuid::Uuid,
+        section: uuid::Uuid,
+    },
+}
+
+/// A user-facing failure. Rendered as a `Callout`, never a panic.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppError {
+    pub kind: ErrorKind,
+    pub detail: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorKind {
+    MicDenied,
+    MicInUse,
+    DiskFull,
+    MissingFile,
+    Store,
+    Export,
+}
+
+/// Focus memory for Finder-style navigation (the row that had focus when a field closed).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FocusMemory {
+    pub last_row: Option<uuid::Uuid>,
+}
+
+pub struct AppState {
+    pub library: Library,
+    pub selection: Selection,
+    pub doc: SheetDoc,
+    pub chords: ChordUi,
+    pub console: Console,
+    pub details: DetailsUi,
+    pub audio: AudioState,
+    pub overlays: Overlays,
+    pub save: SaveMachine,
+    pub error: Option<AppError>,
+    pub focus: FocusMemory,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            library: Library::default(),
+            selection: Selection::None,
+            doc: SheetDoc::default(),
+            chords: ChordUi::default(),
+            console: Console::default(),
+            details: DetailsUi::default(),
+            audio: AudioState::default(),
+            overlays: Overlays::default(),
+            save: SaveMachine::default(),
+            error: None,
+            focus: FocusMemory::default(),
+        }
+    }
+}

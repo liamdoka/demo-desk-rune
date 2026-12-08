@@ -7,9 +7,11 @@ versions sharing a single audio file.
 The port targets [Rune](https://github.com/anomalyco/rune) (Anomaly's GPU-rendered Rust UI framework) and replaces a
 SwiftUI + SwiftData + AVFoundation app of ~6.6k lines.
 
-> **Status: planning complete, implementation not started.** Start at the
-> [port tracker (#3)](https://github.com/liamdoka/demo-desk-rune/issues/3), then take
-> [U00 Foundation (#2)](https://github.com/liamdoka/demo-desk-rune/issues/2).
+> **Status: W0 scaffold landed.** The crate builds, renders headlessly, and has its module skeleton,
+> `AppState`, scene registry and scripts. Next: [U01 spike (#4)](https://github.com/liamdoka/demo-desk-rune/issues/4),
+> [U02 domain (#5)](https://github.com/liamdoka/demo-desk-rune/issues/5),
+> [U07 theme (#10)](https://github.com/liamdoka/demo-desk-rune/issues/10). Tracker:
+> [#3](https://github.com/liamdoka/demo-desk-rune/issues/3).
 
 ## Start here
 

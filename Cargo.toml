@@ -1,0 +1,44 @@
+[package]
+name = "demo-desk"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Music rough-draft assistant — Rune port"
+license = "MIT"
+
+[dependencies]
+# Pinned Rune rev. `dev` is never rewritten; see docs/plan/01-architecture.md ADR-12.
+rune = { git = "https://github.com/anomalyco/rune", rev = "2db19d802aff21b57d92cd106f1931ff0ba22b4d", features = ["tooling", "native-file-dialog"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+time = { version = "0.3", features = ["serde", "formatting", "parsing"] }
+
+# U03 adds: rusqlite (bundled) for the one-time SwiftData import, trash for take deletion.
+
+# Cargo does not inherit [patch.crates-io] from a dependency. Every entry must use the
+# same URL and rev as `rune` above, or the build mixes two copies of the stack.
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "2db19d802aff21b57d92cd106f1931ff0ba22b4d" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "2db19d802aff21b57d92cd106f1931ff0ba22b4d" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "2db19d802aff21b57d92cd106f1931ff0ba22b4d" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "2db19d802aff21b57d92cd106f1931ff0ba22b4d" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "2db19d802aff21b57d92cd106f1931ff0ba22b4d" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "2db19d802aff21b57d92cd106f1931ff0ba22b4d" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "2db19d802aff21b57d92cd106f1931ff0ba22b4d" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "2db19d802aff21b57d92cd106f1931ff0ba22b4d" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "2db19d802aff21b57d92cd106f1931ff0ba22b4d" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+codegen-units = 16
+lto = "thin"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"

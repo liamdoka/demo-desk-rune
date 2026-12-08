@@ -1,0 +1,47 @@
+# Template: copy to .github/workflows/ci.yml when the repo token has `workflow` scope.
+#
+#   gh auth refresh -h github.com -s workflow
+#   mkdir -p .github/workflows && cp ci/ci.yml .github/workflows/ci.yml
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  pins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: scripts/check-pins.sh Cargo.toml
+
+  check:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - run: rustup toolchain install 1.99.1 --component clippy,rustfmt
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked
+
+  screens:
+    # Enable once baselines exist (U15). Screens are artefacts first, gates later.
+    if: false
+    runs-on: macos-15
+    needs: check
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - run: rustup toolchain install 1.99.1
+      - run: cargo build --locked
+      - run: scripts/screens.sh out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screens
+          path: out

@@ -1,0 +1,5 @@
+[dev]
+# Only these paths hot-patch under `rune dev`; keep all view code under src/ui.
+patch = ["src/ui/**/*.rs", "src/theme.rs", "src/main.rs"]
+bin = "demo-desk"
+mode = "restart"

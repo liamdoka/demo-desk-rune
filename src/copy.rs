@@ -1,0 +1,27 @@
+//! Every user-facing string, copied verbatim from the shipped Swift app.
+//!
+//! One module so a copy audit is possible and so parity review can diff strings instead of views.
+
+pub const APP_NAME: &str = "Demo Desk";
+
+pub const EMPTY_LIBRARY_TITLE: &str = "No songs yet";
+pub const EMPTY_LIBRARY_HINT: &str = "Start a draft and it will appear here.";
+pub const NEW_SONG: &str = "New Song";
+
+pub const SONGS_HEADER: &str = "SONGS";
+pub const SECTIONS_HEADER: &str = "SECTIONS";
+pub const ADD_SECTION: &str = "Add section";
+
+pub const RECORD_TAKE: &str = "Record take";
+pub const STOP_RECORDING: &str = "Stop recording";
+pub const SAVE_AS_TAKE: &str = "Save as Take";
+pub const REVERT: &str = "Revert";
+pub const BPM: &str = "BPM";
+
+pub const MIC_DENIED: &str = "Microphone blocked — Enable in System Settings > Privacy to record.";
+pub const OPEN_SETTINGS: &str = "Open Settings";
+pub const MISSING_FILE: &str = "Audio file missing";
+
+pub const UNTITLED_SONG: &str = "Untitled Song";
+pub const UNTITLED_SECTION: &str = "Untitled";
+pub const NOTES_HEADING: &str = "Notes";

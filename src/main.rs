@@ -1,0 +1,107 @@
+//! Demo Desk — a music rough-draft assistant for singer-songwriters.
+//!
+//! Rune port of the macOS SwiftUI app. This crate is organized as one unit per surface; see
+//! `docs/plan/03-work-breakdown.md`. Phase 0 (U00) commits the module skeleton, `AppState`,
+//! `actions`, the scene registry and the scripts; later units fill the bodies.
+#![forbid(unsafe_code)]
+// Scaffold stage: most items are declared for units that have not landed yet.
+// U15 removes this and the dead-code warnings with it.
+#![allow(dead_code)]
+
+mod actions;
+mod app;
+mod audio;
+mod copy;
+mod domain;
+mod keys;
+mod menus;
+mod store;
+mod testsupport;
+mod theme;
+mod ui;
+
+use rune::AppSpec;
+
+use app::AppState;
+
+type Scene = (&'static str, fn(&mut AppState));
+
+/// Every visual state, addressable with `--scene NAME`.
+///
+/// Units add their own scenes by implementing the builder in their module; the registry itself is
+/// owned by Phase 0 so two units never edit this file.
+const SCENES: &[Scene] = &[
+    ("empty", ui::library::scene_empty),
+    ("library", ui::library::scene_library),
+    ("library-archived", ui::library::scene_library_archived),
+    ("sheet", ui::sheet::scene_sheet),
+    ("sheet-empty", ui::sheet::scene_sheet_empty),
+    ("chords", ui::chords::scene_chords),
+    ("console-armed", ui::console::scene_armed),
+    ("console-recording", ui::console::scene_recording),
+    ("console-review", ui::console::scene_review),
+    ("details", ui::details::scene_details),
+    ("error-mic-denied", ui::console::scene_error_mic),
+    ("error-missing-file", ui::console::scene_error_missing),
+    ("theme-swatches", ui::chrome::scene_theme_swatches),
+];
+
+fn main() {
+    rune::set_app_id("liamdoka.demo-desk");
+    rune::run(AppSpec::<AppState> {
+        scenes: SCENES,
+        min_size: Some((1140.0, 640.0)),
+        on_key: Some(keys::on_key),
+        ..AppSpec::new("Demo Desk", (1180.0, 760.0), AppState::default, ui::view)
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SCENES;
+    use crate::app::AppState;
+    use crate::ui;
+    use std::collections::HashSet;
+
+    #[test]
+    fn scene_names_are_unique_and_stable() {
+        let names: HashSet<&str> = SCENES.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names.len(), SCENES.len(), "duplicate scene name");
+        assert!(names.contains("console-review"));
+        assert!(names.contains("chords"));
+    }
+
+    #[test]
+    fn shell_keeps_the_shipped_pane_widths() {
+        let env = rune::Env {
+            system_dark: true,
+            scale: 2.0,
+        };
+        let mut rt = rune::Runtime::new(AppState::default(), ui::view, (1180.0, 760.0), env);
+        rt.frame(0.0);
+
+        let centre = |key: &str| {
+            let Some((x, y)) = rt.find(key) else {
+                panic!("{key} is not mounted");
+            };
+            (x, y)
+        };
+
+        let (sidebar_x, _) = centre("sidebar");
+        let (sheet_x, _) = centre("sheet");
+        let (console_x, _) = centre("console");
+        let (_, strip_y) = centre("strip");
+
+        // 232 | 1 | flexible | 1 | 440 at 1180 wide; the strip is 52 tall at the bottom.
+        assert!(
+            (sidebar_x - 116.0).abs() < 1.0,
+            "sidebar centre {sidebar_x}"
+        );
+        assert!((sheet_x - 486.5).abs() < 1.0, "sheet centre {sheet_x}");
+        assert!(
+            (console_x - 960.0).abs() < 1.0,
+            "console centre {console_x}"
+        );
+        assert!((strip_y - 734.0).abs() < 1.0, "strip centre {strip_y}");
+    }
+}
