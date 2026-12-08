@@ -1,12 +1,410 @@
 //! Keyboard map. U14 owns this.
 //!
-//! Bare keys (Space, Esc, arrows, Return) are capture-guarded: typing always wins. Command
-//! combinations live in the native menu instead.
+//! Bare keys (Space, Esc, arrows, Return, Delete) are capture-guarded: typing always wins. Command
+//! combinations live in the native menu instead ([`crate::menus`]); the one exception is ⌘Z/⇧⌘Z,
+//! whose standard Edit items route the chord through the window as a key, so the app hears it here
+//! after a focused field has had its turn.
+//!
+//! Wiring (owned by `main.rs`, not this file):
+//!
+//! ```ignore
+//! let spec = AppSpec { on_key: Some(keys::on_key), .. };
+//! App::new(spec).on_key_capture(keys::on_key_capture).run();
+//! ```
+//!
+//! Two orders matter and are the reason this module exists (Swift's `firstResponder is NSText`
+//! analogue):
+//!
+//! * **Capture first, typing always.** `on_key_capture` hears every key before the focused field
+//!   can, so every binding starts with [`Tx::text_focused`]. None of these keys is a menu
+//!   equivalent: AppKit would give a menu item the chord before any view.
+//! * **Esc: overlay, then the console.** The topmost surface closes before playback stops; the
+//!   shipped app's Esc only stopped an audition, and closing what is on top is what users reach
+//!   for first.
 
-use rune::{KeyEvent, Tx};
+use rune::{Key, KeyEvent, Mods, TextEdit, Tx};
 
-use crate::app::AppState;
+use crate::actions;
+use crate::app::{AppState, Selection};
+use crate::ui::details::SectionDraft;
 
-pub fn on_key(_s: &mut AppState, _ev: &KeyEvent, _tx: &mut Tx) -> bool {
+/// `AppSpec::on_key`: the unfocused window map (and the focused field's fallback).
+///
+/// Only ⌘Z/⇧⌘Z live here — the standard Edit items are their menu owners, and they route the key
+/// through the window, so this runs only when the focused field did not consume it.
+pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.is_command('z') {
+        return if ev.mods.shift {
+            redo(s, tx)
+        } else {
+            undo(s, tx)
+        };
+    }
     false
+}
+
+/// `App::on_key_capture`: bare keys, before anything with focus sees them.
+pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // Typing always wins. This is the whole reason the map is a capture hook: without it a Space
+    // typed into the lyric sheet would also start playback.
+    if tx.text_focused() {
+        return false;
+    }
+    // A held Space must not toggle the transport at the repeat rate, and a held Delete must not
+    // delete a row per frame.
+    if tx.key_repeat() {
+        return false;
+    }
+    // Bare keys only: ⌘/⌃/⌥ chords belong to the menu (and ⌘Z to `on_key`).
+    if ev.mods != Mods::default() {
+        return false;
+    }
+
+    match &ev.key {
+        // Deliberate fix #4: Space works in Focus Mode. The panes are collapsed, but the
+        // workspace still owns the take; the console strip's own view is not required.
+        Key::Text(text) if text == " " => {
+            actions::toggle_playback(s, tx);
+            true
+        }
+        Key::Escape => {
+            escape(s, tx);
+            true
+        }
+        // Finder-style rename. Counts only when the key would otherwise press nothing: with no
+        // focus at all, or focus in the sidebar's list (the shipped "Return renames the row").
+        Key::Enter if returns_to_list(tx) => rename_selection(s, tx),
+        // Never while typing (guarded above); the confirm rules live in the owning modules.
+        Key::Delete => delete_selection(s, tx),
+        _ => false,
+    }
+}
+
+/// ⌘Z, after the focused field's own history had first refusal.
+///
+/// The order for whoever wires the remaining layers:
+///
+/// 1. **Focused field.** Rune consumes ⌘Z inside a focused `TextEdit` before this runs (its own
+///    bounded history); a text field focused here means it had nothing to undo, and the chord
+///    stays its own.
+/// 2. **Chord lane (U11).** TODO(U11): call the chord log's undo here and return its result. The
+///    chord lane owns chip-attribute history and the selection repair that follows it.
+/// 3. **Document model.** No model-level journal exists yet (takes and sections are immediate
+///    verbs), so nothing is left to undo and the key is left unhandled.
+pub fn undo(s: &mut AppState, tx: &mut Tx) -> bool {
+    history(s, tx, false)
+}
+
+/// ⇧⌘Z, same order as [`undo`].
+pub fn redo(s: &mut AppState, tx: &mut Tx) -> bool {
+    history(s, tx, true)
+}
+
+fn history(s: &mut AppState, tx: &mut Tx, _redo: bool) -> bool {
+    // 1. The field first: never take a ⌘Z a focused editor owns.
+    if tx.text_focused() {
+        return false;
+    }
+    // 2. TODO(U11): `return crate::ui::chords::undo(s, redo);`
+    // 3. No document journal yet.
+    let _ = s;
+    false
+}
+
+/// Esc, first matching: the topmost overlay, then a selected chord chip, then playback.
+fn escape(s: &mut AppState, tx: &mut Tx) {
+    // The overlay layer (`rune_kit::root`) is above every pane: a popover, a confirm dialog.
+    if s.overlays.open.is_some() {
+        s.overlays.close();
+        return;
+    }
+    // U12's in-view console surfaces, when they are not on the overlay layer.
+    if s.console.input_open {
+        s.console.input_open = false;
+        return;
+    }
+    if s.console.menu_take.take().is_some() {
+        return;
+    }
+    // A selected chip: Esc deselects (U11 owns the lane's other keys).
+    if s.chords.selected.take().is_some() {
+        return;
+    }
+    actions::stop_playback(s, tx);
+}
+
+/// Return on the selected row: the method the two owning modules already expose.
+fn rename_selection(s: &mut AppState, tx: &mut Tx) -> bool {
+    match s.selection {
+        Selection::Song(id) => {
+            crate::ui::library::begin_rename(s, tx, id);
+            true
+        }
+        Selection::Section { song, section } => {
+            // The section outline belongs to the loaded document; a stale id is a no-op.
+            if !s.doc.song.as_ref().is_some_and(|doc| doc.id == song) {
+                return false;
+            }
+            crate::ui::details::edit_section(s, section);
+            // The editor is the row's rename field, Finder-style: it opens focused.
+            tx.focus("section-title", true);
+            true
+        }
+        Selection::None => false,
+    }
+}
+
+/// Delete the visible subject, through the owning module's verb and its confirm rule.
+///
+/// Precedence: the take open in review (the console is showing it), then the selected section
+/// (a confirm dialog; the domain refuses the last one), then the console's selected take.
+fn delete_selection(s: &mut AppState, _tx: &mut Tx) -> bool {
+    if let Some(review) = s.console.capture.review() {
+        let take = review.take_id;
+        crate::ui::console::delete_take(s, take);
+        return true;
+    }
+
+    if let Selection::Section { song, section } = s.selection
+        && let Some(doc) = s.doc.song.as_ref().filter(|doc| doc.id == song)
+        && let Some(target) = doc.section(section)
+    {
+        // `request_delete_section` acts on the section editor's draft, so stage that section in
+        // it (the same state `edit_section` builds) and let the module raise its confirm.
+        s.details.section = SectionDraft {
+            section: Some(section),
+            kind: target.kind,
+            title: TextEdit::new(target.title.clone()),
+            title_edited: true,
+        };
+        if crate::ui::details::request_delete_section(s) {
+            return true;
+        }
+    }
+
+    if let Some(take) = s.console.selected_take {
+        crate::ui::console::delete_take(s, take);
+        return true;
+    }
+
+    // TODO(U11): a selected chord chip's Delete (clear that chord) belongs to the lane's keymap;
+    // it is deliberately not bound here so this map cannot delete a chord's text behind AT.
+    false
+}
+
+/// Whether Return should be a rename rather than a press on the focused control.
+///
+/// The sidebar list (and nothing focused) is the source list; a focused button keeps Return for
+/// its own activation (`El::press_on_return`).
+fn returns_to_list(tx: &Tx) -> bool {
+    tx.focused().is_none() || tx.focus_within("sidebar-list")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Runtime};
+
+    use super::*;
+    use crate::audio::playback::PlaybackState;
+    use crate::app::ErrorKind;
+    use crate::store::Store;
+    use crate::testsupport::TempRoot;
+    use crate::ui::console::Capture;
+    use crate::ui::overlays::OverlayKey;
+
+    type Harness = Runtime<AppState>;
+
+    /// A headless app with this file's two hooks, the real shell and no poll (so nothing writes).
+    fn runtime(state: AppState) -> Harness {
+        let spec = AppSpec::<AppState> {
+            on_key: Some(on_key),
+            ..AppSpec::new(
+                "Demo Desk",
+                (1180.0, 760.0),
+                AppState::default,
+                crate::ui::shell::view,
+            )
+        };
+        let mut rt = App::new(spec)
+            .init(move || state)
+            .on_key_capture(on_key_capture)
+            .headless_runtime(
+                (1180.0, 760.0),
+                Env {
+                    system_dark: true,
+                    scale: 2.0,
+                },
+            );
+        rt.frame(0.0);
+        rt
+    }
+
+    /// The shipped library scene with `small_song` loaded, a temp store (never the real one) and
+    /// its first take selected, so transport keys have a subject.
+    fn song_state(root: &TempRoot) -> AppState {
+        let mut s = AppState::default();
+        crate::ui::library::scene_library(&mut s);
+        s.console.store = Some(Store::with_root(root.path()));
+        s.console.selected_take = s
+            .doc
+            .song
+            .as_ref()
+            .and_then(|song| song.takes.first().map(|take| take.id));
+        s
+    }
+
+    fn space() -> KeyEvent {
+        KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::default(),
+        }
+    }
+
+    fn escape() -> KeyEvent {
+        KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        }
+    }
+
+    /// Fires a menu item's action, the headless stand-in for pressing its native equivalent
+    /// (AppKit keys cannot be injected in a test; the item and the action are the same pair).
+    fn fire(rt: &mut Harness, title: &str) {
+        let action = crate::menus::command(title)
+            .unwrap_or_else(|| panic!("{title} is a menu item"))
+            .action;
+        rt.update(action);
+        rt.frame(0.0);
+    }
+
+    fn focus_within(rt: &mut Harness, key: &str) -> bool {
+        let mut inside = false;
+        rt.update(|_, tx| inside = tx.focus_within(key));
+        inside
+    }
+
+    #[test]
+    fn space_is_inert_while_typing() {
+        let root = TempRoot::new("keys-space");
+        let mut rt = runtime(song_state(&root));
+
+        // Click the lyric sheet: a text field now has focus.
+        rt.click("lyrics");
+        rt.frame(0.0);
+        let before = rt.state.doc.edit.text.clone();
+
+        rt.key(space());
+        rt.frame(0.0);
+
+        assert_eq!(
+            rt.state.doc.edit.text.len(),
+            before.len() + 1,
+            "the space went into the lyrics"
+        );
+        assert_eq!(
+            rt.state.audio.playback.state(),
+            PlaybackState::Idle,
+            "playback never started"
+        );
+        assert!(
+            rt.state.error.is_none(),
+            "and nothing was auditioned behind the field"
+        );
+
+        // The same key with no field focused is the console's transport. The fixture take's file
+        // does not exist under the temp store, so the audition reports it instead of playing.
+        let mut rt = runtime(song_state(&root));
+        rt.key(space());
+        rt.frame(0.0);
+        assert!(
+            matches!(&rt.state.error, Some(error) if error.kind == ErrorKind::MissingFile),
+            "Space reached the transport"
+        );
+    }
+
+    #[test]
+    fn esc_closes_popover_before_stopping_playback() {
+        let root = TempRoot::new("keys-esc");
+        let mut rt = runtime(song_state(&root));
+
+        // A failed audition is the observable "playback is loaded": `stop()` returns it to Idle.
+        rt.update(|s, _| {
+            let missing = Path::new("/nonexistent-take.m4a");
+            assert!(s.audio.playback.audition(missing, (0.0, 0.0)).is_err());
+        });
+        rt.frame(0.0);
+        assert!(matches!(
+            rt.state.audio.playback.state(),
+            PlaybackState::Failed(_)
+        ));
+
+        rt.update(|s, _| s.overlays.open(OverlayKey::SongDetails));
+        rt.frame(0.0);
+        rt.key(escape());
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.overlays.open, None,
+            "Esc closes the topmost overlay"
+        );
+        assert!(
+            matches!(rt.state.audio.playback.state(), PlaybackState::Failed(_)),
+            "and leaves playback alone"
+        );
+
+        rt.key(escape());
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.audio.playback.state(),
+            PlaybackState::Idle,
+            "the next Esc stops playback"
+        );
+    }
+
+    #[test]
+    fn cmd_r_records_in_focus_mode() {
+        let root = TempRoot::new("keys-record");
+        let mut s = song_state(&root);
+        assert!(crate::ui::shell::set_focus_mode(&mut s, true));
+        let mut rt = runtime(s);
+
+        fire(&mut rt, "Record");
+
+        assert!(rt.state.focus_mode, "Record does not leave Focus Mode");
+        assert_eq!(rt.state.console.attempt, 1, "the workspace started a take");
+        assert!(
+            !matches!(rt.state.console.capture, Capture::Armed),
+            "the console pane is collapsed, but the recorder is not idle"
+        );
+    }
+
+    #[test]
+    fn cmd_f_focuses_search() {
+        let root = TempRoot::new("keys-find");
+        let mut rt = runtime(song_state(&root));
+
+        // From the sheet, with the lyric field focused: ⌘F still wins.
+        rt.click("lyrics");
+        rt.frame(0.0);
+        assert!(!focus_within(&mut rt, "song-search"));
+        fire(&mut rt, "Search Songs");
+        assert!(
+            focus_within(&mut rt, "song-search"),
+            "⌘F puts the caret in the library search"
+        );
+
+        // From Focus Mode the sidebar (and the field) is unmounted: ⌘F brings it back, then
+        // focuses it.
+        rt.update(crate::actions::toggle_focus_mode);
+        rt.frame(0.0);
+        assert!(rt.state.focus_mode);
+        assert!(
+            !focus_within(&mut rt, "song-search"),
+            "the sidebar is collapsed"
+        );
+        fire(&mut rt, "Search Songs");
+        assert!(!rt.state.focus_mode, "Search leaves Focus Mode");
+        assert!(focus_within(&mut rt, "song-search"));
+    }
 }

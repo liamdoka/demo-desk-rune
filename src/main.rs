@@ -3,7 +3,10 @@
 //! Rune port of the macOS SwiftUI app. This crate is organized as one unit per surface; see
 //! `docs/plan/03-work-breakdown.md`. Phase 0 (U00) commits the module skeleton, `AppState`,
 //! `actions`, the scene registry and the scripts; later units fill the bodies.
-#![forbid(unsafe_code)]
+// `deny`, not `forbid`: U05's native capture bridge is the one module allowed to declare its
+// AudioToolbox/CoreAudio FFI, and it opts in with `#![allow(unsafe_code)]` at `src/audio/native`.
+// Everywhere else `deny` is identical to `forbid` (see also `[lints.rust]` in Cargo.toml).
+#![deny(unsafe_code)]
 // Tests may unwrap; production code may not (see `[lints.clippy]` in Cargo.toml).
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 // Scaffold stage: most items are declared for units that have not landed yet.
@@ -70,10 +73,15 @@ fn main() {
     // The handle lets background work (scan, save, migration) land state on the UI thread.
     let app = rune::App::new(spec);
     let handle = app.handle();
+    let app = menus::items().into_iter().fold(app, rune::App::menu_item);
     app.init(move || AppState {
         handle: Some(handle.clone()),
         ..AppState::default()
     })
+    // Required: our custom items replace the default bar, so the standard Edit menu (Undo,
+    // Redo, Cut, Copy, Paste) must be installed explicitly for field-level editing.
+    .standard_menus()
+    .on_key_capture(keys::on_key_capture)
     .on_close(crate::ui::save::on_close)
     .on_quit(crate::ui::save::on_quit)
     .on_close_request(crate::ui::save::on_close_request)
