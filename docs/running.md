@@ -66,6 +66,19 @@ is the stress scene; normal songs stay sub-millisecond per keystroke.
 
 ## Release
 
+Run it as a real app (local, sandbox + microphone):
+
+```sh
+scripts/release-mac.sh --local        # host-arch build, signed with your Apple Development identity
+open "dist/Demo Desk.app"
+```
+
+`--local` applies the sandbox and `audio-input` entitlements but skips notarization, so the app
+prompts for the microphone and shares the Swift app's container (the migration offers to import its
+songs). Use `IDENT="…"` to pin a different identity.
+
+`cargo run` is the fast UI loop, but a bare binary has no bundle: no usage string, no microphone.
+
 Dry run (no credentials, signs nothing):
 
 ```sh
