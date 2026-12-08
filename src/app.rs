@@ -48,6 +48,9 @@ pub struct FocusMemory {
 }
 
 pub struct AppState {
+    /// UI-thread handle for background work that must land state (`update_if`).
+    /// Injected once in `main`; `None` in tests and scenes.
+    pub handle: Option<rune::AppHandle<AppState>>,
     pub library: Library,
     pub selection: Selection,
     pub doc: SheetDoc,
@@ -65,6 +68,7 @@ pub struct AppState {
 impl Default for AppState {
     fn default() -> Self {
         Self {
+            handle: None,
             library: Library::default(),
             selection: Selection::None,
             doc: SheetDoc::default(),

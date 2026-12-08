@@ -49,12 +49,21 @@ const SCENES: &[Scene] = &[
 
 fn main() {
     rune::set_app_id("liamdoka.demo-desk");
-    rune::run(AppSpec::<AppState> {
+    let spec = AppSpec::<AppState> {
         scenes: SCENES,
         min_size: Some((1140.0, 640.0)),
         on_key: Some(keys::on_key),
         ..AppSpec::new("Demo Desk", (1180.0, 760.0), AppState::default, ui::view)
-    });
+    };
+
+    // The handle lets background work (scan, save, migration) land state on the UI thread.
+    let app = rune::App::new(spec);
+    let handle = app.handle();
+    app.init(move || AppState {
+        handle: Some(handle.clone()),
+        ..AppState::default()
+    })
+    .run();
 }
 
 #[cfg(test)]
