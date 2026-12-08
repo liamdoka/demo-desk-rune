@@ -724,6 +724,7 @@ name = "demo-desk"
 version = "0.1.0"
 dependencies = [
  "rune",
+ "rune-kit",
  "serde",
  "serde_json",
  "time",
@@ -2840,6 +2841,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-headless"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=2db19d802aff21b57d92cd106f1931ff0ba22b4d#2db19d802aff21b57d92cd106f1931ff0ba22b4d"
+dependencies = [
+ "rune",
+]
+
+[[package]]
 name = "rune-image"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=2db19d802aff21b57d92cd106f1931ff0ba22b4d#2db19d802aff21b57d92cd106f1931ff0ba22b4d"
@@ -2863,6 +2872,18 @@ dependencies = [
 name = "rune-justify"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=2db19d802aff21b57d92cd106f1931ff0ba22b4d#2db19d802aff21b57d92cd106f1931ff0ba22b4d"
+
+[[package]]
+name = "rune-kit"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=2db19d802aff21b57d92cd106f1931ff0ba22b4d#2db19d802aff21b57d92cd106f1931ff0ba22b4d"
+dependencies = [
+ "icu_normalizer",
+ "rune",
+ "rune-headless",
+ "rune-motion",
+ "unicode-segmentation",
+]
 
 [[package]]
 name = "rune-media"

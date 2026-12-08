@@ -9,6 +9,7 @@ license = "MIT"
 [dependencies]
 # Pinned Rune rev. `dev` is never rewritten; see docs/plan/01-architecture.md ADR-12.
 rune = { git = "https://github.com/anomalyco/rune", rev = "2db19d802aff21b57d92cd106f1931ff0ba22b4d", features = ["tooling", "native-file-dialog"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "2db19d802aff21b57d92cd106f1931ff0ba22b4d", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
