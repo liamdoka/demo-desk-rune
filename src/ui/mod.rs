@@ -19,5 +19,9 @@ use rune::{Cx, El};
 use crate::app::AppState;
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    // The swatch page is a scene-only view; it short-circuits the shell when the scene sets it.
+    if let Some(page) = chrome::swatches(s, cx) {
+        return page;
+    }
     shell::view(s, cx)
 }
