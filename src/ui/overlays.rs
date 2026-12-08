@@ -1,16 +1,378 @@
-//! Overlay layer: one popover at a time, plus dialogs and toasts. U08 owns this.
+//! Overlay layer: one popover at a time, a blocking dialog, confirms and toasts. U08 owns this.
+//!
+//! Overlays mount above the shell through [`rune_kit::root`] so they escape every clipping pane
+//! (`SplitView`'s panes are clipped). The layer is a frame-scoped `Vec<El>`: `ui::view` only sees
+//! `&AppState`, so [`layer`] builds the vector here and hands it to `root`; the typed helpers
+//! below push into it, and [`Overlays`] keeps only the request state that survives frames.
+//!
+//! Escape and click-outside dismissal come from the components themselves (`Popover` needs
+//! `Kit::popover_escape`, which the shell's kit sets; `Dialog` always closes on Escape when it has
+//! an `on_close`). One popover exists at a time; a dialog is modal and blocks the window.
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+use rune::{El, col, row, text};
+use rune_kit::shell::PaneState;
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Popover, Toast};
+
+use crate::app::AppState;
+use crate::ui::chrome;
+
+/// The one open overlay. Popover keys and confirm keys share the enum so a unit opens either with
+/// [`Overlays::open`]; [`OverlayKey::is_confirm`] picks the component.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverlayKey {
     SongDetails,
     SectionEditor,
     AddChord,
     InputMix,
+    More,
     ConfirmArchive,
     ConfirmDeleteSection,
 }
 
-#[derive(Default)]
+impl OverlayKey {
+    /// Element-key prefix for this overlay (`song-details-content`, `confirm-archive-dialog`, …).
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::SongDetails => "song-details",
+            Self::SectionEditor => "section-editor",
+            Self::AddChord => "add-chord",
+            Self::InputMix => "input-mix",
+            Self::More => "more",
+            Self::ConfirmArchive => "confirm-archive",
+            Self::ConfirmDeleteSection => "confirm-delete-section",
+        }
+    }
+
+    /// The element a popover anchors to. These are the toolbar buttons and the pane controls that
+    /// raise the overlay, so the floating surface points at what the user pressed.
+    pub fn anchor(self) -> &'static str {
+        match self {
+            Self::SongDetails => "toolbar-details",
+            Self::SectionEditor => "library-add-section",
+            Self::AddChord => "toolbar-add-chord",
+            Self::InputMix => "console-input",
+            Self::More => "toolbar-more",
+            Self::ConfirmArchive | Self::ConfirmDeleteSection => "sidebar",
+        }
+    }
+
+    /// The popover or dialog title.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::SongDetails => "Song details",
+            Self::SectionEditor => "Section",
+            Self::AddChord => "Add Chord",
+            Self::InputMix => "Input & Mix",
+            Self::More => "More",
+            Self::ConfirmArchive => "Archive song?",
+            Self::ConfirmDeleteSection => "Delete section?",
+        }
+    }
+
+    /// True for the confirms, which render as a modal [`Dialog`] rather than a popover.
+    pub fn is_confirm(self) -> bool {
+        matches!(self, Self::ConfirmArchive | Self::ConfirmDeleteSection)
+    }
+
+    /// The confirm's primary button label.
+    fn accept_label(self) -> &'static str {
+        match self {
+            Self::ConfirmDeleteSection => "Delete",
+            _ => "Archive",
+        }
+    }
+
+    /// The confirm's body line.
+    fn message(self) -> &'static str {
+        match self {
+            Self::ConfirmDeleteSection => "Its lyrics and chords are deleted with it.",
+            _ => "It leaves the library but stays on disk.",
+        }
+    }
+}
+
+/// A toast waiting in the region.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToastNote {
+    pub id: u64,
+    pub text: String,
+}
+
+/// The overlay requests plus the shell's pane state.
+///
+/// `AppState` is a Phase-0 file and its field list is fixed (ADR-5), so U08's two `PaneState`s live
+/// here: `SplitView`'s resize grips write them on every drag, which means they must be state, not
+/// values rebuilt per frame. They are named for the panes, not for overlays.
 pub struct Overlays {
+    /// The one open popover or confirm dialog.
     pub open: Option<OverlayKey>,
+    /// Toast requests, oldest first.
+    pub toasts: Vec<ToastNote>,
+    /// The 232 pt library pane (`220…320`).
+    pub sidebar_pane: PaneState,
+    /// The 440 pt console pane (`400…460`).
+    pub console_pane: PaneState,
+    next_toast: u64,
+}
+
+impl Default for Overlays {
+    fn default() -> Self {
+        Self {
+            open: None,
+            toasts: Vec::new(),
+            sidebar_pane: PaneState::new(232.0).range(220.0, 320.0),
+            console_pane: PaneState::new(440.0).range(400.0, 460.0),
+            next_toast: 0,
+        }
+    }
+}
+
+impl Overlays {
+    /// Opens `key`, replacing whatever was up (one popover at a time).
+    pub fn open(&mut self, key: OverlayKey) {
+        self.open = Some(key);
+    }
+
+    /// Closes the current popover or dialog.
+    pub fn close(&mut self) {
+        self.open = None;
+    }
+
+    pub fn is_open(&self, key: OverlayKey) -> bool {
+        self.open == Some(key)
+    }
+
+    /// Queues a toast and returns its id, so a later frame can dismiss exactly this one.
+    pub fn toast(&mut self, text: impl Into<String>) -> u64 {
+        let id = self.next_toast;
+        self.next_toast = self.next_toast.wrapping_add(1);
+        self.toasts.push(ToastNote {
+            id,
+            text: text.into(),
+        });
+        id
+    }
+
+    pub fn dismiss_toast(&mut self, id: u64) {
+        self.toasts.retain(|t| t.id != id);
+    }
+
+    /// Pushes the open popover into `layer`: anchored at `anchor`, titled by `key`, with `body`.
+    pub fn popover(&self, k: &Kit, layer: &mut Vec<El>, key: OverlayKey, anchor: &str, body: El) {
+        Popover::new(key.key())
+            .anchor_key(anchor)
+            .title(key.title())
+            .open(true)
+            .min_width(220.0)
+            .on_close(|s: &mut AppState| s.overlays.close())
+            .child(body)
+            .build_overlay(k, layer);
+    }
+
+    /// Pushes a modal dialog into `layer`. Modal, so the window behind it does not take input.
+    pub fn dialog(&self, k: &Kit, layer: &mut Vec<El>, key: OverlayKey, body: El, footer: El) {
+        self.dialog_surface(k, layer, key, body, footer, true);
+    }
+
+    /// [`Self::dialog`] with a choice of whether a press outside dismisses it. A confirm keeps it
+    /// open (`false`): an accidental press beside the dialog must not answer the question.
+    fn dialog_surface(
+        &self,
+        k: &Kit,
+        layer: &mut Vec<El>,
+        key: OverlayKey,
+        body: El,
+        footer: El,
+        click_outside: bool,
+    ) {
+        Dialog::new(key.key(), key.title())
+            .open(true)
+            .fit()
+            .width(360.0)
+            .click_outside(click_outside)
+            .on_close(|s: &mut AppState| s.overlays.close())
+            .child(body)
+            .footer(footer)
+            .build(k, layer);
+    }
+
+    /// Pushes `key` as a confirm dialog: Cancel and Escape dismiss it, and the primary button runs
+    /// [`accept`]. A press outside does not answer it (an accident must not archive a song).
+    pub fn confirm(&self, k: &Kit, layer: &mut Vec<El>, key: OverlayKey) {
+        let body = col().key(format!("{}-body", key.key())).gap(6.0).child(
+            text(key.message())
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .wrap()
+                .w_full(),
+        );
+        let footer = row()
+            .gap(8.0)
+            .justify_end()
+            .child(
+                Button::new("Cancel")
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut AppState| s.overlays.close())
+                    .build(k)
+                    .key(format!("{}-cancel", key.key())),
+            )
+            .child(
+                Button::new(key.accept_label())
+                    .variant(ButtonVariant::Danger)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut AppState| accept(s, key))
+                    .build(k)
+                    .key(format!("{}-accept", key.key())),
+            );
+        self.dialog_surface(k, layer, key, body, footer, false);
+    }
+
+    /// Pushes the toast region into `layer` when any toast is queued.
+    pub fn toast_region(&self, k: &Kit, layer: &mut Vec<El>) {
+        if self.toasts.is_empty() {
+            return;
+        }
+        let toasts = self.toasts.iter().map(|note| {
+            let id = note.id;
+            Toast::new(format!("toast-{id}"), note.text.clone())
+                .on_close(move |s: &mut AppState| s.overlays.dismiss_toast(id))
+                .build(k)
+        });
+        layer.push(chrome::toast_region(k, toasts));
+    }
+}
+
+/// The frame's overlay layer, for `rune_kit::root(body, layer)`.
+pub fn layer(s: &AppState, k: &Kit) -> Vec<El> {
+    let mut layer = Vec::new();
+    let overlays = &s.overlays;
+    if let Some(key) = overlays.open {
+        if key.is_confirm() {
+            overlays.confirm(k, &mut layer, key);
+        } else {
+            let body = body(s, k, key);
+            overlays.popover(k, &mut layer, key, key.anchor(), body);
+        }
+    }
+    overlays.toast_region(k, &mut layer);
+    layer
+}
+
+/// The body of a popover. Product panels are owned by U11 (`AddChord`), U12 (`InputMix`), U13
+/// (`SongDetails`, `SectionEditor`) and U14 (`More`); until they land the surface is title-only.
+fn body(_s: &AppState, k: &Kit, key: OverlayKey) -> El {
+    chrome::overlay_body(k, key.key())
+}
+
+/// Runs a confirm's primary action.
+///
+/// The effect belongs to the unit that raised the dialog — U09 archives a song, U13 deletes a
+/// section — so this closes it and leaves one match arm for that unit to fill; the dialog
+/// plumbing (labels, footer, focus, Escape) is not duplicated.
+pub fn accept(s: &mut AppState, key: OverlayKey) {
+    s.overlays.close();
+    match key {
+        OverlayKey::ConfirmArchive | OverlayKey::ConfirmDeleteSection => {
+            // TODO(U09, U13): perform the archive / delete here.
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+    fn runtime(state: AppState) -> Runtime<AppState> {
+        let env = Env {
+            system_dark: true,
+            scale: 2.0,
+        };
+        // `crate::ui::shell::view`, not `ui::view`: the swatch scene's process-global flag is
+        // toggled by another suite and would swap the shell out under these tests.
+        let mut rt = Runtime::new(state, crate::ui::shell::view, (1180.0, 760.0), env);
+        rt.frame(0.0);
+        rt
+    }
+
+    fn escape(rt: &mut Runtime<AppState>) {
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(0.0);
+    }
+
+    #[test]
+    fn popover_opens_and_escape_closes_it() {
+        let mut s = AppState::default();
+        s.overlays.open(OverlayKey::SongDetails);
+        let mut rt = runtime(s);
+
+        assert!(
+            rt.find("song-details-content").is_some(),
+            "the popover surface mounts with the overlay open"
+        );
+        escape(&mut rt);
+        assert_eq!(rt.state.overlays.open, None, "Escape closes the popover");
+        assert!(rt.find("song-details-content").is_none());
+    }
+
+    #[test]
+    fn only_one_popover_is_up_at_a_time() {
+        let mut s = AppState::default();
+        s.overlays.open(OverlayKey::SongDetails);
+        s.overlays.open(OverlayKey::AddChord);
+        let rt = runtime(s);
+
+        assert!(rt.find("add-chord-content").is_some());
+        assert!(
+            rt.find("song-details-content").is_none(),
+            "opening a second popover replaces the first"
+        );
+    }
+
+    #[test]
+    fn confirm_dialog_blocks_the_window_and_escape_dismisses_it() {
+        let mut s = AppState::default();
+        s.overlays.open(OverlayKey::ConfirmArchive);
+        let mut rt = runtime(s);
+
+        assert!(
+            rt.find("confirm-archive-dialog").is_some(),
+            "the confirm dialog mounts"
+        );
+
+        // A press where a toolbar button sits lands on the modal scrim instead, so the button
+        // never fires: the window is blocked while the dialog is up.
+        let (x, y) = match rt.find("toolbar-more") {
+            Some(point) => point,
+            None => panic!("toolbar More is mounted"),
+        };
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.overlays.open,
+            Some(OverlayKey::ConfirmArchive),
+            "a background control cannot open an overlay through the dialog"
+        );
+
+        escape(&mut rt);
+        assert_eq!(rt.state.overlays.open, None, "Escape closes the dialog");
+        assert!(rt.find("confirm-archive-dialog").is_none());
+    }
+
+    #[test]
+    fn toasts_take_an_id_and_dismiss_by_it() {
+        let mut o = Overlays::default();
+        let first = o.toast("Saved");
+        let second = o.toast("Exported");
+        assert_ne!(first, second);
+        o.dismiss_toast(first);
+        assert_eq!(o.toasts.len(), 1);
+        assert_eq!(o.toasts[0].text, "Exported");
+    }
 }

@@ -41,6 +41,7 @@ const SCENES: &[Scene] = &[
     ("console-recording", ui::console::scene_recording),
     ("console-review", ui::console::scene_review),
     ("details", ui::details::scene_details),
+    ("focus", |s| s.focus_mode = true),
     ("error-mic-denied", ui::console::scene_error_mic),
     ("error-missing-file", ui::console::scene_error_missing),
     ("theme-swatches", ui::chrome::scene_theme_swatches),

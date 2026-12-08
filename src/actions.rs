@@ -15,7 +15,9 @@ pub fn export_lyrics(_s: &mut AppState, _tx: &mut Tx) {}
 
 pub fn toggle_record(_s: &mut AppState, _tx: &mut Tx) {}
 
-pub fn toggle_focus_mode(_s: &mut AppState, _tx: &mut Tx) {}
+pub fn toggle_focus_mode(s: &mut AppState, tx: &mut Tx) {
+    crate::ui::shell::toggle_focus_mode(s, tx);
+}
 
 pub fn toggle_playback(_s: &mut AppState, _tx: &mut Tx) {}
 

@@ -3,10 +3,11 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rune::{Cx, El, col, el, row, text};
-use rune_kit::Kit;
+use rune::{Cx, El, Icon, col, el, icon, row, text};
+use rune_kit::{Callout, Kit, ToastRegion};
 
-use crate::app::AppState;
+use crate::app::{AppState, ErrorKind, Selection};
+use crate::copy;
 use crate::domain::SectionKind;
 use crate::theme::{self, metrics, space, type_};
 
@@ -214,6 +215,223 @@ fn kind_slug(kind: SectionKind) -> &'static str {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Shell chrome (U08)
+//
+// The parts every surface shares but Rune does not ship: an empty state, the inline error banner,
+// the hairline rule, the card surface, the section tag and the toast region. All of them read
+// tokens from the app `Kit` and never name a colour or a point size of their own.
+// ---------------------------------------------------------------------------------------------
+
+/// Product icons the shell draws. Rune's kit ships chrome glyphs (close, check, search), not
+/// product icons, so these are app-owned SVGs in the same shape: 16 pt viewBox,
+/// `stroke="currentColor"`, tinted by `El::color`.
+pub mod icons {
+    use rune::Icon;
+
+    /// A beamed music note, for the empty library.
+    pub static SONG: Icon = Icon {
+        name: "demo-desk-song",
+        view: 16.0,
+        body: r#"<path d="M6 11.25V4.5L12.5 3V9" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/><ellipse cx="4.4" cy="11.4" rx="1.7" ry="1.3" fill="currentColor"/><ellipse cx="10.9" cy="9.2" rx="1.7" ry="1.3" fill="currentColor"/>"#,
+    };
+    pub static PLAY: Icon = Icon {
+        name: "demo-desk-play",
+        view: 16.0,
+        body: r#"<path d="M5 3.5L12.5 8L5 12.5Z" fill="currentColor"/>"#,
+    };
+    pub static PAUSE: Icon = Icon {
+        name: "demo-desk-pause",
+        view: 16.0,
+        body: r#"<rect x="4.5" y="3.5" width="2.2" height="9" rx="0.5" fill="currentColor"/><rect x="9.3" y="3.5" width="2.2" height="9" rx="0.5" fill="currentColor"/>"#,
+    };
+    /// An upward arrow out of a tray, for Export.
+    pub static EXPORT: Icon = Icon {
+        name: "demo-desk-export",
+        view: 16.0,
+        body: r#"<path d="M8 10.5V2.5M4.75 5.75L8 2.5L11.25 5.75M3 10.5V13.5H13V10.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+    };
+    /// A sharp sign, for Add Chord.
+    pub static CHORD: Icon = Icon {
+        name: "demo-desk-chord",
+        view: 16.0,
+        body: r#"<path d="M6.4 2.5L4.9 13.5M11.6 2.5L10.1 13.5M3 6.2H13M2.6 9.8H12.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/>"#,
+    };
+    /// The overflow ellipsis.
+    pub static MORE: Icon = Icon {
+        name: "demo-desk-more",
+        view: 16.0,
+        body: r#"<circle cx="3.3" cy="8" r="1.15" fill="currentColor"/><circle cx="8" cy="8" r="1.15" fill="currentColor"/><circle cx="12.7" cy="8" r="1.15" fill="currentColor"/>"#,
+    };
+    /// Corner brackets: collapse the side rails for Focus Mode.
+    pub static FOCUS: Icon = Icon {
+        name: "demo-desk-focus",
+        view: 16.0,
+        body: r#"<path d="M2.75 5.5V2.75H5.5M10.5 2.75H13.25V5.5M13.25 10.5V13.25H10.5M5.5 13.25H2.75V10.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+    };
+}
+
+/// One **physical** pixel in layout points at the window's `scale`.
+///
+/// Rune lays out in points and paints at `scale`, so `1 / scale` is exactly one device pixel: a
+/// true hairline at 2×, and a normal 1 pt rule at 1×.
+pub fn physical(scale: f32) -> f32 {
+    if scale.is_finite() && scale > 0.0 {
+        1.0 / scale
+    } else {
+        1.0
+    }
+}
+
+/// A horizontal hairline rule (one physical pixel) in the separator colour.
+pub fn hairline(k: &Kit, scale: f32) -> El {
+    el().role("separator")
+        .w_full()
+        .h(physical(scale))
+        .fill(k.c.border_muted)
+}
+
+/// A vertical hairline rule (one physical pixel) between two panes.
+pub fn vline(k: &Kit, scale: f32) -> El {
+    el().role("separator")
+        .w(physical(scale))
+        .h_full()
+        .fill(k.c.border_muted)
+}
+
+/// The console/details card surface: raised fill, rounded, one hairline ring, the console inset.
+pub fn card_surface(k: &Kit, body: El) -> El {
+    col()
+        .w_full()
+        .radius(k.radius.lg)
+        .fill(k.c.surface_raised_base)
+        .border(metrics::HAIRLINE, k.c.border_base)
+        .padding(metrics::CONSOLE_PAD)
+        .child(body)
+}
+
+/// A section's colour tick and title, as the console and details headers show it.
+pub fn section_tag(k: &Kit, dark: bool, kind: SectionKind, title: &str) -> El {
+    row()
+        .gap(space::S2)
+        .center_y()
+        .child(
+            el().w(metrics::SECTION_TICK_W)
+                .h(metrics::SECTION_TICK_H)
+                .radius(1.5)
+                .fill(theme::section_color(kind, dark))
+                .a11y_hidden(),
+        )
+        .child(
+            text(title.to_owned())
+                .font(type_::LABEL)
+                .color(k.c.text_base),
+        )
+}
+
+/// What an empty state says and offers.
+pub struct EmptyState<'a> {
+    /// Element key for the whole state.
+    pub key: &'a str,
+    /// A 28 pt leading icon (decorative; the title carries the meaning).
+    pub icon: Option<&'static Icon>,
+    pub title: &'a str,
+    pub hint: &'a str,
+    /// The primary action, usually a `rune_kit::Button`.
+    pub action: Option<El>,
+}
+
+/// Rune has no `EmptyState` component; this is the composition the research calls for
+/// (`col().center()` + icon + title + hint + button).
+pub fn empty_state(k: &Kit, s: EmptyState<'_>) -> El {
+    let mut state = col()
+        .key(s.key.to_owned())
+        .role("group")
+        .label(s.title.to_owned())
+        .grow(1.0)
+        .center()
+        .items_center()
+        .gap(space::S2)
+        .padding(metrics::SHEET_PAD_H);
+    if let Some(i) = s.icon {
+        state = state.child(icon(i, 28.0).color(k.c.icon_faint).a11y_hidden());
+    }
+    state = state
+        .child(
+            text(s.title.to_owned())
+                .font(k.ty.body_medium)
+                .color(k.c.text_base)
+                .align(rune::Align::Center),
+        )
+        .child(
+            text(s.hint.to_owned())
+                .font(k.ty.text_small)
+                .color(k.c.text_muted)
+                .align(rune::Align::Center)
+                .wrap()
+                .max_w(260.0),
+        );
+    match s.action {
+        Some(action) => state.child(action),
+        None => state,
+    }
+}
+
+/// The inline error banner, fed by [`AppState::error`]. Any unit surfaces a failure by setting the
+/// field; the shell renders it above the player strip with `role="alert"`.
+pub fn error_banner(s: &AppState, k: &Kit) -> Option<El> {
+    let error = s.error.as_ref()?;
+    let (title, description) = match error.kind {
+        ErrorKind::MicDenied => (copy::MIC_DENIED.to_owned(), error.detail.clone()),
+        ErrorKind::MissingFile => (copy::MISSING_FILE.to_owned(), error.detail.clone()),
+        ErrorKind::MicInUse | ErrorKind::DiskFull | ErrorKind::Store | ErrorKind::Export => {
+            (error.detail.clone(), String::new())
+        }
+    };
+    let mut callout = Callout::danger().title(title).role("alert");
+    if !description.is_empty() {
+        callout = callout.description(description);
+    }
+    Some(
+        row()
+            .key("error-banner")
+            .w_full()
+            .px(space::S3)
+            .py(space::S1)
+            .child(callout.build(k).w_full()),
+    )
+}
+
+/// The toolbar's principal title: the selected song's name, else the untitled placeholder.
+///
+/// TODO(U09): read the projection's own accessor once the store scan owns `Library`; the id
+/// lookup below is the shell's only dependency on the scaffold shape.
+pub fn song_title(s: &AppState) -> String {
+    let id = match s.selection {
+        Selection::Song(id) => Some(id),
+        Selection::Section { song, .. } => Some(song),
+        Selection::None => None,
+    };
+    id.and_then(|id| s.library.songs.iter().find(|row| row.id == id))
+        .map(|row| row.name.clone())
+        .unwrap_or_else(|| copy::UNTITLED_SONG.to_owned())
+}
+
+/// The body slot of an overlay whose product panel a later unit fills (U11–U14). Empty rather
+/// than placeholder copy, so no surface ships a string outside `copy.rs`.
+pub fn overlay_body(_k: &Kit, key: &str) -> El {
+    col().key(format!("{key}-body")).w(220.0)
+}
+
+/// The toast region: bottom-trailing, one column, mounted as an overlay.
+pub fn toast_region(k: &Kit, toasts: impl IntoIterator<Item = El>) -> El {
+    let mut region = ToastRegion::new();
+    for toast in toasts {
+        region = region.toast(toast);
+    }
+    region.build(k)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,5 +499,66 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("theme-swatches").is_some());
         SWATCHES.store(false, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn hairline_is_one_device_pixel_at_any_scale() {
+        assert_eq!(physical(1.0), 1.0);
+        assert_eq!(physical(2.0), 0.5);
+        assert_eq!(physical(0.0), 1.0, "a zero scale cannot divide");
+        assert_eq!(physical(f32::NAN), 1.0);
+    }
+
+    #[test]
+    fn empty_state_renders_icon_title_hint_and_action() {
+        fn view(_s: &AppState, _cx: &mut Cx<AppState>) -> El {
+            let k = theme::kit(true);
+            empty_state(
+                k,
+                EmptyState {
+                    key: "library-empty",
+                    icon: Some(&icons::SONG),
+                    title: copy::EMPTY_LIBRARY_TITLE,
+                    hint: copy::EMPTY_LIBRARY_HINT,
+                    action: Some(el().key("library-new-song").size(60.0, 20.0)),
+                },
+            )
+        }
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(AppState::default(), view, (232.0, 500.0), env);
+        rt.frame(0.0);
+        for key in ["library-empty", "library-new-song"] {
+            assert!(rt.find(key).is_some(), "{key} is not mounted");
+        }
+    }
+
+    #[test]
+    fn error_banner_maps_state_to_the_shipped_copy() {
+        let k = theme::kit(true);
+        assert!(
+            error_banner(&AppState::default(), k).is_none(),
+            "no error, no banner"
+        );
+
+        let s = AppState {
+            error: Some(crate::app::AppError {
+                kind: ErrorKind::MicDenied,
+                detail: String::new(),
+            }),
+            ..AppState::default()
+        };
+        assert!(error_banner(&s, k).is_some());
+
+        let s = AppState {
+            error: Some(crate::app::AppError {
+                kind: ErrorKind::Store,
+                detail: "Could not write song.json".to_owned(),
+            }),
+            ..AppState::default()
+        };
+        assert!(error_banner(&s, k).is_some());
     }
 }
