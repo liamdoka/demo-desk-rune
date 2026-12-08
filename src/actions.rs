@@ -43,8 +43,8 @@ pub fn stop_playback(s: &mut AppState, _tx: &mut Tx) {
     s.audio.playback.stop();
 }
 
-pub fn add_chord(_s: &mut AppState, _tx: &mut Tx) {
-    // U11 opens the Add Chord popover.
+pub fn add_chord(s: &mut AppState, tx: &mut Tx) {
+    crate::ui::chords::add_chord(s, tx);
 }
 
 pub fn find_in_library(_s: &mut AppState, tx: &mut Tx) {

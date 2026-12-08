@@ -71,7 +71,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(chrome::hairline(k, scale).key("strip-rule"))
         .child(strip(s, k));
 
-    rune_kit::root(body, overlays::layer(s, k))
+    let mut layer = overlays::layer(s, k);
+    layer.extend(crate::ui::chords::layer(s, cx));
+    rune_kit::root(body, layer)
 }
 
 /// The app kit plus the shell's overlay behaviours.

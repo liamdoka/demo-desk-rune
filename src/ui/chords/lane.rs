@@ -1,0 +1,712 @@
+//! Chord geometry and painting: character positions, the lane strip, chips, section rules and
+//! take flags.
+//!
+//! Geometry is the U01 verdict B shape. A chip's painted x comes from the keyed
+//! `TextHighlight`'s layout rect; a drag target and a pre-set snap use the same
+//! `measure(prefix)` arithmetic the spike validated (worst error 0.008 pt on a proportional
+//! field). Nothing here reshapes text: highlights, overlines and line widgets are paint/layout
+//! decorations.
+
+use rune::text::measure;
+use rune::{Color, Cx, El, TextHighlight, TextStyle, col, el, row, text};
+
+use crate::app::AppState;
+use crate::domain::format_duration;
+use crate::theme::{self, metrics};
+
+use super::DragState;
+
+/// The display-only anchor character U10 materialises before an empty section line.
+const ANCHOR: char = '\u{200b}';
+/// Paint-only chip vpad (the highlight leaves room above/below the glyphs).
+const CHIP_VPAD: f32 = 2.5;
+/// The shipped collision pad, in points.
+pub(super) const COLLISION_PAD: f32 = 2.0;
+
+/// One paragraph and the line it belongs to. Paragraph indices are global (`\n`-delimited),
+/// while chord offsets are relative to the line's lyrics.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LineSlot {
+    pub paragraph: usize,
+    pub section: usize,
+    pub local: usize,
+    pub start: usize,
+    pub end: usize,
+    pub lyrics_start: usize,
+}
+
+pub(super) fn paragraph_starts(text: &str) -> Vec<usize> {
+    let mut starts = Vec::new();
+    let mut at = 0usize;
+    for line in text.split('\n') {
+        starts.push(at);
+        at += line.len() + 1;
+    }
+    starts
+}
+
+pub(super) fn line_slots(s: &AppState) -> Vec<LineSlot> {
+    let Some(song) = s.doc.song.as_ref() else {
+        return Vec::new();
+    };
+    let text = &s.doc.edit.text;
+    let starts = paragraph_starts(text);
+    let mut slots = Vec::new();
+    let mut paragraph = 0usize;
+    for (section_index, section) in song.sections.iter().enumerate() {
+        for (local, _line) in section.lines.iter().enumerate() {
+            let Some(&start) = starts.get(paragraph) else {
+                return slots;
+            };
+            let end = starts
+                .get(paragraph + 1)
+                .map(|next| next.saturating_sub(1))
+                .unwrap_or(text.len())
+                .min(text.len())
+                .max(start);
+            let lyrics_start = if text
+                .get(start..end)
+                .is_some_and(|line| line.starts_with(ANCHOR))
+            {
+                start + ANCHOR.len_utf8()
+            } else {
+                start
+            };
+            slots.push(LineSlot {
+                paragraph,
+                section: section_index,
+                local,
+                start,
+                end,
+                lyrics_start,
+            });
+            paragraph += 1;
+        }
+    }
+    slots
+}
+
+pub(super) fn slot_for(s: &AppState, paragraph: usize) -> Option<LineSlot> {
+    line_slots(s)
+        .into_iter()
+        .find(|slot| slot.paragraph == paragraph)
+}
+
+pub(super) fn section_of_paragraph(s: &AppState, paragraph: usize) -> Option<usize> {
+    slot_for(s, paragraph).map(|slot| slot.section)
+}
+
+pub(super) fn local_of_paragraph(s: &AppState, paragraph: usize) -> Option<usize> {
+    slot_for(s, paragraph).map(|slot| slot.local)
+}
+
+pub(super) fn line_text<'a>(text: &'a str, slot: &LineSlot) -> &'a str {
+    text.get(slot.lyrics_start..slot.end).unwrap_or("")
+}
+
+pub(super) fn paragraph_of_byte(text: &str, byte: usize) -> usize {
+    let byte = byte.min(text.len());
+    text[..byte].bytes().filter(|b| *b == b'\n').count()
+}
+
+fn char_at(text: &str, at: usize) -> Option<(usize, usize)> {
+    let ch = text.get(at..)?.chars().next()?;
+    Some((at, ch.len_utf8()))
+}
+
+/// Absolute byte of `chord`'s character in the sheet text. A chord at (or past) the end rides the
+/// last character, matching the shipped `min(offset, count - 1)`.
+pub(super) fn chord_abs(
+    text: &str,
+    slot: &LineSlot,
+    chord: &crate::domain::Chord,
+) -> Option<usize> {
+    let line = line_text(text, slot);
+    if line.is_empty() {
+        return None;
+    }
+    let mut rel = (chord.at as usize).min(line.len().saturating_sub(1));
+    while rel > 0 && !line.is_char_boundary(rel) {
+        rel -= 1;
+    }
+    let _ = char_at(line, rel)?;
+    Some(slot.lyrics_start + rel)
+}
+
+/// Byte range of the chord's character in the sheet text.
+pub(super) fn chord_range(
+    text: &str,
+    slot: &LineSlot,
+    chord: &crate::domain::Chord,
+) -> Option<std::ops::Range<usize>> {
+    let line = line_text(text, slot);
+    if line.is_empty() {
+        return None;
+    }
+    let mut rel = (chord.at as usize).min(line.len().saturating_sub(1));
+    while rel > 0 && !line.is_char_boundary(rel) {
+        rel -= 1;
+    }
+    let (_, len) = char_at(line, rel)?;
+    let start = slot.lyrics_start + rel;
+    Some(start..start + len)
+}
+
+/// Painted chip width: the label in mono bold 10 plus the shipped 4 pt inset on each side.
+pub(super) fn chip_width(name: &str) -> f32 {
+    measure(name, &[], theme::type_::MONO_CHIP, None).0 + metrics::CHIP_INSET * 2.0
+}
+
+/// X of a chip whose character starts at byte `rel` of `line`, in field points.
+pub(super) fn chip_x(line: &str, rel: usize) -> f32 {
+    let at = rel.min(line.len());
+    let at = if line.is_char_boundary(at) {
+        at
+    } else {
+        let mut at = at;
+        while at > 0 && !line.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    };
+    let prefix = &line[..at];
+    if prefix.is_empty() {
+        // Rune's measurer reports a minimum run for the empty string; a line start is x 0.
+        0.0
+    } else {
+        measure(prefix, &[], theme::type_::BODY, None).0
+    }
+}
+
+fn rect(chip_x: f32, name: &str) -> (f32, f32) {
+    let width = chip_width(name);
+    (chip_x, chip_x + width)
+}
+
+/// A candidate slot is free when the chip fits inside the line and its bounds expanded by the
+/// 2 pt collision pad do not intersect another chip. `exclude` is the chord's own index during a
+/// move or a rename.
+pub(super) fn is_placement_free(
+    s: &AppState,
+    line: usize,
+    at: u32,
+    name: &str,
+    exclude: isize,
+    field_width: f32,
+) -> bool {
+    let Some(slot) = slot_for(s, line) else {
+        return false;
+    };
+    let text = &s.doc.edit.text;
+    let lyrics = line_text(text, &slot);
+    let rel = at as usize;
+    if rel >= lyrics.len() || !lyrics.is_char_boundary(rel) {
+        return false;
+    }
+    if char_at(lyrics, rel).is_none() {
+        return false;
+    }
+    let (x, right) = rect(chip_x(lyrics, rel), name);
+    if field_width.is_finite() && right > field_width {
+        return false;
+    }
+    let Some(section) = s
+        .doc
+        .song
+        .as_ref()
+        .and_then(|song| song.sections.get(slot.section))
+    else {
+        return false;
+    };
+    let Some(target) = section.lines.get(slot.local) else {
+        return false;
+    };
+    for (index, other) in target.chords.iter().enumerate() {
+        if index as isize == exclude {
+            continue;
+        }
+        let Some(other_abs) = chord_range(text, &slot, other) else {
+            continue;
+        };
+        let other_rel = other_abs.start - slot.lyrics_start;
+        let (other_x, other_right) = rect(chip_x(lyrics, other_rel), &other.name);
+        let other_left = other_x - COLLISION_PAD;
+        let other_right = other_right + COLLISION_PAD;
+        if x < other_right && other_left < right {
+            return false;
+        }
+    }
+    true
+}
+
+/// The nearest free character by chip centre X inside `line`. Returns an absolute byte.
+pub(super) fn nearest_free(
+    s: &AppState,
+    line: usize,
+    lyrics: &str,
+    pointer_rel: usize,
+    name: &str,
+    exclude: isize,
+    field_width: f32,
+) -> Option<usize> {
+    let slot = slot_for(s, line)?;
+    let pointer = chip_x(lyrics, pointer_rel);
+    let mut best: Option<(f32, usize)> = None;
+    for (rel, _) in lyrics.char_indices() {
+        if rel >= lyrics.len()
+            || !is_placement_free(s, line, rel as u32, name, exclude, field_width)
+        {
+            continue;
+        }
+        let distance = (chip_x(lyrics, rel) - pointer).abs();
+        if best.is_none_or(|(best_distance, _)| distance < best_distance) {
+            best = Some((distance, rel));
+        }
+    }
+    best.map(|(_, rel)| slot.lyrics_start + rel)
+}
+
+// --- painting ---------------------------------------------------------------
+
+pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El {
+    if s.doc.song.is_none() {
+        return field;
+    }
+    let dark = cx.system_dark();
+    let composing = s.doc.edit.is_composing();
+    let field_rect = cx.layout("lyrics");
+    let field_x = field_rect.map(|rect| rect[0]).unwrap_or(0.0);
+    let field_y = field_rect.map(|rect| rect[1]).unwrap_or(0.0);
+    let field_width = field_rect.map(|rect| rect[2]).unwrap_or(0.0);
+    let slots = line_slots(s);
+    let text = s.doc.edit.text.as_str();
+
+    // A press in the text clears the chip selection. Selection changes cover clicks and caret
+    // moves without overriding the field's own press handling.
+    field = field.on_input_selection(|s: &mut AppState, _tx| {
+        s.chords.selected = None;
+        s.chords.hover_line = None;
+    });
+
+    // Chip paint (the keyed highlights) and the transparent section anchors.
+    if !composing {
+        for slot in &slots {
+            let Some(section) = s
+                .doc
+                .song
+                .as_ref()
+                .and_then(|song| song.sections.get(slot.section))
+            else {
+                continue;
+            };
+            let Some(line) = section.lines.get(slot.local) else {
+                continue;
+            };
+            for (index, chord) in line.chords.iter().enumerate() {
+                let Some(range) = chord_range(text, slot, chord) else {
+                    continue;
+                };
+                if hide_dragged(s, slot.paragraph, index) {
+                    continue;
+                }
+                let selected = s.chords.selected == Some((slot.paragraph, index));
+                let ring = if selected {
+                    theme::accent(dark)
+                } else {
+                    theme::kit(dark).c.border_muted
+                };
+                let highlight = TextHighlight::new(range, theme::chip_bg(dark))
+                    .ring(ring, if selected { metrics::FOCUS_RING } else { 1.0 })
+                    .pad(metrics::CHIP_INSET)
+                    .radius(metrics::CHIP_RADIUS)
+                    .vpad(CHIP_VPAD)
+                    .key(format!("chord-{}-{index}", slot.paragraph));
+                field = field.text_highlight(highlight);
+            }
+        }
+        for (anchor_index, anchor) in s.doc.anchors.iter().enumerate() {
+            let Some(slot) = slots.iter().find(|slot| slot.paragraph == anchor.line) else {
+                continue;
+            };
+            if slot.start >= slot.end {
+                continue;
+            }
+            let len = text
+                .get(slot.start..slot.end)
+                .and_then(|line| line.chars().next())
+                .map(char::len_utf8)
+                .unwrap_or(1);
+            field = field.text_highlight(
+                TextHighlight::new(slot.start..slot.start + len, Color::TRANSPARENT)
+                    .pad(0.0)
+                    .radius(0.0)
+                    .vpad(0.0)
+                    .key(format!("section-{anchor_index}")),
+            );
+        }
+    }
+
+    // The lane. A pill is a real element with press/drag handlers; its x is the keyed
+    // highlight's layout x, so wrapping, scrolling and display transforms are automatically
+    // accounted for.
+    let mut overlay = col().key("chord-decor").w_full();
+    let mut top = el().key("chord-top-lane").w_full().h(0.0);
+
+    for slot in &slots {
+        let Some(section) = s
+            .doc
+            .song
+            .as_ref()
+            .and_then(|song| song.sections.get(slot.section))
+        else {
+            continue;
+        };
+        let Some(line) = section.lines.get(slot.local) else {
+            continue;
+        };
+        if line.chords.is_empty() {
+            continue;
+        }
+        let kind = section.kind;
+        let color = theme::section_color(kind, dark);
+        let selected_here = s
+            .chords
+            .selected
+            .is_some_and(|(line, _)| line == slot.paragraph);
+        let active = selected_here || s.chords.hover_line == Some(slot.paragraph);
+
+        let mut strip = row().w_full().h(metrics::LANE_OFFSET);
+        if active {
+            let rail_y = (metrics::CHIP_H - 1.0) * 0.5;
+            let rail = el()
+                .absolute(
+                    0.0,
+                    if slot.paragraph == 0 {
+                        rail_y - metrics::LANE_OFFSET
+                    } else {
+                        rail_y
+                    },
+                )
+                .w(if field_width > 0.0 { field_width } else { 0.0 })
+                .h(1.0)
+                .fill(color.alpha(metrics::RAIL_HOVER));
+            if slot.paragraph == 0 {
+                top = top.child(rail);
+            } else {
+                strip = strip.child(rail);
+            }
+        }
+        for (index, chord) in line.chords.iter().enumerate() {
+            if composing || hide_dragged(s, slot.paragraph, index) {
+                continue;
+            }
+            let key = format!("chord-{}-{index}", slot.paragraph);
+            let Some(rect) = cx.layout(&key) else {
+                // The first frame has no highlight layout yet; the next sees it.
+                continue;
+            };
+            let x = rect[0] - field_x;
+            let selected = s.chords.selected == Some((slot.paragraph, index));
+            if slot.paragraph == 0 {
+                let y = (metrics::LANE_OFFSET - metrics::CHIP_H) * 0.5 - metrics::LANE_OFFSET;
+                top = top.child(pill(slot.paragraph, index, chord, x, y, selected, dark));
+            } else {
+                let y = (metrics::LANE_OFFSET - metrics::CHIP_H) * 0.5;
+                strip = strip.child(pill(slot.paragraph, index, chord, x, y, selected, dark));
+            }
+        }
+
+        if slot.paragraph == 0 {
+            // The top lane is a zero-height overlay above the field; its pills paint into the
+            // field's top padding, matching `chipMinY` in the shipped style.
+        } else {
+            // A lane opens above the line: anchor at the previous paragraph's newline.
+            let at = slot.start.saturating_sub(1);
+            let paragraph = slot.paragraph;
+            field = field.line_widget(
+                at,
+                metrics::LANE_OFFSET,
+                strip.on_hover_change(move |s: &mut AppState, inside: bool, _tx: &mut rune::Tx| {
+                    if inside {
+                        s.chords.hover_line = Some(paragraph);
+                    } else if s.chords.hover_line == Some(paragraph) {
+                        s.chords.hover_line = None;
+                    }
+                }),
+            );
+        }
+    }
+
+    overlay = overlay.child(top).child(field);
+
+    // Section rules and take flags are absolute in the sheet content, from the keyed anchor's
+    // unscrolled layout. The wrapper shares the field's origin, so subtracting the field origin
+    // gives the absolute child's local point.
+    // Rune's `LineFill` paints a band the height of the line; the shipped rule is a 1 pt
+    // hairline plus a 28×2 segment, so both are absolute shapes placed from the same keyed
+    // section anchor the flag uses.
+    if !composing && field_width > 0.0 {
+        let hairline = theme::kit(dark).c.border_base;
+        for (anchor_index, anchor) in s.doc.anchors.iter().enumerate() {
+            let Some(rect) = cx.layout(&format!("section-{anchor_index}")) else {
+                continue;
+            };
+            let x = rect[0] - field_x;
+            let y = rect[1] - field_y - metrics::RULE_OFFSET;
+            let color = theme::section_color(anchor.kind, dark);
+            overlay = overlay
+                .child(
+                    el().key(format!("section-hairline-{anchor_index}"))
+                        .absolute(0.0, y)
+                        .w(field_width)
+                        .h(1.0)
+                        .fill(hairline),
+                )
+                .child(
+                    el().key(format!("section-rule-{anchor_index}"))
+                        .absolute(x, y + 1.0)
+                        .w(metrics::RULE_W)
+                        .h(metrics::RULE_H)
+                        .radius(1.0)
+                        .fill(color),
+                );
+        }
+    }
+
+    if take_flag_visible(field_width) {
+        let Some(song) = s.doc.song.as_ref() else {
+            return overlay;
+        };
+        for (section_index, flag) in take_flags(s) {
+            let Some(section) = song.sections.get(section_index) else {
+                continue;
+            };
+            let Some(anchor_index) = s
+                .doc
+                .anchors
+                .iter()
+                .position(|anchor| anchor.id == section.id)
+            else {
+                continue;
+            };
+            let Some(rect) = cx.layout(&format!("section-{anchor_index}")) else {
+                continue;
+            };
+            let x = field_width - metrics::TAKE_FLAG_TRAILING;
+            let y = rect[1] - field_y - 4.0;
+            overlay = overlay.child(take_flag(flag, section_index, x, y, dark));
+        }
+    }
+
+    overlay
+}
+
+fn hide_dragged(s: &AppState, line: usize, index: usize) -> bool {
+    s.chords
+        .drag
+        .as_ref()
+        .is_some_and(|drag| drag.moved && drag.line == line && drag.index == index)
+}
+
+fn pill(
+    line: usize,
+    index: usize,
+    chord: &crate::domain::Chord,
+    x: f32,
+    y: f32,
+    selected: bool,
+    dark: bool,
+) -> El {
+    let name = chord.name.clone();
+    let width = chip_width(&name);
+    let accent = theme::accent(dark);
+    let mut chip = row()
+        .key(format!("chord-pill-{line}-{index}"))
+        .absolute(x, y)
+        .w(width)
+        .h(metrics::CHIP_H)
+        .items_center()
+        .justify_center()
+        .radius(metrics::CHIP_RADIUS)
+        .fill(theme::chip_bg(dark))
+        .cursor(rune::Cursor::Grab);
+    if selected {
+        chip = chip.border(metrics::FOCUS_RING, accent);
+    }
+    chip = chip
+        .on_press_tx(move |s: &mut AppState, _tx| {
+            s.chords.selected = Some((line, index));
+            s.chords.hover_line = Some(line);
+            s.chords.editing = None;
+        })
+        .on_double_press_tx(move |s: &mut AppState, tx| {
+            super::begin_edit(s, line, index, None, tx);
+        })
+        .on_drag({
+            let drag_name = name.clone();
+            move |s: &mut AppState, drag: &mut rune::Drag, tx: &mut rune::Tx| {
+                super::editor::drag_chip(s, line, index, &drag_name, drag, tx);
+            }
+        })
+        .on_secondary_press(move |s: &mut AppState, point, _tx| {
+            s.chords.selected = Some((line, index));
+            s.chords.context = Some(super::ContextState { line, index, point });
+        })
+        .on_hover_change(move |s: &mut AppState, inside: bool, _tx| {
+            if inside {
+                s.chords.hover_line = Some(line);
+            } else if s.chords.hover_line == Some(line) {
+                s.chords.hover_line = None;
+            }
+        })
+        .on_key(move |s: &mut AppState, ev, tx| super::on_key(s, ev, tx))
+        .child(
+            text(&name)
+                .font(theme::type_::MONO_CHIP)
+                .color(theme::kit(dark).c.text_base),
+        );
+    chip
+}
+
+/// Whether the take flag fits: below 600 pt the sheet has no right margin to speak of.
+pub(super) fn take_flag_visible(width: f32) -> bool {
+    width >= metrics::TAKE_FLAG_MIN_W
+}
+
+struct TakeFlag {
+    name: String,
+    duration: String,
+    is_main: bool,
+}
+
+/// The flag for each section that has a take: the stored main take if it starts there, else the
+/// earliest-created take in that section.
+fn take_flags(s: &AppState) -> Vec<(usize, TakeFlag)> {
+    let Some(song) = s.doc.song.as_ref() else {
+        return Vec::new();
+    };
+    let mut flags = Vec::new();
+    for (index, section) in song.sections.iter().enumerate() {
+        let main = song
+            .main_take
+            .and_then(|id| song.takes.iter().find(|take| take.id == id))
+            .filter(|take| take.section == Some(section.id));
+        let take = main.or_else(|| {
+            song.takes
+                .iter()
+                .filter(|take| take.section == Some(section.id))
+                .min_by(|left, right| {
+                    left.created_at
+                        .cmp(&right.created_at)
+                        .then(left.number.cmp(&right.number))
+                        .then(left.id.cmp(&right.id))
+                })
+        });
+        let Some(take) = take else {
+            continue;
+        };
+        flags.push((
+            index,
+            TakeFlag {
+                name: format!("take {}", take.number),
+                duration: format_duration(take.effective_duration()),
+                is_main: Some(take.id) == song.main_take,
+            },
+        ));
+    }
+    flags
+}
+
+fn take_flag(flag: TakeFlag, section: usize, x: f32, y: f32, dark: bool) -> El {
+    let kit = theme::kit(dark);
+    let (width, height) = metrics::TAKE_FLAG;
+    let accent = if flag.is_main {
+        theme::record_red(dark)
+    } else {
+        kit.c.text_muted
+    };
+    let name_style = if flag.is_main {
+        TextStyle::new(10.5, 600.0)
+    } else {
+        TextStyle::new(10.5, 400.0)
+    };
+    let mut card = row()
+        .key(format!("take-flag-{section}"))
+        .absolute(x, y)
+        .w(width)
+        .h(height)
+        .radius(metrics::TAKE_FLAG_RADIUS)
+        .fill(if flag.is_main {
+            theme::record_red(dark).alpha(0.06)
+        } else {
+            Color::TRANSPARENT
+        })
+        .border(1.0, kit.c.border_muted)
+        .child(
+            el().w(metrics::TAKE_FLAG_ACCENT_W)
+                .h(height)
+                .radius(1.0)
+                .fill(accent),
+        );
+    let mut heading = row().gap(4.0).items_center();
+    if flag.is_main {
+        heading = heading.child(
+            text("MAIN")
+                .font(TextStyle::new(7.5, 700.0))
+                .color(theme::record_red(dark))
+                .px(3.0)
+                .h(11.0)
+                .radius(2.0)
+                .fill(theme::record_red(dark).alpha(0.12)),
+        );
+    }
+    heading = heading.child(text(flag.name).font(name_style).color(kit.c.text_base));
+    let body = col()
+        .grow(1.0)
+        .px(8.0)
+        .py(4.0)
+        .gap(1.0)
+        .child(heading)
+        .child(
+            text(flag.duration)
+                .font(theme::type_::mono(8.5, 400.0))
+                .color(kit.c.text_muted),
+        );
+    card = card.child(body);
+    card
+}
+
+/// A drag ghost's absolute rect for the overlay layer.
+pub(super) fn ghost(s: &AppState, dark: bool) -> Option<El> {
+    let drag: &DragState = s.chords.drag.as_ref()?;
+    if !drag.moved {
+        return None;
+    }
+    let width = chip_width(&drag.name);
+    let invalid = drag.target.is_none();
+    let outline = if invalid {
+        theme::record_red(dark)
+    } else {
+        theme::accent(dark)
+    };
+    Some(
+        row()
+            .key("chord-drag-ghost")
+            .absolute(
+                drag.point[0] - width * 0.5,
+                drag.point[1] - metrics::CHIP_H * 0.5,
+            )
+            .w(width)
+            .h(metrics::CHIP_H)
+            .items_center()
+            .justify_center()
+            .radius(metrics::CHIP_RADIUS)
+            .fill(theme::chip_bg(dark).alpha(0.9))
+            .border(1.0, outline)
+            .child(
+                text(&drag.name)
+                    .font(theme::type_::MONO_CHIP)
+                    .color(theme::kit(dark).c.text_base),
+            ),
+    )
+}

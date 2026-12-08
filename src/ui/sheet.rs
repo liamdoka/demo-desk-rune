@@ -517,7 +517,7 @@ fn rebuild(song: &mut Song, next_lines: &[&str]) {
 ///
 /// The shell calls this where its `sheet_pane` placeholder is; [`standalone`] is the same view as
 /// a `fn(&AppState, &mut Cx<AppState>) -> El` for tests.
-pub fn view(s: &AppState, _cx: &mut Cx<AppState>, k: &Kit) -> El {
+pub fn view(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
     // The flat-main hairlines sit on the pane's shared edges (1 pt each), so the sheet insets past
     // them exactly as the shell's placeholder does.
     let pane = col()
@@ -570,6 +570,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, k: &Kit) -> El {
                 }),
         );
     }
+
+    let field = crate::ui::chords::decorate(s, cx, field);
 
     let body = col()
         .key("sheet-body")

@@ -45,6 +45,10 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// `App::on_key_capture`: bare keys, before anything with focus sees them.
 pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // A selected chord chip owns its keys even while the sheet has focus (nudge, edit, clear).
+    if crate::ui::chords::on_key(s, ev, tx) {
+        return true;
+    }
     // Typing always wins. This is the whole reason the map is a capture hook: without it a Space
     // typed into the lyric sheet would also start playback.
     if tx.text_focused() {
@@ -105,9 +109,12 @@ fn history(s: &mut AppState, tx: &mut Tx, _redo: bool) -> bool {
     if tx.text_focused() {
         return false;
     }
-    // 2. TODO(U11): `return crate::ui::chords::undo(s, redo);`
+    // 2. Chord lane: chips have their own small log (`Set`/`Clear`/`Move`).
+    if crate::ui::chords::undo(s, tx) {
+        return true;
+    }
     // 3. No document journal yet.
-    let _ = s;
+    let _ = (s, _redo);
     false
 }
 
@@ -207,8 +214,8 @@ mod tests {
     use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Runtime};
 
     use super::*;
-    use crate::audio::playback::PlaybackState;
     use crate::app::ErrorKind;
+    use crate::audio::playback::PlaybackState;
     use crate::store::Store;
     use crate::testsupport::TempRoot;
     use crate::ui::console::Capture;
@@ -290,8 +297,12 @@ mod tests {
         let root = TempRoot::new("keys-space");
         let mut rt = runtime(song_state(&root));
 
-        // Click the lyric sheet: a text field now has focus.
-        rt.click("lyrics");
+        // Focus the sheet directly: a click at the field's centre can land on a chord chip,
+        // which deliberately takes the next printable key as an edit prefill.
+        rt.update(|s, tx| {
+            s.chords.selected = None;
+            tx.focus("lyrics", false);
+        });
         rt.frame(0.0);
         let before = rt.state.doc.edit.text.clone();
 
