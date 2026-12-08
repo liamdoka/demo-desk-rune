@@ -1,0 +1,22 @@
+# Rust
+/target/
+**/target/
+Cargo.lock.bak
+
+# Rune / app artifacts
+/out/
+/dist/
+/rune.toml.bak
+*.part
+
+# Spikes (keep the source, not the builds)
+spike/*/target/
+spike/*/Cargo.lock
+
+# macOS
+.DS_Store
+*.xcuserstate
+
+# Editors
+.idea/
+.vscode/
