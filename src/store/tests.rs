@@ -1,0 +1,866 @@
+//! Store behaviour, one test per promise.
+//!
+//! Every test writes into its own [`TempRoot`]; nothing touches the real Application Support
+//! folder, the real Trash is only reached through the deliberate deletion tests, and the
+//! SwiftData fixture is built with `rusqlite` from the schema verified against the live store.
+
+use std::collections::hash_map::DefaultHasher;
+use std::fs;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, params};
+use time::{Duration, OffsetDateTime};
+use uuid::Uuid;
+
+use crate::domain::{
+    Chord, Line, SectionKind, Song, SongId, Take, TakeId, format_timestamp, parse_timestamp,
+};
+use crate::testsupport::TempRoot;
+
+use super::migrate::CORE_DATA_EPOCH;
+use super::{Prefs, Store, StoreError, paths};
+
+// --- helpers ----------------------------------------------------------------
+
+fn ok<T>(result: Result<T, StoreError>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(err) => panic!("store error: {err}"),
+    }
+}
+
+fn at(unix: i64) -> OffsetDateTime {
+    OffsetDateTime::from_unix_timestamp(unix).unwrap_or(OffsetDateTime::UNIX_EPOCH)
+}
+
+fn uid(value: u128) -> Uuid {
+    Uuid::from_u128(value)
+}
+
+fn store_for(temp: &TempRoot) -> Store {
+    Store::with_root(temp.path().join("Songs"))
+}
+
+fn write_file(path: &Path, bytes: &[u8]) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .unwrap_or_else(|err| panic!("mkdir {}: {err}", parent.display()));
+    }
+    fs::write(path, bytes).unwrap_or_else(|err| panic!("write {}: {err}", path.display()));
+}
+
+fn read_file(path: &Path) -> Vec<u8> {
+    fs::read(path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()))
+}
+
+fn sample_song(id: SongId, name: &str, created: OffsetDateTime) -> Song {
+    let mut song = Song::new(id, name, format_timestamp(created));
+    if let Some(section) = song.sections.first_mut() {
+        section.lines.push(Line {
+            lyrics: "one two".to_string(),
+            chords: vec![Chord::new(4, "G")],
+        });
+    }
+    song
+}
+
+fn sample_take(id: TakeId, number: u16, file: &str) -> Take {
+    Take {
+        id,
+        section: None,
+        section_snapshot: "Verse 1".to_string(),
+        number,
+        created_at: format_timestamp(at(1_800_000_000)),
+        file: file.to_string(),
+        duration: 42.5,
+        trim_start: 0.0,
+        trim_end: 0.0,
+    }
+}
+
+// --- documents --------------------------------------------------------------
+
+#[test]
+fn save_load_round_trip() {
+    let temp = TempRoot::new("store-roundtrip");
+    let store = store_for(&temp);
+    let mut song = sample_song(uid(1), "Half Light", at(1_700_000_000));
+    let take = sample_take(uid(900), 1, "Takes/Take_1_2026-11-30T12-16-07.m4a");
+    song.takes.push(take);
+    song.main_take = Some(uid(900));
+
+    ok(store.create(&song));
+    assert!(store.song_file(song.id).is_file());
+    assert!(store.takes_dir(song.id).is_dir());
+
+    let loaded = ok(store.load(song.id));
+    assert_eq!(loaded, song);
+    assert_eq!(loaded.sections[0].lines[0].chords, vec![Chord::new(4, "G")]);
+}
+
+#[test]
+fn create_is_idempotent_over_an_existing_audio_folder() {
+    let temp = TempRoot::new("store-create");
+    let store = store_for(&temp);
+    let song = sample_song(uid(2), "Existing", at(1_700_000_000));
+    // The Swift library already has the folder and the audio before the import runs.
+    write_file(&store.take_path(song.id, "Takes/Take_1.m4a"), b"audio");
+
+    ok(store.create(&song));
+    ok(store.create(&song));
+
+    assert!(store.take_path(song.id, "Takes/Take_1.m4a").is_file());
+    assert_eq!(ok(store.load(song.id)), song);
+}
+
+#[test]
+fn write_atomic_survives_partial_write() {
+    let temp = TempRoot::new("store-atomic");
+    let store = store_for(&temp);
+    let song = sample_song(uid(3), "Before", at(1_700_000_000));
+    ok(store.create(&song));
+    let path = store.song_file(song.id);
+    let before = read_file(&path);
+
+    // A crash between create and rename leaves a half-written temp beside the document.
+    let leftover = path.with_file_name(format!(".song.json.{}.99.tmp", std::process::id()));
+    write_file(&leftover, br#"{"schema":1,"id":"3"#);
+
+    // The old document still wins, for load and for the scan.
+    assert_eq!(ok(store.load(song.id)), song);
+    assert_eq!(read_file(&path), before);
+    assert_eq!(ok(store.scan()).len(), 1);
+
+    // A real save replaces it atomically and leaves no temp of its own behind.
+    let mut edited = song.clone();
+    edited.name = "After".to_string();
+    ok(store.save(&edited));
+    assert_eq!(ok(store.load(song.id)).name, "After");
+
+    let docs = fs::read_dir(store.song_dir(song.id))
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    assert_eq!(docs.iter().filter(|name| name.contains(".tmp")).count(), 1);
+    assert!(leftover.exists(), "sweep, not save, removes a foreign temp");
+}
+
+#[test]
+fn scan_is_tolerant_of_a_corrupt_file() {
+    let temp = TempRoot::new("store-scan");
+    let store = store_for(&temp);
+    ok(store.create(&sample_song(uid(11), "Older", at(1_700_000_000))));
+    ok(store.create(&sample_song(uid(12), "Newer", at(1_760_000_000))));
+
+    let corrupt = store.song_dir(uid(13));
+    write_file(&corrupt.join(paths::SONG_FILE), b"{ this is not json");
+    // A folder with audio but no document is an orphan; the sweep quarantines it.
+    write_file(&store.take_path(uid(14), "Takes/orphan.m4a"), b"audio");
+    // Not a song folder.
+    write_file(&store.root().join("Backup").join("keep"), b"keep");
+
+    let report = ok(store.scan_report());
+    assert_eq!(report.songs.len(), 2);
+    assert_eq!(report.songs[0].name, "Newer");
+    assert_eq!(report.songs[1].name, "Older");
+    assert_eq!(report.songs[0].section_count, 1);
+    assert_eq!(report.skipped.len(), 2);
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|problem| problem.reason.contains("invalid document")),
+        "{:?}",
+        report.skipped
+    );
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|problem| problem.reason.contains("orphan")),
+        "{:?}",
+        report.skipped
+    );
+    assert_eq!(ok(store.scan()).len(), 2);
+}
+
+#[test]
+fn scan_of_a_missing_root_is_empty_not_an_error() {
+    let temp = TempRoot::new("store-scan-missing");
+    let store = store_for(&temp);
+    assert!(ok(store.scan()).is_empty());
+    assert_eq!(ok(store.scan_report()).skipped, Vec::new());
+}
+
+#[test]
+fn archive_sets_the_timestamp_without_touching_audio() {
+    let temp = TempRoot::new("store-archive");
+    let store = store_for(&temp);
+    let song = sample_song(uid(21), "Archive me", at(1_700_000_000));
+    ok(store.create(&song));
+    write_file(&store.take_path(song.id, "Takes/Take_1.m4a"), b"audio");
+
+    let stamp = format_timestamp(at(1_800_000_000));
+    ok(store.archive(song.id, stamp.clone()));
+
+    let loaded = ok(store.load(song.id));
+    assert_eq!(loaded.archived_at, Some(stamp));
+    assert!(store.take_path(song.id, "Takes/Take_1.m4a").is_file());
+}
+
+#[test]
+fn prepare_part_makes_the_folder_and_clears_a_stale_recording() {
+    let temp = TempRoot::new("store-part");
+    let store = store_for(&temp);
+    let song = sample_song(uid(33), "Record", at(1_700_000_000));
+    ok(store.create(&song));
+    write_file(&store.part_path(song.id), b"stale");
+
+    let path = ok(store.prepare_part(song.id));
+
+    assert_eq!(path, store.part_path(song.id));
+    assert!(store.part_dir(song.id).is_dir());
+    assert!(!path.exists(), "a stale part is removed before recording");
+}
+
+#[test]
+fn prune_missing_takes_changes_the_projection_only() {
+    let temp = TempRoot::new("store-prune");
+    let store = store_for(&temp);
+    let mut song = sample_song(uid(31), "Prune", at(1_700_000_000));
+    song.takes.push(sample_take(uid(311), 1, "Takes/here.m4a"));
+    song.takes.push(sample_take(uid(312), 2, "Takes/gone.m4a"));
+    ok(store.create(&song));
+    write_file(&store.take_path(song.id, "Takes/here.m4a"), b"audio");
+
+    let mut projection = ok(store.load(song.id));
+    assert_eq!(store.prune_missing_takes(&mut projection), 1);
+    assert_eq!(projection.takes.len(), 1);
+    // Nothing rewritten: the document still has both rows.
+    assert_eq!(ok(store.load(song.id)).takes.len(), 2);
+}
+
+// --- housekeeping -----------------------------------------------------------
+
+#[test]
+fn sweep_removes_part_and_quarantines_orphans() {
+    let temp = TempRoot::new("store-sweep");
+    let store = store_for(&temp);
+    let now = at(1_800_000_000);
+
+    let mut song = sample_song(uid(41), "Sweep", now - Duration::days(1));
+    song.takes.push(sample_take(uid(411), 1, "Takes/here.m4a"));
+    song.takes
+        .push(sample_take(uid(412), 2, "Takes/missing.m4a"));
+    ok(store.create(&song));
+    write_file(&store.take_path(song.id, "Takes/here.m4a"), b"audio");
+    let document_before = read_file(&store.song_file(song.id));
+
+    // Crash leftovers: a recording and a half-written document temp.
+    write_file(&store.part_path(song.id), b"partial recording");
+    write_file(
+        &store
+            .song_file(song.id)
+            .with_file_name(format!(".song.json.{}.7.tmp", std::process::id())),
+        br#"{"schema":1"#,
+    );
+
+    // Audio with no document.
+    write_file(&store.take_path(uid(42), "Takes/keep.m4a"), b"orphan audio");
+    // Not songs: the backup folder and the marker are left alone.
+    let backup = temp.path().join("Backup");
+    write_file(&backup.join("DemoDeskV2.store.1"), b"backup");
+    write_file(&temp.path().join("migrated-v2.json"), b"{}");
+
+    let report = store.sweep_at(now);
+
+    assert_eq!(report.parts_deleted, 1, "{report:?}");
+    assert_eq!(report.temp_files_deleted, 1, "{report:?}");
+    assert_eq!(report.orphans_quarantined, 1, "{report:?}");
+    assert_eq!(report.songs_scanned, 1);
+    assert_eq!(report.missing_takes, 1);
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    assert_eq!(report.archived_expired, 0);
+
+    assert!(!store.part_path(song.id).exists());
+    assert!(!store.part_dir(song.id).exists());
+    assert_eq!(read_file(&store.song_file(song.id)), document_before);
+    assert!(store.take_path(song.id, "Takes/here.m4a").is_file());
+
+    assert!(!store.song_dir(uid(42)).exists());
+    assert!(
+        store
+            .root()
+            .join(paths::ORPHAN_DIR)
+            .join(paths::song_name(uid(42)))
+            .join("Takes/keep.m4a")
+            .is_file()
+    );
+    assert_eq!(read_file(&backup.join("DemoDeskV2.store.1")), b"backup");
+    assert!(temp.path().join("migrated-v2.json").is_file());
+}
+
+#[test]
+fn archive_expires_after_30_days() {
+    let temp = TempRoot::new("store-expiry");
+    let store = store_for(&temp);
+    let now = at(1_800_000_000);
+
+    let mut expired = sample_song(uid(51), "Expired", now - Duration::days(90));
+    expired.archived_at = Some(format_timestamp(now - Duration::days(31)));
+    let mut fresh = sample_song(uid(52), "Fresh", now - Duration::days(40));
+    fresh.archived_at = Some(format_timestamp(now - Duration::days(29)));
+    let active = sample_song(uid(53), "Active", now - Duration::days(80));
+    for song in [&expired, &fresh, &active] {
+        ok(store.create(song));
+    }
+
+    let report = store.sweep_at(now);
+
+    assert_eq!(report.archived_expired, 1, "{report:?}");
+    assert!(!store.song_dir(expired.id).exists());
+    assert!(store.song_file(fresh.id).is_file());
+    assert!(store.song_file(active.id).is_file());
+
+    let rows = ok(store.scan());
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.id != expired.id));
+}
+
+#[test]
+fn delete_take_file_respects_refcount() {
+    let temp = TempRoot::new("store-refcount");
+    let store = store_for(&temp);
+    let mut song = sample_song(uid(61), "Versions", at(1_700_000_000));
+    let file = "Takes/Take_1_2026-11-30T12-16-07.m4a";
+    song.takes.push(sample_take(uid(611), 1, file));
+    song.takes.push(sample_take(uid(612), 2, file));
+    ok(store.create(&song));
+    let path = store.take_path(song.id, file);
+    write_file(&path, b"audio");
+
+    // Deleting one version keeps the shared file.
+    song.takes.retain(|take| take.id != uid(611));
+    ok(store.delete_take_file_if_unreferenced(&song, file));
+    assert!(path.is_file());
+
+    // The last reference trashes it.
+    song.takes.clear();
+    ok(store.delete_take_file_if_unreferenced(&song, file));
+    assert!(!path.exists());
+}
+
+#[test]
+fn delete_take_file_refuses_to_escape_the_song_folder() {
+    let temp = TempRoot::new("store-refcount-escape");
+    let store = store_for(&temp);
+    let song = sample_song(uid(62), "Escape", at(1_700_000_000));
+    ok(store.create(&song));
+    let err = store
+        .delete_take_file_if_unreferenced(&song, "../song.json")
+        .err();
+    assert!(matches!(err, Some(StoreError::Corrupt { .. })), "{err:?}");
+    assert!(store.song_file(song.id).is_file());
+}
+
+// --- prefs ------------------------------------------------------------------
+
+#[test]
+fn prefs_round_trip_the_last_selection_and_display_choices() {
+    let temp = TempRoot::new("store-prefs");
+    let path = temp.path().join("prefs.json");
+    {
+        let mut prefs = Prefs::at(&path);
+        ok(prefs.set_last_song(Some(uid(71))));
+        ok(prefs.set_last_section(Some(uid(72))));
+        ok(prefs.set_channel_mode("mix"));
+        ok(prefs.set_text_size(1.25));
+        ok(prefs.set_focus_mode(true));
+    }
+
+    let prefs = Prefs::at(&path);
+    assert_eq!(prefs.last_song(), Some(uid(71)));
+    assert_eq!(prefs.last_section(), Some(uid(72)));
+    assert_eq!(prefs.channel_mode().as_deref(), Some("mix"));
+    assert!((prefs.text_size().unwrap_or_default() - 1.25).abs() < 1e-6);
+    assert!(prefs.focus_mode());
+
+    let mut prefs = Prefs::at(&path);
+    ok(prefs.set_last_song(None));
+    assert_eq!(Prefs::at(&path).last_song(), None);
+    assert!(Prefs::memory().last_song().is_none());
+}
+
+// --- migration fixture ------------------------------------------------------
+
+const SONG_A: &str = "AB7EA3C8-297D-4AA4-833E-C9F1916CDCED";
+const SONG_B: &str = "945B74E8-04C8-43C9-9379-F91E21685FF9";
+const SECTION_A: &str = "2283C0FB-1767-4593-B0B6-DC5259DFDF14";
+const TAKE_A1: &str = "3C18A5B7-86CE-4D25-AA69-A8647A085B78";
+const TAKE_A2: &str = "11CF55E5-9F71-4060-BBC0-C4A9954D6984";
+const TAKE_B1: &str = "F9D2323B-2ABA-4C81-BA0D-E2486430D560";
+const TAKE_A_FILE: &str = "Takes/Take_5_2026-11-30T12-16-07.m4a";
+
+fn uuid_of(text: &str) -> Uuid {
+    Uuid::parse_str(text).unwrap_or_default()
+}
+
+fn song_a_id() -> Uuid {
+    uuid_of(SONG_A)
+}
+
+fn song_b_id() -> Uuid {
+    uuid_of(SONG_B)
+}
+
+fn core(unix: i64) -> f64 {
+    (unix - CORE_DATA_EPOCH) as f64
+}
+
+const FIXTURE_SCHEMA: &str = "
+CREATE TABLE ZSONGRECORD ( Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, Z_OPT INTEGER, ZBPM INTEGER,
+    ZCAPO INTEGER, ZCREATEDAT TIMESTAMP, ZDELETEDAT TIMESTAMP, ZKEYSIGNATURE VARCHAR, ZNAME VARCHAR,
+    ZTIMESIGNATURE VARCHAR, ZID BLOB, ZMAINTAKEID BLOB, ZDOCUMENTDATA BLOB );
+CREATE TABLE ZTAKERECORD ( Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, Z_OPT INTEGER, ZNUMBER INTEGER,
+    ZSTARTCHAROFFSET INTEGER, ZSONG INTEGER, ZCREATEDAT TIMESTAMP, ZDURATION FLOAT, ZTRIMEND FLOAT,
+    ZTRIMSTART FLOAT, ZRELATIVEPATH VARCHAR, ZSTARTSECTIONSNAPSHOT VARCHAR, ZID BLOB,
+    ZSTARTSECTIONID BLOB );
+";
+
+/// Song A: emoji lyrics with a chord *after* the emoji (UTF-16 offset 3 → byte 5), two takes
+/// sharing one file, a section id and a main take.
+fn document_a() -> String {
+    format!(
+        r#"{{"notes":"Capo 3 · half-time","sections":[{{"lines":[{{"lyrics":"🎸 la","chords":[{{"offset":0,"name":"C"}},{{"offset":3,"name":"E/B"}}]}},{{"lyrics":"oh","chords":[]}}],"type":"Pre-Chorus","title":"Chorus 1","id":"{SECTION_A}"}}]}}"#
+    )
+}
+
+/// Song B: archived, one empty-customs document with a single Verse.
+fn document_b() -> String {
+    r#"{"notes":"","sections":[{"lines":[{"lyrics":"Hello","chords":[]}],"type":"Verse","title":"Verse 1","id":"7E392615-A4AA-4BC4-8155-4C9F03EF59F7"}]}"#.to_string()
+}
+
+fn seed(conn: &Connection) {
+    conn.execute_batch(FIXTURE_SCHEMA)
+        .unwrap_or_else(|err| panic!("fixture schema: {err}"));
+
+    let take_a1 = uuid_of(TAKE_A1);
+    conn.execute(
+        "INSERT INTO ZSONGRECORD (Z_PK, Z_ENT, Z_OPT, ZBPM, ZCAPO, ZCREATEDAT, ZDELETEDAT, \
+             ZKEYSIGNATURE, ZNAME, ZTIMESIGNATURE, ZID, ZMAINTAKEID, ZDOCUMENTDATA) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        params![
+            1,
+            1,
+            1,
+            88,
+            3,
+            core(1_794_000_000),
+            None::<f64>,
+            "G",
+            "Emoji Song",
+            "4/4",
+            song_a_id().as_bytes().to_vec(),
+            take_a1.as_bytes().to_vec(),
+            document_a().into_bytes(),
+        ],
+    )
+    .unwrap_or_else(|err| panic!("fixture song A: {err}"));
+
+    conn.execute(
+        "INSERT INTO ZSONGRECORD (Z_PK, Z_ENT, Z_OPT, ZBPM, ZCAPO, ZCREATEDAT, ZDELETEDAT, \
+             ZKEYSIGNATURE, ZNAME, ZTIMESIGNATURE, ZID, ZMAINTAKEID, ZDOCUMENTDATA) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        params![
+            2,
+            1,
+            1,
+            Option::<i64>::None,
+            Option::<i64>::None,
+            core(1_796_000_000),
+            core(1_790_000_000),
+            Option::<String>::None,
+            "Archived Song",
+            "4/4",
+            song_b_id().as_bytes().to_vec(),
+            Option::<Vec<u8>>::None,
+            document_b().into_bytes(),
+        ],
+    )
+    .unwrap_or_else(|err| panic!("fixture song B: {err}"));
+
+    let section_a = uuid_of(SECTION_A);
+    let takes = [
+        (
+            15,
+            5,
+            1,
+            1_796_000_000,
+            12.5,
+            1.0,
+            11.0,
+            TAKE_A_FILE,
+            "Chorus 1",
+            TAKE_A1,
+            Some(section_a),
+        ),
+        (
+            16,
+            6,
+            1,
+            1_796_100_000,
+            12.5,
+            2.0,
+            0.0,
+            TAKE_A_FILE,
+            "Chorus 1",
+            TAKE_A2,
+            Some(section_a),
+        ),
+        (
+            20,
+            1,
+            2,
+            1_796_200_000,
+            80.0,
+            0.0,
+            0.0,
+            "Takes/Take_1_2026-11-30T11-39-56.m4a",
+            "Verse 1",
+            TAKE_B1,
+            None,
+        ),
+    ];
+    for (pk, number, song, created, duration, trim_start, trim_end, file, snapshot, id, section) in
+        takes
+    {
+        conn.execute(
+            "INSERT INTO ZTAKERECORD (Z_PK, Z_ENT, Z_OPT, ZNUMBER, ZSTARTCHAROFFSET, ZSONG, \
+                 ZCREATEDAT, ZDURATION, ZTRIMEND, ZTRIMSTART, ZRELATIVEPATH, \
+                 ZSTARTSECTIONSNAPSHOT, ZID, ZSTARTSECTIONID) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                pk,
+                1,
+                1,
+                number,
+                Some(7_i64),
+                song,
+                core(created),
+                duration,
+                trim_end,
+                trim_start,
+                file,
+                snapshot,
+                uuid_of(id).as_bytes().to_vec(),
+                section.map(|id| id.as_bytes().to_vec()),
+            ],
+        )
+        .unwrap_or_else(|err| panic!("fixture take {pk}: {err}"));
+    }
+}
+
+/// Write `DemoDeskV2.store` where the research says it lives (`<data>/DemoDeskV2.store`).
+fn build_fixture(store: &Store) -> PathBuf {
+    let path = store.data_dir().join(paths::SOURCE_STORE);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap_or_else(|err| panic!("mkdir: {err}"));
+    }
+    let conn = Connection::open(&path).unwrap_or_else(|err| panic!("fixture db: {err}"));
+    seed(&conn);
+    drop(conn);
+    path
+}
+
+/// Same fixture, but the committed rows live in a `-wal` sidecar (the shipped app's journal
+/// mode), copied while the writing connection is still open.
+fn build_fixture_with_wal(store: &Store) -> PathBuf {
+    let scratch = store.data_dir().join("_wal-build");
+    fs::create_dir_all(&scratch).unwrap_or_else(|err| panic!("mkdir: {err}"));
+    let live = scratch.join(paths::SOURCE_STORE);
+    let conn = Connection::open(&live).unwrap_or_else(|err| panic!("fixture db: {err}"));
+    conn.pragma_update(None, "journal_mode", "WAL")
+        .unwrap_or_else(|err| panic!("wal: {err}"));
+    conn.pragma_update(None, "wal_autocheckpoint", 0)
+        .unwrap_or_else(|err| panic!("autocheckpoint: {err}"));
+    seed(&conn);
+
+    let fixture = store.data_dir().join(paths::SOURCE_STORE);
+    for suffix in ["", "-wal", "-shm"] {
+        let from = with_suffix(&live, suffix);
+        if from.is_file() {
+            fs::copy(&from, with_suffix(&fixture, suffix))
+                .unwrap_or_else(|err| panic!("copy {suffix}: {err}"));
+        }
+    }
+    drop(conn);
+    fixture
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+fn checksum(path: &Path) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    fs::read(path).unwrap_or_default().hash(&mut hasher);
+    path.is_file().hash(&mut hasher);
+    hasher.finish()
+}
+
+fn store_checksums(source: &Path) -> Vec<(PathBuf, u64)> {
+    ["", "-wal", "-shm"]
+        .into_iter()
+        .map(|suffix| {
+            let path = with_suffix(source, suffix);
+            (path.clone(), checksum(&path))
+        })
+        .collect()
+}
+
+// --- migration --------------------------------------------------------------
+
+#[test]
+fn migrate_imports_fixture_store() {
+    let temp = TempRoot::new("store-migrate");
+    let store = store_for(&temp);
+    let source = build_fixture(&store);
+    // Audio already on disk, like the shipped library: the import must not move it.
+    write_file(&store.take_path(song_a_id(), TAKE_A_FILE), b"audio");
+
+    let report = ok(store.migrate());
+
+    assert!(!report.already_migrated);
+    assert!(!report.skipped());
+    assert_eq!(report.source.as_deref(), Some(source.as_path()));
+    assert_eq!(report.songs_imported, 2, "{report:?}");
+    assert_eq!(report.takes_imported, 3, "{report:?}");
+    let backup = report.backup.clone().unwrap_or_default();
+    assert!(backup.is_file(), "{}", backup.display());
+    assert!(temp.path().join(paths::MIGRATION_MARKER).is_file());
+    assert!(store.song_dir(song_a_id()).join("song.json").is_file());
+    assert_eq!(
+        read_file(&store.take_path(song_a_id(), TAKE_A_FILE)),
+        b"audio"
+    );
+
+    let song = ok(store.load(song_a_id()));
+    assert_eq!(song.name, "Emoji Song");
+    assert_eq!(song.notes, "Capo 3 · half-time");
+    assert_eq!(song.bpm, Some(88));
+    assert_eq!(song.capo, Some(3));
+    assert_eq!(song.key.as_deref(), Some("G"));
+    assert_eq!(song.time_signature.as_deref(), Some("4/4"));
+    assert_eq!(song.archived_at, None);
+    assert_eq!(song.main_take, Some(uuid_of(TAKE_A1)));
+    assert_eq!(
+        parse_timestamp(&song.created_at).map(|at| at.unix_timestamp()),
+        Some(1_794_000_000)
+    );
+
+    assert_eq!(song.sections.len(), 1);
+    let section = &song.sections[0];
+    assert_eq!(section.id, uuid_of(SECTION_A));
+    assert_eq!(section.kind, SectionKind::PreChorus);
+    assert_eq!(section.title, "Chorus 1");
+    assert_eq!(section.lines.len(), 2);
+    assert_eq!(section.lines[0].lyrics, "🎸 la");
+    // UTF-16 offset 3 is after the emoji + space; UTF-8 byte 5 (4-byte emoji + space).
+    assert_eq!(
+        section.lines[0].chords,
+        vec![Chord::new(0, "C"), Chord::new(5, "E/B")]
+    );
+    assert_eq!(section.lines[1].lyrics, "oh");
+
+    assert_eq!(song.takes.len(), 2);
+    let take = &song.takes[0];
+    assert_eq!(take.id, uuid_of(TAKE_A1));
+    assert_eq!(take.number, 5);
+    assert_eq!(take.section, Some(uuid_of(SECTION_A)));
+    assert_eq!(take.section_snapshot, "Chorus 1");
+    assert_eq!(take.file, TAKE_A_FILE);
+    assert_eq!(take.duration, 12.5);
+    assert_eq!(take.trim_start, 1.0);
+    assert_eq!(take.trim_end, 11.0);
+    assert_eq!(
+        parse_timestamp(&take.created_at).map(|at| at.unix_timestamp()),
+        Some(1_796_000_000)
+    );
+    // Version rows share the file; the second keeps trim_end 0 = end of file.
+    assert_eq!(song.takes[1].file, TAKE_A_FILE);
+    assert_eq!(song.takes[1].trim_end, 0.0);
+
+    let archived = ok(store.load(song_b_id()));
+    assert_eq!(archived.name, "Archived Song");
+    assert_eq!(
+        archived
+            .archived_at
+            .as_deref()
+            .and_then(parse_timestamp)
+            .map(|at| at.unix_timestamp()),
+        Some(1_790_000_000)
+    );
+    assert_eq!(archived.bpm, None);
+    assert_eq!(archived.capo, None);
+    assert_eq!(archived.key, None);
+    assert_eq!(archived.takes.len(), 1);
+    assert_eq!(archived.takes[0].section, None);
+    assert_eq!(archived.takes[0].section_snapshot, "Verse 1");
+
+    let rows = ok(store.scan());
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.iter().filter(|row| row.is_archived()).count(), 1);
+}
+
+#[test]
+fn migrate_is_idempotent() {
+    let temp = TempRoot::new("store-migrate-twice");
+    let store = store_for(&temp);
+    build_fixture(&store);
+
+    let first = ok(store.migrate());
+    assert!(first.imported());
+    let document = store.song_file(song_a_id());
+    let document_bytes = read_file(&document);
+    let marker = temp.path().join(paths::MIGRATION_MARKER);
+    let marker_bytes = read_file(&marker);
+
+    let second = ok(store.migrate());
+    assert!(second.already_migrated, "{second:?}");
+    assert_eq!(second.songs_imported, 0);
+    assert!(second.source.is_none());
+    assert!(second.backup.is_none());
+    assert_eq!(read_file(&document), document_bytes);
+    assert_eq!(read_file(&marker), marker_bytes);
+
+    // No second backup: only the first run copies anything.
+    let backups = fs::read_dir(temp.path().join(paths::BACKUP_DIR))
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(paths::SOURCE_STORE)
+                })
+                .count()
+        })
+        .unwrap_or_default();
+    assert_eq!(backups, 1);
+}
+
+#[test]
+fn migrate_never_touches_the_source() {
+    let temp = TempRoot::new("store-migrate-checksum");
+    let store = store_for(&temp);
+    let source = build_fixture(&store);
+    let before = store_checksums(&source);
+
+    let report = ok(store.migrate());
+    assert!(report.imported(), "{report:?}");
+
+    assert_eq!(store_checksums(&source), before, "source bytes changed");
+    let backup = report.backup.clone().unwrap_or_default();
+    assert_eq!(read_file(&backup), read_file(&source));
+    assert!(
+        store.song_file(song_a_id()).is_file(),
+        "the library still imports"
+    );
+}
+
+#[test]
+fn migrate_reads_the_wal_sidecar_of_a_running_store() {
+    let temp = TempRoot::new("store-migrate-wal");
+    let store = store_for(&temp);
+    let source = build_fixture_with_wal(&store);
+    assert!(with_suffix(&source, "-wal").is_file(), "fixture has a WAL");
+
+    let before = store_checksums(&source);
+    let report = ok(store.migrate());
+
+    assert_eq!(report.songs_imported, 2, "{report:?}");
+    assert_eq!(store_checksums(&source), before);
+    assert_eq!(ok(store.load(song_a_id())).name, "Emoji Song");
+}
+
+#[test]
+fn migrate_without_a_source_store_is_a_silent_no_op() {
+    let temp = TempRoot::new("store-migrate-none");
+    let store = store_for(&temp);
+    let report = ok(store.migrate());
+    assert!(report.skipped());
+    assert_eq!(report.songs_imported, 0);
+    assert!(!temp.path().join(paths::MIGRATION_MARKER).exists());
+    assert!(ok(store.scan()).is_empty());
+}
+
+// --- manual check against the real library ----------------------------------
+
+/// Reads this machine's real SwiftData store (if present) into a temp root, so the schema,
+/// epoch and sidecar handling are verified against actual data — never only against the fixture.
+///
+/// Ignored by default: it depends on a developer's home folder. The original is only read; its
+/// checksum is asserted unchanged.
+#[test]
+#[ignore = "reads the developer's real DemoDesk store"]
+fn migrate_the_real_store_when_it_is_present() {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return;
+    };
+    let candidates = [
+        home.join("Library/Containers/liamdoka.demo-desk/Data/Library/Application Support")
+            .join(paths::SOURCE_STORE),
+        home.join("Library/Application Support")
+            .join(paths::SOURCE_STORE),
+    ];
+    let Some(source) = candidates.into_iter().find(|path| path.is_file()) else {
+        println!("no real store on this machine; nothing to verify");
+        return;
+    };
+
+    let temp = TempRoot::new("store-migrate-real");
+    let store = store_for(&temp);
+    for suffix in ["", "-wal", "-shm"] {
+        let from = with_suffix(&source, suffix);
+        if from.is_file() {
+            fs::copy(
+                &from,
+                with_suffix(&temp.path().join(paths::SOURCE_STORE), suffix),
+            )
+            .unwrap_or_else(|err| panic!("copy {suffix}: {err}"));
+        }
+    }
+    let before = store_checksums(&source);
+    let report = ok(store.migrate());
+    assert_eq!(store_checksums(&source), before, "the real store changed");
+
+    let rows = ok(store.scan());
+    println!(
+        "imported {} songs / {} takes from {} ({} rows scanned)",
+        report.songs_imported,
+        report.takes_imported,
+        source.display(),
+        rows.len()
+    );
+    assert!(report.songs_imported > 0, "{report:?}");
+    for row in rows {
+        let song = ok(store.load(row.id));
+        assert!(!song.sections.is_empty(), "{} has no section", song.name);
+        for take in &song.takes {
+            assert!(
+                take.file.starts_with("Takes/"),
+                "{}: take path {:?} was rewritten",
+                song.name,
+                take.file
+            );
+        }
+    }
+}
