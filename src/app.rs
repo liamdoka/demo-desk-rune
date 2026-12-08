@@ -57,6 +57,7 @@ pub struct AppState {
     pub audio: AudioState,
     pub overlays: Overlays,
     pub save: SaveMachine,
+    pub focus_mode: bool,
     pub error: Option<AppError>,
     pub focus: FocusMemory,
 }
@@ -73,6 +74,7 @@ impl Default for AppState {
             audio: AudioState::default(),
             overlays: Overlays::default(),
             save: SaveMachine::default(),
+            focus_mode: false,
             error: None,
             focus: FocusMemory::default(),
         }
