@@ -1,0 +1,676 @@
+//! Domain rules, each test named after the behaviour it protects.
+//!
+//! These are pure tests: no filesystem, no clock, no Rune. Rebase has golden cases plus a
+//! deterministic randomized property check (the brief's `proptest` would be a new dependency,
+//! which U02 is not allowed to add).
+
+use time::{Duration, OffsetDateTime};
+
+use super::chords::{
+    byte_to_utf16_offset, normalize_chords, rebase_chords, utf16_to_byte_offset,
+    utf16_to_byte_offsets,
+};
+use super::document::{Chord, Line, SCHEMA, Section, SectionKind, Song, Take};
+use super::fixtures::{empty_song, long_song, small_song};
+use super::naming::{
+    created_label, format_duration, format_timestamp, main_take, next_section_title,
+    next_take_number, parse_timestamp, relative_date, take_display_name,
+};
+use super::trim::{clamp_trim, effective_duration};
+
+fn chords(items: &[(u32, &str)]) -> Vec<Chord> {
+    items
+        .iter()
+        .map(|(at, name)| Chord::new(*at, *name))
+        .collect()
+}
+
+fn byte_boundaries(text: &str) -> Vec<u32> {
+    text.char_indices()
+        .map(|(at, _)| at as u32)
+        .chain(std::iter::once(text.len() as u32))
+        .collect()
+}
+
+fn fixed_now() -> OffsetDateTime {
+    OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap_or(OffsetDateTime::UNIX_EPOCH)
+}
+
+// --- section taxonomy -------------------------------------------------------
+
+#[test]
+fn section_kinds_match_the_swift_raw_values() {
+    let names: Vec<&str> = SectionKind::ALL.iter().map(|k| k.display_name()).collect();
+    assert_eq!(
+        names,
+        [
+            "Intro",
+            "Verse",
+            "Pre-Chorus",
+            "Chorus",
+            "Bridge",
+            "Outro",
+            "Custom"
+        ]
+    );
+}
+
+#[test]
+fn section_kind_defaults_to_verse() {
+    assert_eq!(SectionKind::default(), SectionKind::Verse);
+}
+
+#[test]
+fn section_kind_serializes_to_the_swift_raw_value() {
+    let Ok(json) = serde_json::to_string(&SectionKind::PreChorus) else {
+        panic!("SectionKind must serialize");
+    };
+    assert_eq!(json, "\"Pre-Chorus\"");
+
+    let Ok(kind) = serde_json::from_str::<SectionKind>("\"PreChorus\"") else {
+        panic!("the Swift enum case name must remain readable");
+    };
+    assert_eq!(kind, SectionKind::PreChorus);
+}
+
+// --- document invariants ----------------------------------------------------
+
+#[test]
+fn ensure_one_section_seeds_verse_one() {
+    let mut song = empty_song();
+    song.sections.clear();
+    song.ensure_one_section();
+    assert_eq!(song.sections.len(), 1);
+    assert_eq!(song.sections[0].kind, SectionKind::Verse);
+    assert_eq!(song.sections[0].title, "Verse 1");
+    assert!(song.sections[0].lines.is_empty());
+}
+
+#[test]
+fn ensure_one_section_leaves_an_existing_document_alone() {
+    let mut song = empty_song();
+    let id = song.sections[0].id;
+    song.ensure_one_section();
+    assert_eq!(song.sections.len(), 1);
+    assert_eq!(song.sections[0].id, id);
+}
+
+#[test]
+fn new_song_starts_with_one_verse_and_the_shipped_defaults() {
+    let song = Song::new(
+        uuid::Uuid::from_u128(7),
+        "Untitled Song",
+        "2026-01-02T03:04:05Z".to_string(),
+    );
+    assert_eq!(song.schema, SCHEMA);
+    assert_eq!(song.sections.len(), 1);
+    assert_eq!(song.sections[0].title, "Verse 1");
+    assert_eq!(song.bpm, Some(88));
+    assert_eq!(song.time_signature.as_deref(), Some("4/4"));
+}
+
+// --- naming -----------------------------------------------------------------
+
+#[test]
+fn next_section_title_is_count_based() {
+    let song = small_song();
+    assert_eq!(next_section_title(&song, SectionKind::Verse), "Verse 2");
+    assert_eq!(next_section_title(&song, SectionKind::Chorus), "Chorus 2");
+    assert_eq!(next_section_title(&song, SectionKind::Bridge), "Bridge 2");
+    assert_eq!(next_section_title(&song, SectionKind::Intro), "Intro 1");
+}
+
+#[test]
+fn next_section_title_reuses_a_number_after_a_delete() {
+    let mut song = empty_song();
+    song.sections[0].title = "Verse 1".to_string();
+    song.sections.push(Section::new(
+        uuid::Uuid::from_u128(8),
+        SectionKind::Verse,
+        "Verse 2",
+    ));
+    assert_eq!(next_section_title(&song, SectionKind::Verse), "Verse 3");
+
+    let deleted = song.sections[1].id;
+    assert!(song.delete_section(deleted));
+    // Count-based, so the next Verse is "Verse 2" again (not max-based "Verse 3").
+    assert_eq!(next_section_title(&song, SectionKind::Verse), "Verse 2");
+}
+
+#[test]
+fn take_number_never_reuses_a_gap() {
+    let mut song = small_song();
+    song.takes[0].number = 1;
+    song.takes[1].number = 5;
+    assert_eq!(next_take_number(&song), 6);
+    assert_eq!(song.next_take_number(), 6);
+}
+
+#[test]
+fn take_display_name_uses_snapshot_and_number() {
+    let song = small_song();
+    assert_eq!(take_display_name(&song.takes[1]), "Verse 1 (take 2)");
+    assert_eq!(song.takes[1].display_name(), "Verse 1 (take 2)");
+}
+
+#[test]
+fn main_take_uses_the_stored_id_when_it_matches() {
+    let song = small_song();
+    let main = main_take(&song);
+    assert_eq!(main.map(|take| take.id), Some(song.takes[1].id));
+    assert_eq!(main.map(|take| take.number), Some(2));
+}
+
+#[test]
+fn main_take_falls_back_to_earliest_created() {
+    let mut song = small_song();
+    song.main_take = None;
+    assert_eq!(
+        main_take(&song).map(|take| take.number),
+        Some(1),
+        "earliest createdAt wins"
+    );
+}
+
+#[test]
+fn main_take_falls_back_when_the_stored_id_is_stale() {
+    let mut song = small_song();
+    song.main_take = Some(uuid::Uuid::from_u128(999));
+    assert_eq!(main_take(&song).map(|take| take.number), Some(1));
+}
+
+#[test]
+fn main_take_compares_instants_not_strings() {
+    let mut song = small_song();
+    song.main_take = None;
+    // Lexically ".9Z" < "Z"; chronologically 00.9 is later than 00.0.
+    song.takes[0].created_at = "2026-11-30T12:20:00.9Z".to_string();
+    song.takes[1].created_at = "2026-11-30T12:20:00Z".to_string();
+    assert_eq!(
+        main_take(&song).map(|take| take.number),
+        Some(2),
+        "the earliest instant wins, not the earliest string"
+    );
+}
+
+// --- trim -------------------------------------------------------------------
+
+fn take_with(duration: f64, trim_start: f64, trim_end: f64) -> Take {
+    let mut take = small_song().takes[0].clone();
+    take.duration = duration;
+    take.trim_start = trim_start;
+    take.trim_end = trim_end;
+    take
+}
+
+#[test]
+fn effective_duration_stops_at_trim_end() {
+    let take = take_with(192.0, 3.5, 180.0);
+    assert_eq!(effective_duration(&take), 176.5);
+    assert_eq!(take.effective_duration(), 176.5);
+    assert_eq!(take.playback_end(), 180.0);
+}
+
+#[test]
+fn effective_duration_ignores_a_zero_trim_end() {
+    let take = take_with(184.2, 0.0, 0.0);
+    assert_eq!(effective_duration(&take), 184.2);
+}
+
+#[test]
+fn effective_duration_never_goes_negative() {
+    let take = take_with(100.0, 200.0, 0.0);
+    assert_eq!(effective_duration(&take), 0.0);
+}
+
+#[test]
+fn trim_backs_off_start_first() {
+    let (start, end) = clamp_trim(5.0, 5.05, 10.0);
+    assert!((start - 4.95).abs() < 1e-9);
+    assert!((end - 5.05).abs() < 1e-9);
+}
+
+#[test]
+fn trim_extends_end_when_start_is_zero() {
+    let (start, end) = clamp_trim(0.0, 0.05, 10.0);
+    assert_eq!(start, 0.0);
+    assert!((end - 0.1).abs() < 1e-9);
+}
+
+#[test]
+fn trim_clamps_both_edges_to_the_file() {
+    let (start, end) = clamp_trim(-1.0, 99.0, 10.0);
+    assert_eq!((start, end), (0.0, 10.0));
+}
+
+#[test]
+fn trim_end_zero_means_the_whole_file() {
+    let (start, end) = clamp_trim(2.0, 0.0, 10.0);
+    assert_eq!((start, end), (2.0, 10.0));
+}
+
+#[test]
+fn trim_at_the_file_end_keeps_the_minimum_window() {
+    let (start, end) = clamp_trim(10.0, 10.0, 10.0);
+    assert!((end - 10.0).abs() < 1e-9);
+    assert!((end - start - 0.1).abs() < 1e-9);
+}
+
+// --- export -----------------------------------------------------------------
+
+#[test]
+fn export_has_section_headers_and_blank_lines_between_sections() {
+    let song = empty_song();
+    assert_eq!(song.plain_text(false), "[Verse 1]\n");
+
+    let song = small_song();
+    let text = song.plain_text(false);
+    assert!(text.starts_with("[Verse 1]\n"));
+    assert!(text.contains("covered in silver,\n\n[Pre-Chorus]\n"));
+    assert!(!text.contains("Notes"));
+}
+
+#[test]
+fn export_appends_notes_once() {
+    let song = small_song();
+    let text = song.plain_text(true);
+    assert_eq!(text.matches("Notes").count(), 1);
+    assert!(text.ends_with("Capo 3. Let the last line hang."));
+}
+
+#[test]
+fn export_omits_blank_notes() {
+    let mut song = small_song();
+    song.notes = "  \n ".to_string();
+    let text = song.plain_text(true);
+    assert!(!text.contains("Notes"));
+}
+
+#[test]
+fn export_preserves_blank_lyric_lines() {
+    let mut song = empty_song();
+    song.sections[0].lines = vec![Line::new(""), Line::new("word")];
+    assert_eq!(song.plain_text(false), "[Verse 1]\n\nword\n");
+}
+
+#[test]
+fn export_ignores_chord_names() {
+    let song = small_song();
+    let text = song.plain_text(false);
+    assert!(!text.contains("Amaj7"));
+    assert!(!text.contains("E/B"));
+}
+
+// --- chord normalization ----------------------------------------------------
+
+#[test]
+fn normalize_chords_trims_clamps_sorts_and_dedupes_last_wins() {
+    let mut line = Line {
+        lyrics: "Hello".to_string(),
+        chords: chords(&[(99, " G "), (0, "Am"), (1, "C"), (1, "D"), (2, "   ")]),
+    };
+    normalize_chords(&mut line);
+    assert_eq!(
+        line.chords.iter().map(|c| c.at).collect::<Vec<_>>(),
+        [0, 1, 5]
+    );
+    assert_eq!(
+        line.chords
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Am", "D", "G"]
+    );
+}
+
+#[test]
+fn normalize_chords_keeps_offsets_on_utf8_boundaries() {
+    let mut line = Line {
+        // "Hi 👋" is 7 bytes; offset 4 lands inside the emoji.
+        lyrics: "Hi 👋".to_string(),
+        chords: chords(&[(4, "C"), (99, "G")]),
+    };
+    normalize_chords(&mut line);
+    assert_eq!(line.chords.iter().map(|c| c.at).collect::<Vec<_>>(), [3, 7]);
+    for chord in &line.chords {
+        assert!(line.lyrics.is_char_boundary(chord.at as usize));
+    }
+}
+
+#[test]
+fn normalize_chords_allows_the_end_offset() {
+    let mut line = Line {
+        lyrics: "abc".to_string(),
+        chords: chords(&[(3, "C")]),
+    };
+    normalize_chords(&mut line);
+    assert_eq!(line.chords, chords(&[(3, "C")]));
+}
+
+// --- section edits ----------------------------------------------------------
+
+#[test]
+fn rename_section_rewrites_take_snapshots() {
+    let mut song = small_song();
+    let verse = song.sections[0].id;
+    assert!(song.rename_section(verse, "  Verse One  "));
+    assert_eq!(song.sections[0].title, "Verse One");
+    assert_eq!(song.takes[1].section_snapshot, "Verse One");
+    assert_eq!(song.takes[0].section_snapshot, "Chorus");
+}
+
+#[test]
+fn rename_section_refuses_a_blank_title() {
+    let mut song = small_song();
+    let verse = song.sections[0].id;
+    assert!(!song.rename_section(verse, "   "));
+    assert_eq!(song.sections[0].title, "Verse 1");
+    assert_eq!(song.takes[1].section_snapshot, "Verse 1");
+}
+
+#[test]
+fn delete_section_refuses_the_last_section() {
+    let mut song = empty_song();
+    let only = song.sections[0].id;
+    assert!(!song.delete_section(only));
+    assert_eq!(song.sections.len(), 1);
+}
+
+#[test]
+fn delete_section_nulls_take_anchors_and_keeps_snapshots() {
+    let mut song = small_song();
+    let chorus = song.sections[2].id;
+    assert!(song.delete_section(chorus));
+    assert_eq!(song.sections.len(), 3);
+    assert_eq!(song.takes[0].section, None);
+    assert_eq!(song.takes[0].section_snapshot, "Chorus");
+    assert_eq!(song.takes[0].display_name(), "Chorus (take 1)");
+}
+
+// --- durations and dates ----------------------------------------------------
+
+#[test]
+fn format_duration_rounds_to_seconds_and_pads() {
+    assert_eq!(format_duration(0.0), "0:00");
+    assert_eq!(format_duration(59.4), "0:59");
+    assert_eq!(format_duration(59.6), "1:00");
+    assert_eq!(format_duration(65.0), "1:05");
+    assert_eq!(format_duration(600.0), "10:00");
+    assert_eq!(format_duration(-4.0), "0:00");
+}
+
+#[test]
+fn relative_date_says_created_three_days_ago() {
+    let now = fixed_now();
+    let created = now - Duration::days(3);
+    assert_eq!(created_label(now, created), "Created 3 days ago");
+}
+
+#[test]
+fn relative_date_says_yesterday() {
+    let now = fixed_now();
+    assert_eq!(relative_date(now, now - Duration::hours(26)), "yesterday");
+    assert_eq!(
+        relative_date(now, now - Duration::minutes(5)),
+        "5 minutes ago"
+    );
+    assert_eq!(relative_date(now, now), "now");
+}
+
+#[test]
+fn timestamp_format_and_parse_round_trip() {
+    let now = fixed_now();
+    let text = format_timestamp(now);
+    assert_eq!(parse_timestamp(&text), Some(now));
+    assert_eq!(parse_timestamp("not a timestamp"), None);
+}
+
+// --- serde ------------------------------------------------------------------
+
+#[test]
+fn golden_json_round_trips_identically() {
+    let song = small_song();
+    let Ok(first) = serde_json::to_string(&song) else {
+        panic!("Song must serialize");
+    };
+    let Ok(decoded) = serde_json::from_str::<Song>(&first) else {
+        panic!("Song must deserialize");
+    };
+    assert_eq!(decoded, song);
+    let Ok(second) = serde_json::to_string(&decoded) else {
+        panic!("Song must re-serialize");
+    };
+    assert_eq!(first, second);
+}
+
+/// Written once, read forever: field names and order are part of the on-disk contract.
+const GOLDEN_SONG_JSON: &str = r#"{"schema":1,"id":"00000000-0000-0000-0000-00000000e0e0","name":"Golden","created_at":"2026-01-02T03:04:05Z","archived_at":null,"bpm":88,"key":"C","capo":null,"time_signature":"4/4","notes":"","main_take":null,"sections":[{"id":"00000000-0000-0000-0000-00000000e0e1","kind":"Verse","title":"Verse 1","lines":[{"lyrics":"Hi 👋","chords":[{"at":3,"name":"C"}]}]}],"takes":[]}"#;
+
+#[test]
+fn golden_json_fixture_matches_byte_for_byte() {
+    let Ok(song) = serde_json::from_str::<Song>(GOLDEN_SONG_JSON) else {
+        panic!("the golden fixture must decode");
+    };
+    let Ok(encoded) = serde_json::to_string(&song) else {
+        panic!("the golden fixture must re-encode");
+    };
+    assert_eq!(encoded, GOLDEN_SONG_JSON);
+}
+
+#[test]
+fn song_json_ignores_unknown_fields() {
+    let Ok(mut value) = serde_json::to_value(small_song()) else {
+        panic!("Song must serialize");
+    };
+    if let serde_json::Value::Object(map) = &mut value {
+        map.insert("future_field".to_string(), serde_json::Value::from(1));
+    }
+    let Ok(song) = serde_json::from_value::<Song>(value) else {
+        panic!("unknown fields must be ignored");
+    };
+    assert_eq!(song.sections.len(), 4);
+    assert_eq!(song.schema, SCHEMA);
+}
+
+// --- rebase: golden cases ---------------------------------------------------
+
+#[test]
+fn rebase_insert_before_shifts_chords() {
+    let rebased = rebase_chords("Hello world", "Oh Hello world", &chords(&[(6, "W")]));
+    assert_eq!(rebased, chords(&[(9, "W")]));
+}
+
+#[test]
+fn rebase_insert_after_keeps_chords() {
+    let rebased = rebase_chords("Hello", "Hello!", &chords(&[(1, "E")]));
+    assert_eq!(rebased, chords(&[(1, "E")]));
+}
+
+#[test]
+fn rebase_typing_at_the_chord_keeps_it_at_that_offset() {
+    let rebased = rebase_chords("Hello", "HeXllo", &chords(&[(2, "L")]));
+    assert_eq!(rebased, chords(&[(2, "L")]));
+}
+
+#[test]
+fn rebase_deleting_the_chorded_character_drops_the_chord() {
+    let rebased = rebase_chords("Hello", "Hllo", &chords(&[(1, "E"), (2, "L")]));
+    // "E" dies with its character; the second chord rides the same character and moves left.
+    assert_eq!(rebased, chords(&[(1, "L")]));
+}
+
+#[test]
+fn rebase_paste_over_a_range_drops_and_shifts() {
+    // Replace "ello" with "Eo": the first chord is inside the paste, the second is after it.
+    let rebased = rebase_chords("Hello world", "HEo world", &chords(&[(1, "E"), (6, "W")]));
+    assert_eq!(rebased, chords(&[(4, "W")]));
+}
+
+#[test]
+fn rebase_replace_a_line_drops_its_chords() {
+    let rebased = rebase_chords(
+        "old words here",
+        "brand new text",
+        &chords(&[(0, "Am"), (4, "C"), (10, "G")]),
+    );
+    assert!(rebased.is_empty());
+}
+
+#[test]
+fn rebase_deleting_everything_drops_chords() {
+    let rebased = rebase_chords("abc", "", &chords(&[(0, "C"), (2, "E")]));
+    assert!(rebased.is_empty());
+}
+
+#[test]
+fn rebase_emoji_never_splits_a_scalar() {
+    // "Hi 👋" is 7 bytes (H i space + 4-byte emoji). Deleting the emoji kills a chord on it and
+    // shifts the end anchor left by four bytes.
+    let rebased = rebase_chords("Hi 👋", "Hi ", &chords(&[(3, "C"), (7, "G")]));
+    assert_eq!(rebased, chords(&[(3, "G")]));
+    for chord in &rebased {
+        assert!("Hi ".is_char_boundary(chord.at as usize));
+    }
+}
+
+#[test]
+fn rebase_combining_marks_shift_whole_scalars() {
+    let prev = "e\u{301}very line";
+    let next = "\u{301}very line"; // the base "e" deleted, the combining mark stays
+    let rebased = rebase_chords(prev, next, &chords(&[(0, "Em"), (3, "C")]));
+    assert_eq!(rebased, chords(&[(2, "C")]));
+    for chord in &rebased {
+        assert!(next.is_char_boundary(chord.at as usize));
+    }
+}
+
+#[test]
+fn rebase_is_idempotent() {
+    let text = "Hello 👋 e\u{301}very line";
+    let marks = chords(&[(0, "C"), (6, "G"), (11, "Em"), (text.len() as u32, "D")]);
+    assert_eq!(rebase_chords(text, text, &marks), marks);
+}
+
+#[test]
+fn rebase_property_offsets_stay_sorted_clamped_and_unique() {
+    const ALPHABET: [&str; 8] = ["a", "b", "c", " ", "é", "👋", "\u{301}", "x"];
+    let mut state = 0x5eed_1234_abcd_0001u64;
+    let mut rand = |bound: usize| -> usize {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        if bound == 0 {
+            0
+        } else {
+            ((state >> 33) as usize) % bound
+        }
+    };
+
+    for _ in 0..200 {
+        let mut prev = String::new();
+        for _ in 0..rand(12) {
+            prev.push_str(ALPHABET[rand(ALPHABET.len())]);
+        }
+        let mut next = String::new();
+        for _ in 0..rand(12) {
+            next.push_str(ALPHABET[rand(ALPHABET.len())]);
+        }
+
+        let boundaries = byte_boundaries(&prev);
+        let count = rand(7);
+        let marks: Vec<Chord> = (0..count)
+            .map(|index| {
+                let at = boundaries[rand(boundaries.len())];
+                Chord::new(at, format!("C{index}"))
+            })
+            .collect();
+
+        let rebased = rebase_chords(&prev, &next, &marks);
+
+        assert!(rebased.len() <= marks.len(), "count never grows");
+        let mut previous: Option<u32> = None;
+        for chord in &rebased {
+            assert!(
+                chord.at as usize <= next.len(),
+                "offset {} past line length {}",
+                chord.at,
+                next.len()
+            );
+            assert!(
+                next.is_char_boundary(chord.at as usize),
+                "offset {} splits a scalar",
+                chord.at
+            );
+            if let Some(previous) = previous {
+                assert!(chord.at > previous, "offsets are sorted and unique");
+            }
+            previous = Some(chord.at);
+            assert!(!chord.name.is_empty());
+        }
+
+        assert_eq!(
+            rebase_chords(&next, &next, &rebased),
+            rebased,
+            "rebase is idempotent"
+        );
+    }
+}
+
+// --- UTF-16 → UTF-8 (migration) ---------------------------------------------
+
+#[test]
+fn utf16_to_byte_offsets_handle_emoji_and_surrogate_pairs() {
+    // "Hi 👋" is 5 UTF-16 units and 7 UTF-8 bytes; the emoji is a surrogate pair.
+    let text = "Hi 👋";
+    assert_eq!(
+        utf16_to_byte_offsets(text, &[0, 1, 2, 3, 4, 5, 99]),
+        [0, 1, 2, 3, 3, 7, 7]
+    );
+    assert_eq!(utf16_to_byte_offset(text, 4), 3, "round down inside a pair");
+}
+
+#[test]
+fn utf16_to_byte_offsets_handle_combining_marks() {
+    let text = "e\u{301}x";
+    assert_eq!(utf16_to_byte_offsets(text, &[0, 1, 2, 3]), [0, 1, 3, 4]);
+}
+
+#[test]
+fn utf16_to_byte_offsets_clamp_past_the_end() {
+    assert_eq!(utf16_to_byte_offset("abc", 9), 3);
+    assert_eq!(utf16_to_byte_offset("", 4), 0);
+}
+
+#[test]
+fn byte_to_utf16_offset_inverts_on_char_boundaries() {
+    let text = "Hi 👋e\u{301}";
+    for at in byte_boundaries(text) {
+        assert_eq!(
+            utf16_to_byte_offset(text, byte_to_utf16_offset(text, at)),
+            at
+        );
+    }
+}
+
+// --- fixtures ---------------------------------------------------------------
+
+#[test]
+fn fixtures_have_fixed_ids_and_timestamps() {
+    assert_eq!(empty_song(), empty_song());
+    assert_eq!(small_song(), small_song());
+    assert_eq!(small_song().id, small_song().id);
+    assert_eq!(small_song().sections.len(), 4);
+    assert_eq!(small_song().takes.len(), 2);
+}
+
+#[test]
+fn long_song_has_two_thousand_lines() {
+    let song = long_song();
+    let lines: usize = song
+        .sections
+        .iter()
+        .map(|section| section.lines.len())
+        .sum();
+    assert_eq!(lines, 2_000);
+    assert_eq!(song.sections.len(), 50);
+}

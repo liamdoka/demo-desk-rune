@@ -1,76 +1,43 @@
-//! Pure domain: documents, sections, chords, takes, naming, trim rules, export.
+//! Pure domain: documents, sections, chords, takes, naming, trim rules, export, fixtures.
 //!
-//! No `std::fs`, no clock, no Rune types. See `docs/plan/units/U02-domain.md`; U02 fills this in.
-//! Only the identifiers and the section taxonomy exist at scaffold time because `AppState` and the
-//! theme need them.
+//! No `std::fs`, no clock reads, no Rune types. See `docs/plan/units/U02-domain.md`.
+//!
+//! Layout:
+//! - [`document`] — the ADR-2 value model (`Song` → `Section` → `Line` → `Chord`, plus `Take`)
+//! - [`chords`] — normalization, the text-edit rebase, UTF-16 → UTF-8 migration helpers
+//! - [`naming`] — derived titles/numbers/names, main take, duration and date labels
+//! - [`trim`] — trim clamping and effective duration
+//! - [`export`] — plain-text lyrics
+//! - [`fixtures`] — fixed songs for tests and scenes
+//!
+//! "Time is passed in": timestamps are RFC3339 strings and every date function takes `now`.
 
-pub type SongId = uuid::Uuid;
-pub type SectionId = uuid::Uuid;
-pub type TakeId = uuid::Uuid;
-
-/// Section taxonomy. `rawValue` in the Swift model is the display name.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
-)]
-pub enum SectionKind {
-    Intro,
-    #[default]
-    Verse,
-    PreChorus,
-    Chorus,
-    Bridge,
-    Outro,
-    Custom,
-}
-
-impl SectionKind {
-    pub const ALL: [SectionKind; 7] = [
-        SectionKind::Intro,
-        SectionKind::Verse,
-        SectionKind::PreChorus,
-        SectionKind::Chorus,
-        SectionKind::Bridge,
-        SectionKind::Outro,
-        SectionKind::Custom,
-    ];
-
-    /// Display name, matching the Swift raw value.
-    pub fn display_name(self) -> &'static str {
-        match self {
-            SectionKind::Intro => "Intro",
-            SectionKind::Verse => "Verse",
-            SectionKind::PreChorus => "Pre-Chorus",
-            SectionKind::Chorus => "Chorus",
-            SectionKind::Bridge => "Bridge",
-            SectionKind::Outro => "Outro",
-            SectionKind::Custom => "Custom",
-        }
-    }
-}
+mod chords;
+mod document;
+mod export;
+pub mod fixtures;
+mod naming;
+mod trim;
 
 #[cfg(test)]
-mod tests {
-    use super::SectionKind;
+mod tests;
 
-    #[test]
-    fn section_kinds_match_the_swift_raw_values() {
-        let names: Vec<&str> = SectionKind::ALL.iter().map(|k| k.display_name()).collect();
-        assert_eq!(
-            names,
-            [
-                "Intro",
-                "Verse",
-                "Pre-Chorus",
-                "Chorus",
-                "Bridge",
-                "Outro",
-                "Custom"
-            ]
-        );
-    }
-
-    #[test]
-    fn section_kind_defaults_to_verse() {
-        assert_eq!(SectionKind::default(), SectionKind::Verse);
-    }
-}
+// The domain API is consumed by U03 and U08–U13; until those land the re-exports are unused.
+#[allow(unused_imports)]
+pub use chords::{
+    byte_to_utf16_offset, normalize_chords, rebase_chords, utf16_to_byte_offset,
+    utf16_to_byte_offsets,
+};
+#[allow(unused_imports)]
+pub use document::{
+    Chord, Line, SCHEMA, Section, SectionId, SectionKind, Song, SongId, Take, TakeId, Timestamp,
+};
+#[allow(unused_imports)]
+pub use export::plain_text;
+#[allow(unused_imports)]
+pub use naming::{
+    created_label, created_label_from_timestamp, format_duration, format_timestamp, main_take,
+    next_section_title, next_take_number, parse_timestamp, relative_date, take_display_name,
+};
+#[allow(unused_imports)]
+pub use trim::{MIN_TRIM_DURATION, clamp_trim, effective_duration, playback_end};
