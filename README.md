@@ -7,8 +7,9 @@ versions sharing a single audio file.
 The port targets [Rune](https://github.com/anomalyco/rune) (Anomaly's GPU-rendered Rust UI framework) and replaces a
 SwiftUI + SwiftData + AVFoundation app of ~6.6k lines.
 
-> **Status: planning complete, implementation not started.** The first issue is
-> [#1 — U00 Foundation](https://github.com/liamdoka/demo-desk-rune/issues) (see `docs/plan/03-work-breakdown.md`).
+> **Status: planning complete, implementation not started.** Start at the
+> [port tracker (#3)](https://github.com/liamdoka/demo-desk-rune/issues/3), then take
+> [U00 Foundation (#2)](https://github.com/liamdoka/demo-desk-rune/issues/2).
 
 ## Start here
 
