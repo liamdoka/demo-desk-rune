@@ -6,6 +6,12 @@ rust-version = "1.99"
 description = "Music rough-draft assistant — Rune port"
 license = "MIT"
 
+[features]
+default = ["native-capture"]
+# U05's AudioInputStream + ExtAudioFile bridge. On by default on macOS; off isolates the FFI.
+native-capture = []
+hot = ["rune/hot"]
+
 [dependencies]
 # Pinned Rune rev. `dev` is never rewritten; see docs/plan/01-architecture.md ADR-12.
 rune = { git = "https://github.com/anomalyco/rune", rev = "2db19d802aff21b57d92cd106f1931ff0ba22b4d", features = ["tooling", "native-file-dialog"] }
@@ -16,6 +22,8 @@ uuid = { version = "1", features = ["v4", "serde"] }
 time = { version = "0.3", features = ["serde", "formatting", "parsing"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 trash = "5.4.0"
+objc2-audio-toolbox = "0.3.2"
+objc2-core-foundation = "0.3.2"
 
 # U03 adds: rusqlite (bundled) for the one-time SwiftData import, trash for take deletion.
 
