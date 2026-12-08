@@ -1,0 +1,976 @@
+//! The console's acceptance tests: every machine transition (including late results), the
+//! document edits (shared-file versions, refcounted trash), trim snapping, record/pause ordering
+//! and all five scenes.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use rune::{El, Env, Live, MicPermission, Runtime};
+use uuid::Uuid;
+
+use super::machine::app_error;
+use super::*;
+use crate::app::{AppError, AppState, ErrorKind, Selection};
+use crate::audio::capture::{
+    Backend, CaptureConfig, CaptureError, CaptureState, InputDevice, PermissionCallback,
+};
+use crate::audio::playback::{Playback, PlaybackState};
+use crate::audio::waveform::Peaks;
+use crate::domain::{Song, fixtures};
+use crate::store::Store;
+use crate::testsupport::TempRoot;
+
+// --- fixtures ---------------------------------------------------------------
+
+fn plan() -> TakePlan {
+    TakePlan {
+        song: Uuid::nil(),
+        section: Uuid::from_u128(7),
+        section_title: "Chorus".to_string(),
+        number: 3,
+        file: "Takes/Take_3_2026-12-08T10-00-00.m4a".to_string(),
+        created_at: "2026-12-08T10:00:00Z".to_string(),
+    }
+}
+
+fn captured(duration: f64) -> crate::audio::capture::CapturedFile {
+    crate::audio::capture::CapturedFile {
+        part: PathBuf::from("/tmp/demo-desk-take.m4a"),
+        duration,
+        peaks: (0..160)
+            .map(|index| (index as f32 / 160.0 * 0.8).clamp(0.08, 1.0))
+            .collect(),
+    }
+}
+
+fn started(attempt: u64) -> Capture {
+    let mut capture = Capture::Armed;
+    let _ = machine::step(
+        &mut capture,
+        Event::RecordPressed {
+            attempt,
+            plan: plan(),
+        },
+    );
+    let _ = machine::step(
+        &mut capture,
+        Event::Permission {
+            attempt,
+            permission: MicPermission::Granted,
+        },
+    );
+    let _ = machine::step(&mut capture, Event::Started { attempt });
+    capture
+}
+
+fn review() -> Capture {
+    let mut capture = started(1);
+    let _ = machine::step(&mut capture, Event::StopPressed);
+    let _ = machine::step(
+        &mut capture,
+        Event::Stopped {
+            attempt: 1,
+            take_id: Uuid::from_u128(11),
+            captured: captured(12.0),
+        },
+    );
+    capture
+}
+
+fn song_with_takes() -> Song {
+    fixtures::small_song()
+}
+
+fn song_in(_root: &TempRoot) -> Song {
+    fixtures::small_song()
+}
+
+fn app_with(song: Song, root: &TempRoot) -> AppState {
+    AppState {
+        selection: Selection::Song(song.id),
+        doc: crate::ui::sheet::SheetDoc {
+            song: Some(song),
+            ..Default::default()
+        },
+        console: Console {
+            store: Some(Store::with_root(root.path())),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+// --- the state machine ------------------------------------------------------
+
+#[test]
+fn machine_never_skips_from_armed_to_review() {
+    let mut capture = Capture::Armed;
+    let mut effects = machine::step(
+        &mut capture,
+        Event::RecordPressed {
+            attempt: 1,
+            plan: plan(),
+        },
+    );
+    assert!(
+        matches!(capture, Capture::Starting { .. }),
+        "record arms the recorder, got {capture:?}"
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|effect| effect == &Effect::PausePlayback)
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::CheckPermission { .. }))
+    );
+
+    // A `Stopped` without a recording/finish is impossible and ignored.
+    effects = machine::step(
+        &mut capture,
+        Event::Stopped {
+            attempt: 1,
+            take_id: Uuid::nil(),
+            captured: captured(1.0),
+        },
+    );
+    assert!(effects.is_empty());
+    assert!(matches!(capture, Capture::Starting { .. }));
+
+    // Every event from Armed that is not the record key leaves the state alone.
+    for event in [
+        Event::StopPressed,
+        Event::Permission {
+            attempt: 1,
+            permission: MicPermission::Granted,
+        },
+        Event::Started { attempt: 1 },
+        Event::TrimChanged {
+            start: 1.0,
+            end: 2.0,
+        },
+        Event::SaveVersion {
+            new_id: Uuid::nil(),
+        },
+        Event::Revert,
+        Event::TrashRetry,
+        Event::CancelPressed,
+        Event::DismissFailed,
+    ] {
+        let mut armed = Capture::Armed;
+        assert!(machine::step(&mut armed, event).is_empty());
+        assert_eq!(armed, Capture::Armed);
+    }
+}
+
+#[test]
+fn every_transition_and_late_result_is_fenced() {
+    // Armed → Starting → Recording → Finishing → Review.
+    let mut capture = Capture::Armed;
+    let _ = machine::step(
+        &mut capture,
+        Event::RecordPressed {
+            attempt: 1,
+            plan: plan(),
+        },
+    );
+    assert!(matches!(capture, Capture::Starting { attempt: 1, .. }));
+
+    // A superseded attempt is ignored at every gate.
+    assert!(machine::step(&mut capture, Event::Started { attempt: 99 }).is_empty());
+    let effects = machine::step(
+        &mut capture,
+        Event::Permission {
+            attempt: 99,
+            permission: MicPermission::Granted,
+        },
+    );
+    assert!(effects.is_empty());
+    assert!(matches!(capture, Capture::Starting { attempt: 1, .. }));
+
+    let effects = machine::step(
+        &mut capture,
+        Event::Permission {
+            attempt: 1,
+            permission: MicPermission::Granted,
+        },
+    );
+    assert_eq!(effects, vec![Effect::StartCapture { attempt: 1 }]);
+    // A repeated answer cannot start twice.
+    assert!(
+        machine::step(
+            &mut capture,
+            Event::Permission {
+                attempt: 1,
+                permission: MicPermission::Granted,
+            }
+        )
+        .is_empty()
+    );
+
+    let _ = machine::step(&mut capture, Event::Started { attempt: 1 });
+    assert!(matches!(capture, Capture::Recording { attempt: 1, .. }));
+
+    let effects = machine::step(&mut capture, Event::StopPressed);
+    assert_eq!(effects, vec![Effect::StopCapture { attempt: 1 }]);
+    assert!(matches!(capture, Capture::Finishing { attempt: 1, .. }));
+
+    // A stop from the previous attempt cannot finish this one.
+    assert!(
+        machine::step(
+            &mut capture,
+            Event::Stopped {
+                attempt: 2,
+                take_id: Uuid::nil(),
+                captured: captured(4.0),
+            }
+        )
+        .is_empty()
+    );
+    assert!(matches!(capture, Capture::Finishing { attempt: 1, .. }));
+
+    let id = Uuid::from_u128(42);
+    let effects = machine::step(
+        &mut capture,
+        Event::Stopped {
+            attempt: 1,
+            take_id: id,
+            captured: captured(4.0),
+        },
+    );
+    assert!(matches!(&capture, Capture::Review(review) if review.take_id == id));
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::InsertTake { take_id, .. } if *take_id == id))
+    );
+
+    // A late failure after Review is ignored.
+    assert!(
+        machine::step(
+            &mut capture,
+            Event::Failed {
+                attempt: 1,
+                error: AppError {
+                    kind: ErrorKind::MicInUse,
+                    detail: "late".to_string(),
+                },
+                interrupted: false,
+            }
+        )
+        .is_empty()
+    );
+    assert!(matches!(capture, Capture::Review(_)));
+}
+
+#[test]
+fn denied_permission_fails_without_a_take() {
+    let mut capture = Capture::Armed;
+    let _ = machine::step(
+        &mut capture,
+        Event::RecordPressed {
+            attempt: 1,
+            plan: plan(),
+        },
+    );
+    let effects = machine::step(
+        &mut capture,
+        Event::Permission {
+            attempt: 1,
+            permission: MicPermission::Denied,
+        },
+    );
+    assert!(matches!(
+        &capture,
+        Capture::Failed { error, interrupted: false } if error.kind == ErrorKind::MicDenied
+    ));
+    assert!(effects.contains(&Effect::CancelCapture));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::InsertTake { .. }))
+    );
+}
+
+#[test]
+fn cancel_from_every_live_state_discards_and_arms() {
+    for mut capture in [
+        {
+            let mut c = Capture::Armed;
+            let _ = machine::step(
+                &mut c,
+                Event::RecordPressed {
+                    attempt: 1,
+                    plan: plan(),
+                },
+            );
+            c
+        },
+        started(1),
+        {
+            let mut c = started(1);
+            let _ = machine::step(&mut c, Event::StopPressed);
+            c
+        },
+    ] {
+        let effects = machine::step(&mut capture, Event::CancelPressed);
+        assert_eq!(capture, Capture::Armed);
+        assert!(effects.contains(&Effect::CancelCapture));
+        assert!(effects.contains(&Effect::SelectTake(None)));
+    }
+}
+
+#[test]
+fn trimmed_review_duplicates_shares_the_file_and_keeps_the_main_take() {
+    let mut song = song_with_takes();
+    let source = song.takes[1].clone();
+    let main_before = song.main_take;
+    let new_id = Uuid::from_u128(900);
+    let saved = save_version(
+        &mut song,
+        source.id,
+        new_id,
+        3.0,
+        40.0,
+        "2026-12-08T12:00:00Z".to_string(),
+    );
+    assert_eq!(saved, Some(new_id));
+    assert_eq!(song.takes.len(), 3, "the original row stays");
+    let copy = song.takes.iter().find(|take| take.id == new_id).unwrap();
+    assert_eq!(copy.file, source.file, "versions share one audio file");
+    assert_eq!(copy.number, 3, "max + 1, never a gap");
+    assert_eq!(copy.trim_start, 3.0);
+    assert_eq!(copy.trim_end, 40.0);
+    assert_eq!(copy.section, source.section);
+    assert_eq!(song.main_take, main_before, "the main take is untouched");
+}
+
+#[test]
+fn trash_only_deletes_the_last_reference() {
+    let mut song = song_with_takes();
+    let shared = song.takes[0].file.clone();
+    let first = song.takes[0].id;
+    let second = song.takes[1].id;
+    song.takes[1].file = shared.clone();
+
+    assert_eq!(
+        trash_take(&mut song, first),
+        None,
+        "the second row still owns the audio"
+    );
+    assert_eq!(song.takes.len(), 1);
+    assert_eq!(
+        trash_take(&mut song, second),
+        Some(shared),
+        "the last reference releases the file"
+    );
+    assert!(song.takes.is_empty());
+
+    // A row with its own file releases it immediately, and a main take falls back.
+    let mut song = song_with_takes();
+    let first = song.takes[0].id;
+    song.main_take = Some(first);
+    assert!(trash_take(&mut song, first).is_some());
+    assert_eq!(song.main_take, None, "the fallback picks the earliest row");
+}
+
+#[test]
+fn trim_drag_snaps_and_enforces_the_minimum() {
+    let mut capture = review();
+    let duration = match &capture {
+        Capture::Review(review) => review.duration,
+        _ => panic!("review expected"),
+    };
+    assert!((duration - 12.0).abs() < 1e-9);
+
+    // 0.05 s snapping.
+    let _ = machine::step(
+        &mut capture,
+        Event::TrimChanged {
+            start: 1.234,
+            end: 9.871,
+        },
+    );
+    let Capture::Review(review) = &capture else {
+        panic!("review expected")
+    };
+    assert!(
+        (review.draft_start - 1.25).abs() < 1e-9,
+        "{:?}",
+        review.draft_start
+    );
+    assert!(
+        (review.draft_end - 9.85).abs() < 1e-9,
+        "{:?}",
+        review.draft_end
+    );
+    assert!(review.changed());
+
+    // Dragging the start onto the end backs the start off to keep 0.1 s.
+    let _ = machine::step(
+        &mut capture,
+        Event::TrimChanged {
+            start: 9.86,
+            end: 9.85,
+        },
+    );
+    let Capture::Review(review) = &capture else {
+        panic!("review expected")
+    };
+    assert!(
+        (review.draft_end - review.draft_start - crate::domain::MIN_TRIM_DURATION).abs() < 1e-9,
+        "{:?}..{:?}",
+        review.draft_start,
+        review.draft_end
+    );
+
+    // Revert restores the row's trim, and an unchanged draft has no effects.
+    let _ = machine::step(&mut capture, Event::Revert);
+    let Capture::Review(review) = &capture else {
+        panic!("review expected")
+    };
+    assert!(!review.changed());
+    assert!((review.draft_start).abs() < 1e-9);
+    assert!((review.draft_end - 12.0).abs() < 1e-9);
+    assert!(
+        machine::step(
+            &mut capture,
+            Event::SaveVersion {
+                new_id: Uuid::nil()
+            }
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn save_version_moves_review_onto_the_copy() {
+    let mut capture = review();
+    let original = match &capture {
+        Capture::Review(review) => review.take_id,
+        _ => panic!("review expected"),
+    };
+    let _ = machine::step(
+        &mut capture,
+        Event::TrimChanged {
+            start: 1.0,
+            end: 5.0,
+        },
+    );
+    let new_id = Uuid::from_u128(77);
+    let effects = machine::step(&mut capture, Event::SaveVersion { new_id });
+    let Capture::Review(review) = &capture else {
+        panic!("review expected")
+    };
+    assert_eq!(review.take_id, new_id, "the copy is selected");
+    assert!(review.saved_version);
+    assert!(!review.changed(), "the draft is now the copy's trim");
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::SaveVersion { from, new_id: id, start, end }
+            if *from == original && *id == new_id && (*start - 1.0).abs() < 1e-9 && (*end - 5.0).abs() < 1e-9
+    )));
+}
+
+#[test]
+fn trash_retry_from_review_removes_the_row_and_arms() {
+    let mut capture = review();
+    let id = match &capture {
+        Capture::Review(review) => review.take_id,
+        _ => panic!("review expected"),
+    };
+    let effects = machine::step(&mut capture, Event::TrashRetry);
+    assert_eq!(capture, Capture::Armed);
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::RemoveTake { take_id } if *take_id == id))
+    );
+}
+
+// --- handlers and guards ----------------------------------------------------
+
+struct TestState {
+    part: PathBuf,
+    target: PathBuf,
+    started: bool,
+    canceled: bool,
+    failure: Option<CaptureState>,
+}
+
+struct TestBackend {
+    shared: Arc<Mutex<TestState>>,
+    level: Live<f32>,
+    peaks: Peaks,
+    permission: MicPermission,
+}
+
+impl TestBackend {
+    fn new(part: PathBuf, target: PathBuf) -> (Self, Arc<Mutex<TestState>>) {
+        let shared = Arc::new(Mutex::new(TestState {
+            part: part.clone(),
+            target,
+            started: false,
+            canceled: false,
+            failure: None,
+        }));
+        (
+            Self {
+                shared: shared.clone(),
+                level: Live::new(0.4),
+                peaks: Peaks::default(),
+                permission: MicPermission::Granted,
+            },
+            shared,
+        )
+    }
+}
+
+impl Backend for TestBackend {
+    fn devices(&self) -> Vec<InputDevice> {
+        Vec::new()
+    }
+
+    fn permission(&self) -> MicPermission {
+        self.permission
+    }
+
+    fn request_permission(&self, callback: PermissionCallback) {
+        callback(self.permission);
+    }
+
+    fn start(&mut self, _config: &CaptureConfig) -> Result<(), CaptureError> {
+        let mut shared = self.shared.lock().unwrap();
+        if let Some(parent) = shared.part.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::write(&shared.part, b"partial")
+            .map_err(|error| CaptureError::Io(error.to_string()))?;
+        shared.started = true;
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<crate::audio::capture::CapturedFile, CaptureError> {
+        let mut shared = self.shared.lock().unwrap();
+        if let Some(parent) = shared.target.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::rename(&shared.part, &shared.target)
+            .map_err(|error| CaptureError::Io(error.to_string()))?;
+        shared.started = false;
+        Ok(captured(2.0))
+    }
+
+    fn cancel(&mut self) {
+        let mut shared = self.shared.lock().unwrap();
+        let _ = std::fs::remove_file(&shared.part);
+        shared.started = false;
+        shared.canceled = true;
+    }
+
+    fn state(&self) -> CaptureState {
+        let shared = self.shared.lock().unwrap();
+        if let Some(state) = &shared.failure {
+            return state.clone();
+        }
+        if shared.started {
+            CaptureState::Recording
+        } else {
+            CaptureState::Idle
+        }
+    }
+
+    fn elapsed(&self) -> f64 {
+        0.0
+    }
+
+    fn level(&self) -> Live<f32> {
+        self.level.clone()
+    }
+
+    fn peaks(&self) -> &Peaks {
+        &self.peaks
+    }
+}
+
+#[test]
+fn cancel_discards_the_partial_and_keeps_prior_takes() {
+    let root = TempRoot::new("u12-cancel");
+    let song = song_in(&root);
+    let mut state = app_with(song, &root);
+    let part = root.path().join("part").join("recording.part");
+    let target = root.path().join("Takes").join("Take_3.m4a");
+    let (backend, shared) = TestBackend::new(part.clone(), target);
+    state.audio.capture = crate::audio::capture::Capture::new(Box::new(backend));
+
+    // A take from earlier must survive the cancelled one.
+    let prior = root.path().join("Takes").join("Take_1.m4a");
+    std::fs::create_dir_all(prior.parent().unwrap()).unwrap();
+    std::fs::write(&prior, b"prior audio").unwrap();
+
+    start_recording(&mut state);
+    assert!(
+        state.console.capture.is_recording(),
+        "the fake backend started"
+    );
+    assert!(part.is_file(), "the in-flight file exists");
+
+    cancel_recording(&mut state);
+    assert_eq!(state.console.capture, Capture::Armed);
+    assert!(shared.lock().unwrap().canceled, "the backend was cancelled");
+    assert!(!part.exists(), "the partial is discarded");
+    assert!(prior.is_file(), "the prior take is untouched");
+    assert_eq!(std::fs::read(&prior).unwrap(), b"prior audio".to_vec());
+    assert!(
+        state
+            .doc
+            .song
+            .as_ref()
+            .is_some_and(|song| song.takes.len() == 2),
+        "no row was added for the cancelled take"
+    );
+}
+
+#[test]
+fn failed_start_keeps_prior_takes_and_shows_the_inline_error() {
+    let root = TempRoot::new("u12-failed");
+    let song = song_in(&root);
+    let mut state = app_with(song, &root);
+    let (mut backend, _shared) = TestBackend::new(root.path().join("p"), root.path().join("T"));
+    backend.permission = MicPermission::Denied;
+    state.audio.capture = crate::audio::capture::Capture::new(Box::new(backend));
+
+    start_recording(&mut state);
+    assert!(matches!(
+        &state.console.capture,
+        Capture::Failed { error, interrupted: false } if error.kind == ErrorKind::MicDenied
+    ));
+    assert_eq!(
+        state.doc.song.as_ref().map(|song| song.takes.len()),
+        Some(2),
+        "prior takes are untouched"
+    );
+}
+
+#[test]
+fn poll_ticks_the_timecode_and_catches_an_interruption() {
+    let root = TempRoot::new("u12-poll");
+    let song = song_in(&root);
+    let mut state = app_with(song, &root);
+    let (backend, shared) = TestBackend::new(root.path().join("part"), root.path().join("take"));
+    state.audio.capture = crate::audio::capture::Capture::new(Box::new(backend));
+    state.console.capture = started(1);
+    shared.lock().unwrap().started = true;
+
+    assert!(!poll(&mut state, 0.0), "a timecode tick is live-only");
+    assert_eq!(&*state.console.elapsed_text.get(), "0:00");
+
+    shared.lock().unwrap().failure = Some(CaptureState::Interrupted("device lost".to_string()));
+    assert!(poll(&mut state, 0.0), "an interruption must repaint");
+    assert!(matches!(
+        &state.console.capture,
+        Capture::Failed {
+            interrupted: true,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn recording_pauses_playback() {
+    // The effect order is the contract: pause before the permission gate can start capture.
+    let effects = machine::step(
+        &mut Capture::Armed,
+        Event::RecordPressed {
+            attempt: 1,
+            plan: plan(),
+        },
+    );
+    assert_eq!(effects.first(), Some(&Effect::PausePlayback));
+    assert!(matches!(
+        effects.get(1),
+        Some(Effect::CheckPermission { .. })
+    ));
+
+    // And through a real playback handle where the test host can open one.
+    let root = TempRoot::new("u12-pause");
+    let wav = root.path().join("take.wav");
+    if write_wav(&wav, 0.2).is_ok() {
+        let mut playback = Playback::new();
+        if playback.audition(&wav, (0.0, 0.0)).is_ok() {
+            assert_eq!(playback.state(), PlaybackState::Playing);
+            playback.pause();
+            assert_eq!(playback.state(), PlaybackState::Paused);
+        }
+    }
+}
+
+#[test]
+fn app_errors_map_to_the_shipped_callouts() {
+    let (denied, interrupted) = app_error(&CaptureError::Denied);
+    assert_eq!(denied.kind, ErrorKind::MicDenied);
+    assert!(!interrupted);
+    let (interrupted_error, warning) = app_error(&CaptureError::Interrupted("unplugged".into()));
+    assert_eq!(interrupted_error.kind, ErrorKind::MicInUse);
+    assert!(warning);
+    let (disk, _) = app_error(&CaptureError::Failed("the disk is full".into()));
+    assert_eq!(disk.kind, ErrorKind::DiskFull);
+    let (busy, _) = app_error(&CaptureError::Failed("device is in use".into()));
+    assert_eq!(busy.kind, ErrorKind::MicInUse);
+}
+
+#[test]
+fn bpm_commits_clamped_and_never_reuses_a_bad_draft() {
+    let root = TempRoot::new("u12-bpm");
+    let song = song_in(&root);
+    let mut state = app_with(song, &root);
+
+    state.console.bpm_edit.text = "500".to_string();
+    commit_bpm(&mut state);
+    assert_eq!(state.doc.song.as_ref().and_then(|song| song.bpm), Some(240));
+    assert_eq!(state.console.bpm_edit.text, "240");
+
+    state.console.bpm_edit.text = "20".to_string();
+    commit_bpm(&mut state);
+    assert_eq!(state.doc.song.as_ref().and_then(|song| song.bpm), Some(40));
+
+    state.console.bpm_edit.text = "tempo".to_string();
+    commit_bpm(&mut state);
+    assert_eq!(
+        state.doc.song.as_ref().and_then(|song| song.bpm),
+        Some(40),
+        "garbage falls back to the song's tempo instead of a wild value"
+    );
+
+    nudge_bpm(&mut state, 1);
+    assert_eq!(state.doc.song.as_ref().and_then(|song| song.bpm), Some(41));
+}
+
+#[test]
+fn take_files_use_the_shipped_whole_second_name() {
+    assert_eq!(
+        take_file(3, "2026-12-08T10:00:00.123456789Z"),
+        "Takes/Take_3_2026-12-08T10-00-00.m4a"
+    );
+}
+
+#[test]
+fn a_row_click_cannot_interrupt_a_recording() {
+    let root = TempRoot::new("u12-row-click");
+    let song = song_in(&root);
+    let take = song.takes[0].id;
+    let mut state = app_with(song, &root);
+    state.console.capture = started(1);
+    open_review(&mut state, take);
+    assert!(
+        state.console.capture.is_recording(),
+        "the recording owns the console"
+    );
+    assert!(state.console.reviewing().is_none());
+}
+
+#[test]
+fn record_key_without_a_song_is_inert() {
+    let mut state = AppState::default();
+    assert!(state.doc.song.is_none());
+    start_recording(&mut state);
+    assert_eq!(state.console.capture, Capture::Armed);
+}
+
+// --- scenes -----------------------------------------------------------------
+
+fn console_view(s: &AppState, cx: &mut rune::Cx<AppState>) -> El {
+    super::view(s, crate::ui::shell::kit(cx.system_dark()))
+}
+
+fn render(state: AppState) -> Runtime<AppState> {
+    let mut rt = Runtime::new(
+        state,
+        console_view,
+        (440.0, 760.0),
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+    );
+    rt.frame(0.0);
+    rt
+}
+
+#[test]
+fn scenes_render() {
+    let root = TempRoot::new("u12-scenes");
+
+    let mut state = AppState::default();
+    state.console.store = Some(Store::with_root(root.path()));
+    scene_armed(&mut state);
+    let rt = render(state);
+    for key in [
+        "record-key",
+        "metronome",
+        "bpm-input",
+        "take-list",
+        "console-input",
+    ] {
+        assert!(rt.find(key).is_some(), "console-armed misses {key}");
+    }
+
+    let mut state = AppState::default();
+    state.console.store = Some(Store::with_root(root.path()));
+    scene_recording(&mut state);
+    let rt = render(state);
+    for key in [
+        "console-recording",
+        "record-key",
+        "level-meter",
+        "live-waveform",
+    ] {
+        assert!(rt.find(key).is_some(), "console-recording misses {key}");
+    }
+
+    let mut state = AppState::default();
+    state.console.store = Some(Store::with_root(root.path()));
+    scene_review(&mut state);
+    let rt = render(state);
+    for key in [
+        "console-review",
+        "trim-canvas",
+        "review-save",
+        "review-revert",
+        "review-trash",
+        "record-key",
+    ] {
+        assert!(rt.find(key).is_some(), "console-review misses {key}");
+    }
+
+    let mut state = AppState::default();
+    scene_error_mic(&mut state);
+    let rt = render(state);
+    assert!(rt.find("console-failure").is_some());
+    assert!(rt.find("mic-open-settings").is_some());
+    assert!(rt.find("record-retry").is_some());
+
+    let mut state = AppState::default();
+    state.console.store = Some(Store::with_root(root.path()));
+    scene_error_missing(&mut state);
+    let missing = state
+        .doc
+        .song
+        .as_ref()
+        .and_then(|song| song.takes.first())
+        .map(|take| take.id)
+        .unwrap_or_default();
+    let rt = render(state);
+    assert!(
+        rt.find(&format!("take-missing-{missing}")).is_some(),
+        "the missing file is badged on its row"
+    );
+    assert!(rt.find("record-key").is_some());
+}
+
+#[test]
+fn scene_recording_shows_the_live_clock_and_meter() {
+    let mut state = AppState::default();
+    scene_recording(&mut state);
+    assert!((state.audio.capture.elapsed() - 42.0).abs() < 1e-9);
+    assert!(state.console.capture.is_recording());
+    let rt = render(state);
+    assert!(rt.find("level-meter-fill").is_some());
+    assert!(rt.find("live-waveform").is_some());
+}
+
+#[test]
+fn review_scene_shows_an_enabled_save_when_the_draft_moved() {
+    let mut state = AppState::default();
+    scene_review(&mut state);
+    let rt = render(state);
+    assert!(rt.find("review-save").is_some());
+    assert!(rt.find("review-revert").is_some());
+}
+
+#[test]
+fn input_popover_lists_devices_and_hides_left_right() {
+    let mut state = AppState::default();
+    scene_armed(&mut state);
+    state.console.devices = vec![InputDevice {
+        id: "built-in".to_string(),
+        name: "Built-in Microphone".to_string(),
+        is_default: true,
+        channels: 2,
+        sample_rate: 48_000,
+    }];
+    state.console.input_open = true;
+    let rt = render(state);
+    for key in [
+        "input-mix-content",
+        "input-mix-body",
+        "input-device-default",
+        "input-device-built-in",
+        "channel-modes",
+    ] {
+        assert!(rt.find(key).is_some(), "input popover misses {key}");
+    }
+    // Left/Right are absent, and the note says why.
+    assert!(rt.find("channel-left").is_none());
+    assert!(rt.find("channel-right").is_none());
+}
+
+#[test]
+fn take_menu_offers_the_four_row_actions() {
+    let mut state = AppState::default();
+    scene_armed(&mut state);
+    let id = state
+        .doc
+        .song
+        .as_ref()
+        .and_then(|song| song.takes.first())
+        .map(|take| take.id)
+        .unwrap_or_default();
+    let mut rt = render(state);
+    rt.click(&format!("take-menu-{id}"));
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state.console.capture,
+        Capture::Armed,
+        "the row's press handler is not also opening review"
+    );
+    for key in [
+        format!("take-play-{id}"),
+        format!("take-main-{id}"),
+        format!("take-reveal-{id}"),
+        format!("take-delete-{id}"),
+    ] {
+        assert!(rt.find(&key).is_some(), "take menu misses {key}");
+    }
+}
+
+// --- helpers ----------------------------------------------------------------
+
+/// Mono 16-bit WAV; `AudioClip` decodes it without a codec feature.
+fn write_wav(path: &Path, seconds: f64) -> std::io::Result<()> {
+    const RATE: u32 = 8_000;
+    let frames = (seconds * f64::from(RATE)).round() as u32;
+    let data_len = frames * 2;
+    let mut bytes = Vec::with_capacity(44 + data_len as usize);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&RATE.to_le_bytes());
+    bytes.extend_from_slice(&(RATE * 2).to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_len.to_le_bytes());
+    for frame in 0..frames {
+        let sample = ((frame as f32 * 0.05).sin() * 0.2 * f32::from(i16::MAX)) as i16;
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    std::fs::write(path, bytes)
+}

@@ -1,25 +1,1005 @@
 //! Song library and section outline. U09 owns this.
 //!
-//! Scaffold state only: the projection the sidebar will render from, and its scenes.
+//! The left column: search, songs (newest first, archived hidden) and the selected song's
+//! sections. The projection is [`SongSummary`], filled by the tolerant store scan (a worker, see
+//! [`ensure_loaded`]) and updated optimistically by create / rename / archive, whose disk work
+//! runs on a worker too. `view` itself reads state only: no filesystem, no clock arithmetic
+//! beyond the [`Library::now`] snapshot taken when the scan lands.
+//!
+//! ```
+//! // main.rs: once, from `poll`
+//! // let started = ui::library::ensure_loaded(s, tx);
+//! ```
+//!
+//! Shell wiring (U08): `library::view(s, cx, k)` replaces the sidebar body.
 
-use crate::app::AppState;
+use rune::{Cx, El, Icon, Key, TextEdit, Tx, col, el, row, text};
+use rune_kit::shell::{Sidebar, SidebarRow};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
+use time::OffsetDateTime;
+use uuid::Uuid;
 
-/// Rows the sidebar renders. U09 replaces this with `SongSummary` from the store scan.
-#[derive(Default)]
+use crate::app::{AppError, AppState, ErrorKind, Selection};
+use crate::copy;
+use crate::domain::{
+    Section, SectionId, Song, SongId, Timestamp, format_timestamp, parse_timestamp, relative_date,
+};
+use crate::store::{SongSummary, Store, StoreError};
+use crate::theme::{self, metrics, space};
+use crate::ui::chrome;
+use crate::ui::overlays::OverlayKey;
+use crate::ui::sheet;
+
+// Copy not yet promoted to `copy.rs` (that file is shared; the shell keeps the same TODO shape).
+const SEARCH_PLACEHOLDER: &str = "Search songs";
+const ARCHIVED: &str = "Archived";
+const ARCHIVE_SONG: &str = "Archive song";
+
+/// The song row's name type (12.5 medium as shipped). `theme.rs` is Phase 0; promote there when
+/// its owner next edits it.
+const SONG_NAME: rune::TextStyle = rune::TextStyle::new(12.5, 500.0).lh(16.0);
+
+/// Points between rows in the sidebar list (rows carry their own 44/40 pt height).
+const ROW_GAP: f32 = 2.0;
+/// The tracked section header row's height.
+const HEADER_H: f32 = 22.0;
+/// The "+ Add section" row's height.
+const ADD_SECTION_H: f32 = 30.0;
+/// The "Archived N" footer line's height.
+const FOOTER_H: f32 = 20.0;
+
+/// A plus glyph for the two "new" affordances (Rune's kit ships chrome glyphs, not this one).
+static PLUS: Icon = Icon {
+    name: "demo-desk-plus",
+    view: 16.0,
+    body: r#"<path d="M8 3.5V12.5M3.5 8H12.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/>"#,
+};
+
+/// What the sidebar renders from.
+///
+/// `songs` holds the **active** rows only, newest first (the store scan's order); `archived`
+/// counts the hidden ones for the footer. Rename state lives here rather than in `AppState`
+/// (which is Phase 0 and must not grow fields).
 pub struct Library {
-    pub songs: Vec<SongRow>,
+    pub songs: Vec<SongSummary>,
     pub archived: usize,
-    pub search: String,
+    pub search: TextEdit,
+    /// The live inline-rename field; `SidebarRow::renaming` edits it in place.
+    pub rename: TextEdit,
+    /// The song whose name is being edited, if any.
+    pub renaming: Option<SongId>,
+    /// The song a confirm dialog will archive when accepted.
+    pub pending_archive: Option<SongId>,
+    /// The scan's clock snapshot, so row meta ("Created 2 days ago") is deterministic per frame.
+    pub now: OffsetDateTime,
+    /// A scan has landed (or failed) at least once.
+    pub loaded: bool,
+    /// A scan is in flight.
+    pub scanning: bool,
+    /// Generation fence for the in-flight scan (engineering standard 14).
+    pub generation: u64,
 }
 
-pub struct SongRow {
-    pub id: uuid::Uuid,
-    pub name: String,
-    pub section_count: usize,
+impl Default for Library {
+    fn default() -> Self {
+        Self {
+            songs: Vec::new(),
+            archived: 0,
+            search: TextEdit::default(),
+            rename: TextEdit::default(),
+            renaming: None,
+            pending_archive: None,
+            now: OffsetDateTime::now_utc(),
+            loaded: false,
+            scanning: false,
+            generation: 0,
+        }
+    }
 }
 
-pub fn scene_empty(_s: &mut AppState) {}
+impl Library {
+    /// The shell's sidebar body. The free [`view`] is the same entry point.
+    pub fn view(&self, s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
+        let scale = cx.env().scale;
 
-pub fn scene_library(_s: &mut AppState) {}
+        // No songs at all: the shared empty state (search has nothing to filter).
+        if self.songs.is_empty() {
+            return col()
+                .key("library")
+                .w_full()
+                .h_full()
+                .child(chrome::empty_state(
+                    k,
+                    chrome::EmptyState {
+                        key: "library-empty",
+                        icon: Some(&chrome::icons::SONG),
+                        title: copy::EMPTY_LIBRARY_TITLE,
+                        hint: copy::EMPTY_LIBRARY_HINT,
+                        action: Some(new_song_button(k)),
+                    },
+                ));
+        }
 
-pub fn scene_library_archived(_s: &mut AppState) {}
+        let visible = self.filtered();
+        let selected = selected_song(s);
+
+        let mut sidebar = Sidebar::new()
+            .label("Songs and sections")
+            .inset(space::S2)
+            .header_gap(space::S1)
+            .header_padding(space::S2, space::S2)
+            .row_gap(ROW_GAP)
+            .header(search_field(self, k))
+            .header(songs_header(k, visible.len()));
+
+        for summary in &visible {
+            sidebar = sidebar.child(song_row(self, k, summary, selected));
+        }
+        if visible.is_empty() {
+            sidebar = sidebar.child(no_results(k, &self.search.text));
+        }
+
+        // The outline is the loaded document's, and only while it is the selected song's.
+        let doc = s.doc.song.as_ref().filter(|song| Some(song.id) == selected);
+        if let Some(song) = doc {
+            sidebar = sidebar
+                .child(chrome::hairline(k, scale).key("library-songs-rule"))
+                .child(sections_header(k, song.sections.len()));
+            for section in &song.sections {
+                sidebar = sidebar.child(section_row(s, k, song.id, section));
+            }
+            sidebar = sidebar.child(add_section(k));
+        }
+
+        if self.archived > 0 {
+            sidebar = sidebar.footer(archived_footer(k, self.archived));
+        }
+        sidebar.build(k)
+    }
+
+    /// Active songs matching the search, newest first. Case-insensitive and name-only.
+    fn filtered(&self) -> Vec<&SongSummary> {
+        let query = self.search.text.trim().to_lowercase();
+        self.songs
+            .iter()
+            .filter(|row| name_matches(&row.name, &query))
+            .collect()
+    }
+}
+
+/// The shell's entry point: `library::view(s, cx, k)`.
+pub fn view(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
+    s.library.view(s, cx, k)
+}
+
+fn name_matches(name: &str, query_lower: &str) -> bool {
+    query_lower.is_empty() || name.to_lowercase().contains(query_lower)
+}
+
+fn selected_song(s: &AppState) -> Option<SongId> {
+    match s.selection {
+        Selection::Song(id) => Some(id),
+        Selection::Section { song, .. } => Some(song),
+        Selection::None => None,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Loading
+// ---------------------------------------------------------------------------------------------
+
+/// Starts the launch scan once: idempotent, worker-only filesystem work, landed through
+/// `update_if` behind a generation fence.
+///
+/// Call it from `AppSpec::poll`; it returns whether it started a scan (so `poll` can report a
+/// visible change). No handle (tests, scenes) is a cheap no-op.
+pub fn ensure_loaded(s: &mut AppState, _tx: &mut Tx) -> bool {
+    if s.library.loaded || s.library.scanning {
+        return false;
+    }
+    let Some(handle) = s.handle.clone() else {
+        return false;
+    };
+
+    s.library.scanning = true;
+    s.library.generation = s.library.generation.wrapping_add(1);
+    let generation = s.library.generation;
+
+    let spawned = rune::task::spawn("library-scan", move || {
+        let result = Store::open().and_then(|store| store.scan());
+        handle.update_if(move |s: &mut AppState, _tx: &mut Tx| {
+            // A later scan superseded this one: never clobber newer projection state.
+            if s.library.generation != generation || !s.library.scanning {
+                return false;
+            }
+            s.library.scanning = false;
+            s.library.loaded = true;
+            match result {
+                Ok(rows) => {
+                    s.library.archived = rows.iter().filter(|row| row.is_archived()).count();
+                    s.library.songs = rows
+                        .into_iter()
+                        .filter(|row| row.archived_at.is_none())
+                        .collect();
+                    s.library.now = OffsetDateTime::now_utc();
+                }
+                Err(err) => {
+                    s.error = Some(AppError {
+                        kind: ErrorKind::Store,
+                        detail: err.to_string(),
+                    });
+                }
+            }
+            true
+        });
+    });
+
+    if spawned.is_err() {
+        // The thread pool refused the job; retry on a later poll rather than hanging "loading".
+        s.library.scanning = false;
+        return false;
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------------------------
+// Handlers
+// ---------------------------------------------------------------------------------------------
+
+/// A new "Untitled Song": one `Verse 1`, bpm 88, 4/4, selected with its name focused for
+/// Finder-style rename. The document is written on a worker; the row appears immediately.
+pub fn create_song(s: &mut AppState, tx: &mut Tx) {
+    let id = SongId::new_v4();
+    let song = draft_song(id, format_timestamp(OffsetDateTime::now_utc()));
+    let summary = summary_of(&song);
+
+    s.library.search.clear();
+    s.library.songs.insert(0, summary);
+    s.selection = Selection::Song(id);
+
+    s.library.rename = TextEdit::new(song.name.clone());
+    s.library.rename.focused = true;
+    s.library.rename.set_selection(0, song.name.len());
+    s.library.renaming = Some(id);
+
+    persist_song(s, song);
+    sheet::load(s, tx, id);
+}
+
+/// Focuses a song's name for inline rename. Ignored while another rename is open.
+pub fn begin_rename(s: &mut AppState, _tx: &mut Tx, id: SongId) {
+    if s.library.renaming.is_some() {
+        return;
+    }
+    let Some(summary) = s.library.songs.iter().find(|row| row.id == id) else {
+        return;
+    };
+    let name = summary.name.clone();
+    s.library.rename = TextEdit::new(name.clone());
+    s.library.rename.focused = true;
+    s.library.rename.set_selection(0, name.len());
+    s.library.renaming = Some(id);
+}
+
+/// Return in the rename field: trims and commits; a blank name keeps the old one (Finder-style).
+pub fn commit_rename(s: &mut AppState, _tx: &mut Tx) {
+    let Some(id) = s.library.renaming.take() else {
+        return;
+    };
+    s.library.rename.focused = false;
+    let name = s.library.rename.text.trim().to_owned();
+    if name.is_empty() {
+        return;
+    }
+    let Some(summary) = s.library.songs.iter_mut().find(|row| row.id == id) else {
+        return;
+    };
+    if summary.name == name {
+        return;
+    }
+    summary.name = name.clone();
+    rename_on_disk(s, id, name);
+}
+
+/// Escape in the rename field: no change reaches the projection or the disk.
+pub fn cancel_rename(s: &mut AppState, _tx: &mut Tx) {
+    s.library.renaming = None;
+    s.library.rename.focused = false;
+}
+
+/// Records the row to archive and raises the shared confirmation dialog (U08's overlay layer).
+pub fn request_archive(s: &mut AppState, id: SongId) {
+    if !s.library.songs.iter().any(|row| row.id == id) {
+        return;
+    }
+    s.library.pending_archive = Some(id);
+    s.overlays.open(OverlayKey::ConfirmArchive);
+}
+
+/// The confirm dialog's accepted arm (U08 wires `Overlays::accept` to this).
+pub fn archive_pending(s: &mut AppState) {
+    let Some(id) = s.library.pending_archive.take() else {
+        return;
+    };
+    archive_song(s, id);
+}
+
+/// Hides a song from the list, bumps the footer, clears a selection on it, and stamps
+/// `archived_at` on a worker.
+pub fn archive_song(s: &mut AppState, id: SongId) {
+    let before = s.library.songs.len();
+    s.library.songs.retain(|row| row.id != id);
+    if s.library.songs.len() == before {
+        return;
+    }
+    s.library.archived += 1;
+    if s.library.renaming == Some(id) {
+        s.library.renaming = None;
+        s.library.rename.focused = false;
+    }
+    if selected_song(s) == Some(id) {
+        s.selection = Selection::None;
+    }
+    let at = format_timestamp(OffsetDateTime::now_utc());
+    with_store(s, "library-archive", move |store| store.archive(id, at));
+}
+
+/// Selects a song, reloads the sheet, and clears any rename in progress.
+fn select_song(s: &mut AppState, tx: &mut Tx, id: SongId) {
+    if s.library.renaming.is_some_and(|renaming| renaming != id) {
+        cancel_rename(s, tx);
+    }
+    s.selection = Selection::Song(id);
+    sheet::load(s, tx, id);
+}
+
+/// Selects one section; the sheet owns the text, this only drives the outline and console.
+fn select_section(s: &mut AppState, song: SongId, section: SectionId) {
+    s.selection = Selection::Section { song, section };
+}
+
+/// ⌘F's body (the menu item lives in U14's map): put the caret in the search field.
+pub fn focus_search(tx: &mut Tx) {
+    tx.focus("song-search", true);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Worker helpers
+// ---------------------------------------------------------------------------------------------
+
+/// The domain document a new song starts from: `Verse 1` with a real id, bpm 88, 4/4.
+fn draft_song(id: SongId, created_at: Timestamp) -> Song {
+    let mut song = Song::new(id, copy::UNTITLED_SONG, created_at);
+    // `Song::new` synthesizes the invariant section with the nil id; the store needs a real one.
+    song.sections.clear();
+    song.ensure_one_section_with(SectionId::new_v4());
+    song
+}
+
+fn summary_of(song: &Song) -> SongSummary {
+    SongSummary {
+        id: song.id,
+        name: song.name.clone(),
+        created_at: song.created_at.clone(),
+        archived_at: song.archived_at.clone(),
+        section_count: song.sections.len(),
+        take_count: song.takes.len(),
+    }
+}
+
+fn persist_song(s: &AppState, song: Song) {
+    with_store(s, "library-create", move |store| store.create(&song));
+}
+
+fn rename_on_disk(s: &AppState, id: SongId, name: String) {
+    with_store(s, "library-rename", move |store| {
+        let mut song = store.load(id)?;
+        song.name = name;
+        store.save(&song)
+    });
+}
+
+/// Runs `work` on the store worker, reporting a failure through `AppState::error`.
+///
+/// `Store::open` resolves the data folder off the UI thread, so the handler never touches disk.
+fn with_store(
+    s: &AppState,
+    name: &'static str,
+    work: impl FnOnce(&Store) -> Result<(), StoreError> + Send + 'static,
+) {
+    let Some(handle) = s.handle.clone() else {
+        return;
+    };
+    let _ = rune::task::spawn(name, move || {
+        let failure = match Store::open() {
+            Ok(store) => work(&store).err(),
+            Err(err) => Some(err),
+        };
+        if let Some(err) = failure {
+            handle.update_if(move |s: &mut AppState, _tx: &mut Tx| {
+                s.error = Some(AppError {
+                    kind: ErrorKind::Store,
+                    detail: err.to_string(),
+                });
+                true
+            });
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Chrome
+// ---------------------------------------------------------------------------------------------
+
+fn new_song_button(k: &Kit) -> El {
+    Button::new(copy::NEW_SONG)
+        .control_size(ControlSize::Small)
+        .on_press_tx(create_song)
+        .build(k)
+        .key("library-new-song")
+}
+
+fn search_field(library: &Library, k: &Kit) -> El {
+    let mut field = TextInput::new(&library.search)
+        .height(metrics::SEARCH_H)
+        .width(None)
+        .leading_icon(k.glyph.search)
+        .placeholder(SEARCH_PLACEHOLDER)
+        .label(SEARCH_PLACEHOLDER)
+        .on_edit(|s: &mut AppState| &mut s.library.search)
+        .on_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
+            if ev.key == Key::Escape {
+                s.library.search.focused = false;
+                tx.focus("sidebar-list", true);
+                true
+            } else {
+                false
+            }
+        });
+    // The clear affordance only exists while there is something to clear (macOS hides it too).
+    if !library.search.text.is_empty() {
+        field = field.clear_button();
+    }
+    field
+        .build(k)
+        // `Tx::focus` lands on the first focusable child: the editor inside the box.
+        .key("song-search")
+}
+
+fn songs_header(k: &Kit, count: usize) -> El {
+    row()
+        .key("library-songs-header")
+        .w_full()
+        .h(HEADER_H)
+        .px(space::S1)
+        .gap(space::S1)
+        .center_y()
+        .child(
+            text(copy::SONGS_HEADER)
+                .font(theme::type_::SECTION)
+                .color(k.c.text_faint)
+                .grow(1.0)
+                .a11y_hidden(),
+        )
+        .child(
+            text(count.to_string())
+                .key("library-song-count")
+                .font(theme::type_::META)
+                .color(k.c.text_faint)
+                .a11y_hidden(),
+        )
+        .child(
+            IconButton::new(&PLUS)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .label(copy::NEW_SONG)
+                .help(copy::NEW_SONG)
+                .on_press_tx(create_song)
+                .build(k)
+                .key("library-new-song"),
+        )
+}
+
+fn sections_header(k: &Kit, count: usize) -> El {
+    row()
+        .key("library-sections-header")
+        .w_full()
+        .h(HEADER_H)
+        .px(space::S1)
+        .gap(space::S1)
+        .center_y()
+        .child(
+            text(copy::SECTIONS_HEADER)
+                .font(theme::type_::SECTION)
+                .color(k.c.text_faint)
+                .grow(1.0)
+                .a11y_hidden(),
+        )
+        .child(
+            text(count.to_string())
+                .key("library-section-count")
+                .font(theme::type_::META)
+                .color(k.c.text_faint)
+                .a11y_hidden(),
+        )
+}
+
+fn song_row(library: &Library, k: &Kit, summary: &SongSummary, selected: Option<SongId>) -> El {
+    let id = summary.id;
+    let mut builder = SidebarRow::new(summary.name.clone())
+        .height(metrics::ROW_H_SONG)
+        .title_style(SONG_NAME)
+        .subtitle(song_meta(summary, library.now))
+        .subtitle_style(theme::type_::META)
+        .subtitle_color(k.c.text_faint)
+        .selected(selected == Some(id))
+        .on_select(move |s: &mut AppState, tx: &mut Tx| select_song(s, tx, id))
+        .on_double_click(move |s: &mut AppState, tx: &mut Tx| begin_rename(s, tx, id))
+        .trailing(archive_button(k, id, &summary.name));
+    if library.renaming == Some(id) {
+        builder = builder.renaming(
+            &library.rename,
+            |s: &mut AppState| &mut s.library.rename,
+            commit_rename,
+            cancel_rename,
+        );
+    }
+    builder.build(k).key(format!("song-{id}"))
+}
+
+fn section_row(s: &AppState, k: &Kit, song: SongId, section: &Section) -> El {
+    let id = section.id;
+    let title = if section.title.trim().is_empty() {
+        copy::UNTITLED_SECTION.to_owned()
+    } else {
+        section.title.clone()
+    };
+    SidebarRow::new(title)
+        .avatar(
+            el().w(metrics::SECTION_TICK_W)
+                .h(metrics::SECTION_TICK_H)
+                .radius(metrics::SECTION_TICK_W / 2.0)
+                .fill(theme::section_color(section.kind, k.dark))
+                .a11y_hidden(),
+        )
+        .height(metrics::ROW_H_SECTION)
+        .title_style(theme::type_::LABEL)
+        .detail(section.kind.display_name())
+        .selected(section_selected(s, song, id))
+        .on_select(move |s: &mut AppState, _tx: &mut Tx| select_section(s, song, id))
+        .build(k)
+        .key(format!("section-{id}"))
+}
+
+/// A song row also counts as selecting its first section until one is picked explicitly.
+fn section_selected(s: &AppState, song: SongId, id: SectionId) -> bool {
+    match s.selection {
+        Selection::Section {
+            song: selected_song,
+            section: selected,
+        } => selected_song == song && selected == id,
+        Selection::Song(selected) => selected == song && first_section(s, song) == Some(id),
+        Selection::None => false,
+    }
+}
+
+fn first_section(s: &AppState, song: SongId) -> Option<SectionId> {
+    s.doc
+        .song
+        .as_ref()
+        .filter(|doc| doc.id == song)
+        .and_then(|doc| doc.sections.first())
+        .map(|first| first.id)
+}
+
+fn archive_button(k: &Kit, id: SongId, name: &str) -> El {
+    IconButton::new(&chrome::icons::MORE)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .label(format!("{ARCHIVE_SONG} “{name}”"))
+        .help(ARCHIVE_SONG)
+        .on_press(move |s: &mut AppState| request_archive(s, id))
+        .build(k)
+        .key(format!("song-{id}-archive"))
+}
+
+fn add_section(k: &Kit) -> El {
+    Button::new(format!("+ {}", copy::ADD_SECTION))
+        .variant(ButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .on_press(|s: &mut AppState| s.overlays.open(OverlayKey::SectionEditor))
+        .build(k)
+        .key("library-add-section")
+        .w_full()
+        .h(ADD_SECTION_H)
+}
+
+fn archived_footer(k: &Kit, count: usize) -> El {
+    row()
+        .key("library-archived")
+        .w_full()
+        .h(FOOTER_H)
+        .px(space::S1)
+        .center_y()
+        .child(
+            text(format!("{ARCHIVED} {count}"))
+                .key("library-archived-count")
+                .font(theme::type_::META)
+                .color(k.c.text_faint),
+        )
+}
+
+fn no_results(k: &Kit, query: &str) -> El {
+    text(format!("No songs match “{}”", query.trim()))
+        .key("library-no-results")
+        .font(theme::type_::LABEL)
+        .color(k.c.text_faint)
+        .px(space::S1)
+        .py(space::S2)
+}
+
+/// "Created 3 days ago · 4 sections". Unparseable timestamps fall back to the count alone.
+fn song_meta(summary: &SongSummary, now: OffsetDateTime) -> String {
+    let sections = match summary.section_count {
+        1 => "1 section".to_owned(),
+        count => format!("{count} sections"),
+    };
+    match parse_timestamp(&summary.created_at) {
+        Some(then) => format!("Created {} · {sections}", relative_date(now, then)),
+        None => sections,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Scenes
+// ---------------------------------------------------------------------------------------------
+
+/// `--scene empty`: the empty library, which `AppState::default` already is.
+pub fn scene_empty(s: &mut AppState) {
+    s.library = Library::default();
+    s.selection = Selection::None;
+    s.doc.song = None;
+}
+
+/// `--scene library`: six songs, "Half Light" selected with its four sections.
+pub fn scene_library(s: &mut AppState) {
+    let doc = crate::domain::fixtures::small_song();
+    s.library = Library {
+        songs: fixture_songs(),
+        archived: 0,
+        now: scene_now(),
+        ..Library::default()
+    };
+    s.selection = Selection::Song(doc.id);
+    s.doc.open(doc);
+}
+
+/// `--scene library-archived`: the same six with two archived (footer only).
+pub fn scene_library_archived(s: &mut AppState) {
+    scene_library(s);
+    s.library.archived = 2;
+}
+
+fn scene_now() -> OffsetDateTime {
+    parse_timestamp("2026-12-08T09:00:00Z").unwrap_or_else(OffsetDateTime::now_utc)
+}
+
+/// Fixed rows for the scenes: newest first, one of them the `small_song` fixture.
+fn fixture_songs() -> Vec<SongSummary> {
+    let mut songs: Vec<SongSummary> = [
+        (
+            0x0000_0000_0000_1301,
+            "Night Drive",
+            "2026-12-07T18:20:00Z",
+            5usize,
+        ),
+        (
+            0x0000_0000_0000_1302,
+            "Paper Lantern",
+            "2026-11-22T10:05:00Z",
+            3,
+        ),
+        (
+            0x0000_0000_0000_1303,
+            "Static Bloom",
+            "2026-11-14T21:40:00Z",
+            2,
+        ),
+        (
+            0x0000_0000_0000_1304,
+            "Blue Hour",
+            "2026-11-02T08:15:00Z",
+            6,
+        ),
+        (
+            0x0000_0000_0000_1305,
+            "Slow Weather",
+            "2026-10-18T16:30:00Z",
+            1,
+        ),
+    ]
+    .into_iter()
+    .map(|(id, name, created_at, section_count)| SongSummary {
+        id: Uuid::from_u128(id),
+        name: name.to_owned(),
+        created_at: created_at.to_owned(),
+        archived_at: None,
+        section_count,
+        take_count: 0,
+    })
+    .collect();
+    // "Half Light" (2026-11-30) sorts second, and its document is the scene's outline.
+    songs.insert(1, summary_of(&crate::domain::fixtures::small_song()));
+    songs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Env, Runtime};
+
+    fn runtime(state: AppState) -> Runtime<AppState> {
+        let env = Env {
+            system_dark: true,
+            scale: 2.0,
+        };
+        let mut rt = Runtime::new(state, page, (232.0, 760.0), env);
+        rt.frame(0.0);
+        rt
+    }
+
+    fn page(s: &AppState, cx: &mut Cx<AppState>) -> El {
+        let k = theme::kit(cx.system_dark());
+        view(s, cx, k)
+    }
+
+    fn summary(id: u128, name: &str, created_at: &str, sections: usize) -> SongSummary {
+        SongSummary {
+            id: Uuid::from_u128(id),
+            name: name.to_owned(),
+            created_at: created_at.to_owned(),
+            archived_at: None,
+            section_count: sections,
+            take_count: 0,
+        }
+    }
+
+    fn state_with(rows: Vec<SongSummary>) -> AppState {
+        let mut s = AppState::default();
+        s.library.songs = rows;
+        s.library.now = scene_now();
+        s
+    }
+
+    fn row_key(id: SongId) -> String {
+        format!("song-{id}")
+    }
+
+    #[test]
+    fn search_is_case_insensitive_and_name_only() {
+        let half = summary(1, "Half Light", "2026-12-01T00:00:00Z", 4);
+        let night = summary(2, "Night Drive", "2026-12-02T00:00:00Z", 3);
+        let chorus = summary(3, "Light Chorus", "2026-12-03T00:00:00Z", 2);
+
+        // Name matching, whatever the case.
+        let mut s = state_with(vec![half.clone(), night.clone(), chorus.clone()]);
+        s.library.search.text = "LIGHT".to_owned();
+        let rt = runtime(s);
+        assert!(rt.find(&row_key(half.id)).is_some(), "Half Light matches");
+        assert!(
+            rt.find(&row_key(chorus.id)).is_some(),
+            "Light Chorus matches"
+        );
+        assert!(
+            rt.find(&row_key(night.id)).is_none(),
+            "Night Drive is filtered out"
+        );
+
+        // Name only: a section title never pulls a song into the results.
+        assert!(name_matches("Half Light", "light"));
+        assert!(!name_matches("Static Bloom", "verse 1"));
+        assert!(name_matches("Static Bloom", ""));
+    }
+
+    #[test]
+    fn create_song_seeds_verse_one_and_selects_it() {
+        let mut s = state_with(vec![summary(1, "Half Light", "2026-12-01T00:00:00Z", 4)]);
+        let mut tx = Tx::default();
+        create_song(&mut s, &mut tx);
+
+        assert_eq!(s.library.songs.len(), 2, "the new row is added");
+        let created = s.library.songs[0].clone();
+        assert_eq!(created.name, copy::UNTITLED_SONG);
+        assert_eq!(created.section_count, 1);
+        assert_eq!(s.library.search.text, "", "search clears so the row shows");
+        assert!(matches!(s.selection, Selection::Song(id) if id == created.id));
+        assert_eq!(s.library.renaming, Some(created.id), "name starts focused");
+        assert_eq!(s.library.rename.text, copy::UNTITLED_SONG);
+
+        // The document the row stands for carries the shipped defaults.
+        let song = draft_song(created.id, "2026-12-08T09:00:00Z".to_owned());
+        assert_eq!(song.sections.len(), 1);
+        assert_eq!(song.sections[0].title, "Verse 1");
+        assert_ne!(song.sections[0].id, SectionId::nil(), "a real section id");
+        assert_eq!(song.bpm, Some(88));
+        assert_eq!(song.time_signature.as_deref(), Some("4/4"));
+
+        // The scene's row renders with the scripted key.
+        let rt = runtime(s);
+        assert!(rt.find(&row_key(created.id)).is_some());
+    }
+
+    #[test]
+    fn rename_commits_on_return_and_reverts_on_blank() {
+        let mut s = state_with(vec![summary(1, "Half Light", "2026-12-01T00:00:00Z", 4)]);
+        let id = s.library.songs[0].id;
+        let mut tx = Tx::default();
+
+        begin_rename(&mut s, &mut tx, id);
+        assert_eq!(s.library.renaming, Some(id));
+        s.library.rename.text = "Half Life".to_owned();
+        commit_rename(&mut s, &mut tx);
+        assert_eq!(s.library.songs[0].name, "Half Life");
+        assert!(s.library.renaming.is_none(), "Return ends the rename");
+
+        begin_rename(&mut s, &mut tx, id);
+        s.library.rename.text = "   ".to_owned();
+        commit_rename(&mut s, &mut tx);
+        assert_eq!(s.library.songs[0].name, "Half Life", "blank reverts");
+        assert!(s.library.renaming.is_none());
+
+        begin_rename(&mut s, &mut tx, id);
+        s.library.rename.text = "Discarded".to_owned();
+        cancel_rename(&mut s, &mut tx);
+        assert_eq!(s.library.songs[0].name, "Half Life", "Escape reverts");
+        assert!(s.library.renaming.is_none());
+    }
+
+    #[test]
+    fn archive_removes_from_list_and_updates_footer() {
+        let kept = summary(2, "Night Drive", "2026-12-02T00:00:00Z", 3);
+        let mut s = state_with(vec![
+            summary(1, "Half Light", "2026-12-01T00:00:00Z", 4),
+            kept.clone(),
+        ]);
+        let archived = s.library.songs[0].id;
+        s.selection = Selection::Song(archived);
+
+        request_archive(&mut s, archived);
+        assert_eq!(s.library.pending_archive, Some(archived));
+        assert!(s.overlays.is_open(OverlayKey::ConfirmArchive));
+        archive_pending(&mut s);
+
+        assert_eq!(s.library.songs.len(), 1, "the row leaves the list");
+        assert_eq!(s.library.archived, 1, "the footer counts it");
+        assert_eq!(s.selection, Selection::None);
+
+        let rt = runtime(s);
+        assert!(rt.find(&row_key(archived)).is_none());
+        assert!(rt.find(&row_key(kept.id)).is_some());
+        assert!(rt.find("library-archived").is_some());
+        let count = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some("library-archived-count"))
+            .and_then(|el| el.text);
+        assert_eq!(count.as_deref(), Some("Archived 1"));
+    }
+
+    #[test]
+    fn search_field_is_twenty_six_points_with_a_six_point_radius() {
+        let rt = runtime(state_with(vec![summary(
+            1,
+            "Half Light",
+            "2026-12-01T00:00:00Z",
+            4,
+        )]));
+        let field = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some("song-search"));
+        let field = field.unwrap_or_else(|| panic!("the search field is mounted"));
+        assert!(
+            (field.rect[3] - metrics::SEARCH_H).abs() < 0.01,
+            "26 pt tall"
+        );
+        assert!(
+            (field.radius - metrics::SEARCH_RADIUS).abs() < 0.01,
+            "6 pt corners"
+        );
+    }
+
+    #[test]
+    fn library_scene_renders_six_songs_and_the_selected_outline() {
+        let mut s = AppState::default();
+        scene_library(&mut s);
+        assert_eq!(s.library.songs.len(), 6);
+        assert_eq!(selected_song(&s), Some(s.library.songs[1].id));
+        let doc = s
+            .doc
+            .song
+            .clone()
+            .unwrap_or_else(|| panic!("scene loads the fixture"));
+        let rt = runtime(s);
+
+        for song in &doc.sections {
+            assert!(
+                rt.find(&format!("section-{}", song.id)).is_some(),
+                "section {} is mounted",
+                song.title
+            );
+        }
+        for key in [
+            "song-search",
+            "library-songs-header",
+            "library-new-song",
+            "library-sections-header",
+            "library-add-section",
+            "library-songs-rule",
+        ] {
+            assert!(rt.find(key).is_some(), "{key} is not mounted");
+        }
+
+        // Six rows, the selected one exposed as selected to assistive tech.
+        let rows = rt
+            .elements()
+            .into_iter()
+            .filter(|el| el.role == "listitem" && el.key.as_deref() != Some("library-no-results"))
+            .count();
+        assert!(rows >= 10, "six songs plus four sections, got {rows}");
+        let selected = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some(row_key(doc.id).as_str()));
+        assert!(
+            selected.is_some_and(|el| el.item_selected),
+            "the selected song row is announced as selected"
+        );
+    }
+
+    #[test]
+    fn archived_scene_shows_the_footer_and_empty_scene_the_chrome() {
+        let mut s = AppState::default();
+        scene_library_archived(&mut s);
+        let rt = runtime(s);
+        let footer = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some("library-archived-count"))
+            .and_then(|el| el.text);
+        assert_eq!(footer.as_deref(), Some("Archived 2"));
+
+        let mut s = AppState::default();
+        scene_empty(&mut s);
+        let rt = runtime(s);
+        assert!(rt.find("library-empty").is_some(), "the empty state mounts");
+        assert!(rt.find("library-new-song").is_some(), "with its action");
+        assert!(rt.find("song-search").is_none(), "no field without songs");
+    }
+
+    #[test]
+    fn clicking_a_song_selects_it_and_clicking_a_section_selects_that_section() {
+        let mut s = AppState::default();
+        scene_library(&mut s);
+        let songs = s.library.songs.clone();
+        let other = &songs[0];
+        let doc_song = s.doc.song.clone().unwrap_or_else(|| panic!("fixture"));
+        let mut rt = runtime(s);
+
+        rt.click(&row_key(other.id));
+        assert_eq!(rt.state.selection, Selection::Song(other.id));
+
+        // Re-select the fixture song; its outline mounts, and a section click takes over.
+        rt.click(&row_key(doc_song.id));
+        assert_eq!(rt.state.selection, Selection::Song(doc_song.id));
+        let section = &doc_song.sections[2];
+        rt.click(&format!("section-{}", section.id));
+        assert_eq!(
+            rt.state.selection,
+            Selection::Section {
+                song: doc_song.id,
+                section: section.id
+            }
+        );
+    }
+}

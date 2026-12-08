@@ -18,9 +18,8 @@ use crate::actions;
 use crate::app::AppState;
 use crate::copy;
 use crate::theme::{self, metrics, space};
-use crate::ui::console::Capture;
 use crate::ui::overlays::OverlayKey;
-use crate::ui::{chrome, overlays};
+use crate::ui::{chrome, console, library, overlays, sheet};
 
 /// The principal title's width band, from the Swift toolbar's principal item.
 const TITLE_MIN_W: f32 = 140.0;
@@ -44,16 +43,16 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let k = kit(cx.system_dark());
     let scale = cx.env().scale;
 
-    let split = SplitView::new(sheet_pane(k))
+    let split = SplitView::new(sheet::view(s, cx, k))
         .sidebar(
             &s.overlays.sidebar_pane,
             |s: &mut AppState| &mut s.overlays.sidebar_pane,
-            sidebar_pane(s, k),
+            pane("sidebar", library::view(s, cx, k)),
         )
         .inspector(
             &s.overlays.console_pane,
             |s: &mut AppState| &mut s.overlays.console_pane,
-            console_pane(s, k),
+            console::view(s, k),
         )
         .toolbar(toolbar(s, k))
         .titlebar_inset(cx.titlebar_inset())
@@ -130,7 +129,7 @@ pub fn set_focus_mode(s: &mut AppState, on: bool) -> bool {
 /// `Capture::Finishing` joins `Recording` here when U12 lands the real machine: both states own the
 /// window and must not be hidden.
 pub fn focus_mode_allowed(s: &AppState) -> bool {
-    !matches!(&s.console.capture, Capture::Recording)
+    !s.console.capture.is_busy()
 }
 
 /// The toolbar band: the principal song title in the centre, song details leading, transport-ish
@@ -199,6 +198,12 @@ fn toolbar(s: &AppState, k: &Kit) -> Toolbar {
                 .build(k)
                 .key("toolbar-more"),
         )
+}
+
+/// A stable layout key around a pane body. The library view keys its own root `library`; the
+/// shell's geometry tests (and the plan) address the column as `sidebar`.
+fn pane(key: &'static str, body: El) -> El {
+    el().key(key).w_full().h_full().child(body)
 }
 
 /// The left pane. TODO(U09): `library::view` replaces the body (search, songs, sections).
@@ -412,7 +417,7 @@ mod tests {
     #[test]
     fn focus_mode_is_refused_while_recording() {
         let mut s = AppState::default();
-        s.console.capture = Capture::Recording;
+        s.console.capture = crate::ui::console::Capture::recording_for_test();
         assert!(!focus_mode_allowed(&s), "a recording owns the window");
         assert!(!set_focus_mode(&mut s, true), "entering is refused");
         assert!(!s.focus_mode);
@@ -422,7 +427,7 @@ mod tests {
 
         // The same refusal through the window: the toolbar toggle is disabled.
         let mut s = AppState::default();
-        s.console.capture = Capture::Recording;
+        s.console.capture = crate::ui::console::Capture::recording_for_test();
         let mut rt = runtime(s);
         rt.click("toolbar-focus");
         rt.frame(0.0);
@@ -462,10 +467,13 @@ mod tests {
         let mut s = AppState::default();
         let id = uuid::Uuid::new_v4();
         s.selection = crate::app::Selection::Song(id);
-        s.library.songs.push(crate::ui::library::SongRow {
+        s.library.songs.push(crate::store::SongSummary {
             id,
             name: "A Chorus Line That Is Far Too Long For Any Toolbar".to_owned(),
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            archived_at: None,
             section_count: 3,
+            take_count: 0,
         });
         let rt = sized_at(s, 2.0, 900.0, 640.0);
         assert!(rt.find("toolbar-title").is_some(), "title is mounted");

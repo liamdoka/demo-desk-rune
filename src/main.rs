@@ -4,6 +4,8 @@
 //! `docs/plan/03-work-breakdown.md`. Phase 0 (U00) commits the module skeleton, `AppState`,
 //! `actions`, the scene registry and the scripts; later units fill the bodies.
 #![forbid(unsafe_code)]
+// Tests may unwrap; production code may not (see `[lints.clippy]` in Cargo.toml).
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 // Scaffold stage: most items are declared for units that have not landed yet.
 // U15 removes this and the dead-code warnings with it.
 #![allow(dead_code)]
@@ -20,7 +22,7 @@ mod testsupport;
 mod theme;
 mod ui;
 
-use rune::AppSpec;
+use rune::{AppSpec, Tx};
 
 use app::AppState;
 
@@ -47,12 +49,21 @@ const SCENES: &[Scene] = &[
     ("theme-swatches", ui::chrome::scene_theme_swatches),
 ];
 
+/// Per-frame work: library scan kickoff, autosave debounce and console polling.
+fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
+    let mut changed = crate::ui::library::ensure_loaded(s, tx);
+    changed |= crate::ui::save::app_poll(s, now, tx);
+    changed |= crate::ui::console::app_poll(s, now, tx);
+    changed
+}
+
 fn main() {
     rune::set_app_id("liamdoka.demo-desk");
     let spec = AppSpec::<AppState> {
         scenes: SCENES,
         min_size: Some((1140.0, 640.0)),
         on_key: Some(keys::on_key),
+        poll: Some(poll),
         ..AppSpec::new("Demo Desk", (1180.0, 760.0), AppState::default, ui::view)
     };
 
@@ -63,6 +74,10 @@ fn main() {
         handle: Some(handle.clone()),
         ..AppState::default()
     })
+    .on_close(crate::ui::save::on_close)
+    .on_quit(crate::ui::save::on_quit)
+    .on_close_request(crate::ui::save::on_close_request)
+    .on_power(crate::ui::save::on_power)
     .run();
 }
 

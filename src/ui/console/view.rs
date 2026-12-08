@@ -1,0 +1,531 @@
+//! The capture console's view: the record key, tempo/click row, meter, live waveform, trim review,
+//! take list and input/mix popover.
+//!
+//! Read-only over [`AppState`]. The only state writes are inside handlers, which capture ids (or
+//! `Copy` values), never indices. Audio work — capture, peaks, decode, device enumeration — stays
+//! behind the audio module; this file binds `Live` handles and draws `Shape`s.
+
+use rune::{
+    El, Icon, Shape, TextStyle, Tx, canvas_with_live, col, el, icon, row, text, text_input,
+};
+use rune_kit::glyphs;
+use rune_kit::{
+    Button, ButtonVariant, Callout, ControlSize, IconButton, IconButtonVariant, Kit, Switch,
+};
+
+use crate::app::{AppState, ErrorKind};
+use crate::copy;
+use crate::domain::SectionKind;
+use crate::theme::{self, metrics, space, type_};
+use crate::ui::chrome;
+
+use super::machine::Capture;
+use super::{
+    cancel_recording, dismiss_failure, nudge_bpm, set_bpm, set_click, start_recording,
+    stop_recording, toggle_input_popover,
+};
+
+/// The metronome glyph. No kit slot, so the console owns it like the shell owns its product icons.
+static CLICK: Icon = Icon {
+    name: "console-click",
+    view: 16.0,
+    body: r#"<path d="M6.4 2.4H9.6L12.6 13.2H3.4Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/><path d="M3.4 14.2H12.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/><path d="M8 12.2L10.1 5.1" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#,
+};
+
+static MIC: Icon = Icon {
+    name: "console-mic",
+    view: 16.0,
+    body: r#"<rect x="5.8" y="1.8" width="4.4" height="8" rx="2.2" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/>"#,
+};
+
+pub(super) static TRASH: Icon = Icon {
+    name: "console-trash",
+    view: 16.0,
+    body: r#"<path d="M2.8 4.2H13.2M6.2 4.2V2.6H9.8V4.2M4 4.2L4.7 13.4H11.3L12 4.2M6.5 6.4V11.4M9.5 6.4V11.4" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+/// Review's take name (16 pt semibold) and the tiny MAIN/EDIT flags (6.5 pt tracked).
+pub(super) const REVIEW_NAME: TextStyle = TextStyle::new(16.0, 600.0).lh(20.0);
+pub(super) const FLAG: TextStyle = TextStyle::new(6.5, 700.0).lh(8.0).tracking(0.8);
+pub(super) const TRIM_READOUT: TextStyle = mono(9.0, 400.0);
+pub(super) const ELAPSED: TextStyle = mono(34.0, 300.0);
+pub(super) const CAPTION: TextStyle = mono(9.0, 400.0);
+
+const fn mono(size: f32, weight: f32) -> TextStyle {
+    TextStyle::new(size, weight)
+        .lh(size * 1.35)
+        .family(rune::tok::Family::SystemMono)
+}
+
+mod input;
+mod review;
+mod takes;
+
+/// The 440 pt rail. `k` is the shell's kit (Escape-aware); `s` is read only.
+/// The Input & Mix body for the shell's overlay layer (the console also mounts its own copy).
+pub(super) fn input_mix_body(s: &AppState, k: &Kit) -> El {
+    input::input_body(s, k)
+}
+
+pub fn view(s: &AppState, k: &Kit) -> El {
+    let mut layer = Vec::new();
+    let mut pane = col()
+        .key("console")
+        .w_full()
+        .h_full()
+        .gap(space::S2)
+        .padding(metrics::CONSOLE_PAD);
+
+    pane = pane.child(header(s, k));
+
+    if let Some(callout) = failure(s, k) {
+        pane = pane.child(callout);
+    }
+    if let Some(note) = &s.console.metronome_error {
+        pane = pane.child(
+            text(note.clone())
+                .font(type_::META)
+                .color(k.c.danger.fg)
+                .wrap(),
+        );
+    }
+
+    pane = match &s.console.capture {
+        Capture::Armed | Capture::Failed { .. } => pane.child(armed(s, k)),
+        Capture::Starting { .. } | Capture::Finishing { .. } => pane.child(busy(s, k)),
+        Capture::Recording { .. } => pane.child(recording(s, k)),
+        Capture::Review(review) => pane.child(review::review_card(s, k, review)),
+    };
+
+    pane = pane.child(metronome_row(s, k));
+    pane = pane.child(takes::list(s, k, &mut layer));
+
+    // The console keeps its own overlay layer so a take menu or the input popover can be wired
+    // before the shell's layer learns about it (U15 may move this to `overlays::layer`).
+    input::overlay(s, k, &mut layer);
+
+    pane.children(layer)
+}
+
+fn header(s: &AppState, k: &Kit) -> El {
+    row()
+        .key("console-header")
+        .w_full()
+        .justify_between()
+        .center_y()
+        .gap(space::S2)
+        .child(
+            text(copy::RECORD_TAKE)
+                .font(type_::TITLE)
+                .color(k.c.text_base),
+        )
+        .child(input_chip(s, k))
+}
+
+fn input_chip(s: &AppState, k: &Kit) -> El {
+    let label = s
+        .console
+        .device
+        .as_ref()
+        .and_then(|id| s.console.devices.iter().find(|device| &device.id == id))
+        .map(|device| device.name.clone())
+        .unwrap_or_else(|| "System Default".to_string());
+    Button::new(label)
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .icon(&MIC)
+        .trailing(icon(&glyphs::CHEVRON_DOWN, 10.0))
+        .on_press(|s: &mut AppState| toggle_input_popover(s))
+        .build(k)
+        .key("console-input")
+}
+
+// --- armed / busy -----------------------------------------------------------
+
+fn armed(s: &AppState, k: &Kit) -> El {
+    col()
+        .key("console-armed")
+        .w_full()
+        .items_center()
+        .py(space::S3)
+        .gap(space::S2)
+        .child(record_key(s, k))
+        .child(
+            text(copy::RECORD_TAKE)
+                .font(type_::LABEL)
+                .color(k.c.text_muted)
+                .a11y_hidden(),
+        )
+}
+
+fn busy(s: &AppState, k: &Kit) -> El {
+    let finishing = matches!(s.console.capture, Capture::Finishing { .. });
+    col()
+        .key(if finishing {
+            "console-finishing"
+        } else {
+            "console-starting"
+        })
+        .w_full()
+        .items_center()
+        .py(space::S3)
+        .gap(space::S2)
+        .child(record_key(s, k))
+        .child(
+            row()
+                .gap(space::S1)
+                .center_y()
+                .child(rune_kit::Spinner::new().size(14.0).build(k))
+                .child(
+                    text(if finishing {
+                        "Finishing…"
+                    } else {
+                        "Starting…"
+                    })
+                    .font(type_::META)
+                    .color(k.c.text_muted),
+                ),
+        )
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut AppState| cancel_recording(s))
+                .build(k)
+                .key("record-cancel"),
+        )
+}
+
+pub(super) fn record_key(s: &AppState, k: &Kit) -> El {
+    let recording = s.console.capture.is_recording();
+    let busy = matches!(
+        s.console.capture,
+        Capture::Starting { .. } | Capture::Finishing { .. }
+    );
+    let label = if recording {
+        copy::STOP_RECORDING
+    } else {
+        copy::RECORD_TAKE
+    };
+    let red = theme::record_red(k.dark);
+    let mut key = el()
+        .key("record-key")
+        .size(metrics::RECORD_KEY, metrics::RECORD_KEY)
+        .radius(metrics::RECORD_KEY / 2.0)
+        .fill(red)
+        .center()
+        .role("button")
+        .label(label)
+        .help(label);
+    if busy {
+        key = key.child(rune_kit::Spinner::new().size(28.0).build(k));
+    } else if recording {
+        // Stop: a 28 pt square, the shipped shape.
+        key = key.child(
+            el().size(28.0, 28.0)
+                .radius(4.0)
+                .fill(rune::Color::WHITE)
+                .a11y_hidden(),
+        );
+    } else {
+        // Record: a 32 pt disc.
+        key = key.child(
+            el().size(32.0, 32.0)
+                .radius(16.0)
+                .fill(rune::Color::WHITE)
+                .a11y_hidden(),
+        );
+    }
+    key.on_press(move |s: &mut AppState| {
+        if recording {
+            stop_recording(s);
+        } else if busy {
+            cancel_recording(s);
+        } else {
+            start_recording(s);
+        }
+    })
+}
+
+// --- recording --------------------------------------------------------------
+
+fn recording(s: &AppState, k: &Kit) -> El {
+    let elapsed = s.audio.capture.elapsed();
+    let target = match &s.console.capture {
+        Capture::Recording { target, .. } => Some(*target),
+        _ => None,
+    };
+    let (kind, title) = target
+        .and_then(|id| s.doc.song.as_ref().and_then(|song| song.section(id)))
+        .map(|section| (section.kind, section.title.clone()))
+        .unwrap_or((SectionKind::Verse, copy::UNTITLED_SECTION.to_string()));
+
+    col()
+        .key("console-recording")
+        .w_full()
+        .gap(space::S2)
+        .child(
+            row()
+                .w_full()
+                .gap(space::S3)
+                .center_y()
+                .child(record_key(s, k))
+                .child(
+                    col()
+                        .gap(space::S1)
+                        .child(
+                            text(clock(elapsed))
+                                .font(ELAPSED)
+                                .color(k.c.text_base)
+                                .live_text(&s.console.elapsed_text),
+                        )
+                        .child(meter(s, k)),
+                ),
+        )
+        .child(waveform_card(
+            s,
+            k,
+            chrome::section_tag(k, k.dark, kind, &title),
+            &format!("0:00 – {}", clock(elapsed)),
+        ))
+}
+
+fn meter(s: &AppState, k: &Kit) -> El {
+    let level = s.audio.capture.level();
+    let hot = level.get() > 0.85;
+    let color = if hot {
+        theme::record_red(k.dark)
+    } else {
+        k.c.success.fg
+    };
+    row()
+        .key("level-meter")
+        .role("meter")
+        .label("Input level")
+        .w(64.0)
+        .h(6.0)
+        .radius(3.0)
+        .fill(k.c.border_muted)
+        .clip_rounded(3.0)
+        .child(
+            el().key("level-meter-fill")
+                .h_full()
+                .w_full()
+                .origin(0.0, 0.5)
+                .radius(3.0)
+                .fill(color)
+                .live_w_frac(&level),
+        )
+}
+
+fn waveform_card(s: &AppState, k: &Kit, tag: El, trailing: &str) -> El {
+    let peaks = s.audio.peaks.clone();
+    let dark = k.dark;
+    let canvas = canvas_with_live(&peaks.revision(), move |[w, h], _scale, shape| {
+        let slot = 3.5_f32;
+        let count = (((w + 1.5) / slot).floor() as usize).max(1);
+        let values = peaks.bars(count);
+        live_bars(shape, w, h, &values, dark)
+    })
+    .key("live-waveform")
+    .label("Live waveform")
+    .w_full()
+    .h(metrics::WAVE_CARD_H);
+
+    chrome::card_surface(
+        k,
+        col()
+            .key("waveform-card")
+            .gap(space::S1)
+            .child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .center_y()
+                    .child(tag)
+                    .child(
+                        text(trailing.to_string())
+                            .font(CAPTION)
+                            .color(k.c.text_faint),
+                    ),
+            )
+            .child(chrome::hairline(k, 2.0))
+            .child(canvas),
+    )
+}
+
+fn live_bars(mut shape: Shape, w: f32, h: f32, values: &[f32], dark: bool) -> Shape {
+    if values.is_empty() {
+        return shape;
+    }
+    let slot = 3.5;
+    let bar_w = 2.0;
+    let span = (h - 10.0).max(2.0);
+    let offset = (w - values.len() as f32 * slot) / 2.0;
+    let ink = theme::section_color(SectionKind::Verse, dark);
+    let red = theme::record_red(dark);
+    for (index, value) in values.iter().enumerate() {
+        let bar_h = (value.clamp(0.0, 1.0) * span).max(2.0);
+        let x = offset + index as f32 * slot;
+        let y = (h - bar_h) / 2.0;
+        let color = if index + 8 >= values.len() { red } else { ink };
+        shape = shape.rect([x, y, bar_w, bar_h], color);
+    }
+    shape
+}
+
+// --- metronome --------------------------------------------------------------
+
+fn metronome_row(s: &AppState, k: &Kit) -> El {
+    let on = s.console.click;
+    row()
+        .key("metronome")
+        .w_full()
+        .gap(space::S1)
+        .center_y()
+        .child(icon(&CLICK, 14.0).color(k.c.icon_muted).a11y_hidden())
+        .child(
+            el().key("bpm-field")
+                .w(46.0)
+                .h(24.0)
+                .radius(k.radius.sm)
+                .border(1.0, k.c.border_base)
+                .fill(k.c.bg_base)
+                .px(4.0)
+                .center_y()
+                .child(
+                    text_input(&s.console.bpm_edit, mono(12.0, 400.0))
+                        .key("bpm-input")
+                        .w_full()
+                        .single_line()
+                        .label("Tempo (BPM)")
+                        .color(k.c.text_base)
+                        .on_edit(|s: &mut AppState| &mut s.console.bpm_edit)
+                        .on_submit(|s: &mut AppState, _| set_bpm(s, parsed_bpm(s)))
+                        .on_focus_change(|s: &mut AppState, focused, _| {
+                            if !focused {
+                                set_bpm(s, parsed_bpm(s));
+                            }
+                        }),
+                ),
+        )
+        .child(text(copy::BPM).font(type_::META).color(k.c.text_faint))
+        .child(
+            IconButton::new(&glyphs::MINUS)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Mini)
+                .label("Slower")
+                .on_press(|s: &mut AppState| nudge_bpm(s, -1))
+                .build(k)
+                .key("bpm-down"),
+        )
+        .child(
+            IconButton::new(&glyphs::PLUS)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Mini)
+                .label("Faster")
+                .on_press(|s: &mut AppState| nudge_bpm(s, 1))
+                .build(k)
+                .key("bpm-up"),
+        )
+        .child(el().grow(1.0).a11y_hidden())
+        .child(
+            Switch::new(on)
+                .label("Click")
+                .control_size(ControlSize::Mini)
+                .on_toggle(|s: &mut AppState| set_click(s, !s.console.click))
+                .build(k)
+                .key("click-switch"),
+        )
+}
+
+fn parsed_bpm(s: &AppState) -> u16 {
+    s.console
+        .bpm_edit
+        .text
+        .trim()
+        .parse::<u16>()
+        .map(|bpm| bpm.clamp(40, 240))
+        .unwrap_or_else(|_| {
+            s.doc
+                .song
+                .as_ref()
+                .and_then(|song| song.bpm)
+                .unwrap_or(88)
+                .clamp(40, 240)
+        })
+}
+
+// --- failures ---------------------------------------------------------------
+
+fn failure(s: &AppState, k: &Kit) -> Option<El> {
+    let Capture::Failed { error, interrupted } = &s.console.capture else {
+        return None;
+    };
+    let mut callout = if *interrupted {
+        Callout::warning()
+    } else {
+        Callout::danger()
+    };
+    let (title, description) = match error.kind {
+        ErrorKind::MicDenied => (copy::MIC_DENIED.to_string(), error.detail.clone()),
+        ErrorKind::MicInUse => (
+            if *interrupted {
+                "Recording stopped".to_string()
+            } else {
+                "Microphone unavailable".to_string()
+            },
+            error.detail.clone(),
+        ),
+        ErrorKind::DiskFull => ("Disk full".to_string(), error.detail.clone()),
+        ErrorKind::MissingFile => (copy::MISSING_FILE.to_string(), error.detail.clone()),
+        ErrorKind::Store => ("Could not save the take".to_string(), error.detail.clone()),
+        ErrorKind::Export => ("Export failed".to_string(), error.detail.clone()),
+    };
+    callout = callout.title(title).role("alert");
+    if !description.is_empty() {
+        callout = callout.description(description);
+    }
+    if error.kind == ErrorKind::MicDenied {
+        callout = callout.action(
+            Button::new(copy::OPEN_SETTINGS)
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .on_press_tx(|_s: &mut AppState, tx: &mut Tx| {
+                    let _ = tx.open_url(
+                        "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+                    );
+                })
+                .build(k)
+                .key("mic-open-settings"),
+        );
+    }
+    Some(
+        col()
+            .key("console-failure")
+            .w_full()
+            .gap(space::S1)
+            .child(
+                callout
+                    .closable()
+                    .on_close(|s: &mut AppState| dismiss_failure(s))
+                    .build(k),
+            )
+            .child(
+                Button::new("Try again")
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut AppState| start_recording(s))
+                    .build(k)
+                    .key("record-retry"),
+            ),
+    )
+}
+
+// --- helpers ----------------------------------------------------------------
+
+/// `m:ss`, floored (a recording clock never rounds up into the next second).
+pub fn clock(seconds: f64) -> String {
+    let total = seconds.max(0.0).floor() as i64;
+    format!("{}:{:02}", total / 60, total % 60)
+}

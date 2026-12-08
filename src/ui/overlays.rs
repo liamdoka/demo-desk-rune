@@ -261,7 +261,13 @@ pub fn layer(s: &AppState, k: &Kit) -> Vec<El> {
 
 /// The body of a popover. Product panels are owned by U11 (`AddChord`), U12 (`InputMix`), U13
 /// (`SongDetails`, `SectionEditor`) and U14 (`More`); until they land the surface is title-only.
-fn body(_s: &AppState, k: &Kit, key: OverlayKey) -> El {
+fn body(s: &AppState, k: &Kit, key: OverlayKey) -> El {
+    if let Some(el) = crate::ui::details::overlay_body(s, k, key) {
+        return el;
+    }
+    if matches!(key, OverlayKey::InputMix) {
+        return crate::ui::console::input_mix_body(s, k);
+    }
     chrome::overlay_body(k, key.key())
 }
 
@@ -273,8 +279,11 @@ fn body(_s: &AppState, k: &Kit, key: OverlayKey) -> El {
 pub fn accept(s: &mut AppState, key: OverlayKey) {
     s.overlays.close();
     match key {
-        OverlayKey::ConfirmArchive | OverlayKey::ConfirmDeleteSection => {
-            // TODO(U09, U13): perform the archive / delete here.
+        OverlayKey::ConfirmArchive => {
+            crate::ui::library::archive_pending(s);
+        }
+        OverlayKey::ConfirmDeleteSection => {
+            crate::ui::details::delete_pending_section(s);
         }
         _ => {}
     }

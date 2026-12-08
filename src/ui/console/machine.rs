@@ -1,0 +1,557 @@
+//! The capture console's explicit state machine: `Armed → Starting → Recording → Finishing → Review`.
+//!
+//! [`step`] is pure. It owns every legal transition and returns the [`Effect`]s the handler layer
+//! applies (permission, the backend, the document, playback, the metronome). Results carry the
+//! attempt that produced them, so a late `Started`/`Stopped`/`Failed` from a superseded attempt is
+//! discarded instead of clobbering newer state (engineering standard 14).
+//!
+//! Two consequences are deliberate:
+//!
+//! * `Armed` can only reach `Review` through `Starting → Recording → Finishing`; there is no
+//!   shortcut and no event that jumps a state.
+//! * `Review` holds the take row's identity plus a *draft* trim. Nothing here touches the song or
+//!   the disk; the effects name the edit and [`super::apply`] performs it.
+
+use rune::MicPermission;
+
+use crate::app::{AppError, ErrorKind};
+use crate::audio::capture::{CaptureError, CapturedFile};
+use crate::domain::{SectionId, SongId, TakeId};
+
+/// Everything one recording attempt needs, computed by the handler from the open song + clock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TakePlan {
+    pub song: SongId,
+    pub section: SectionId,
+    /// The section title copied onto the take (`section_snapshot`).
+    pub section_title: String,
+    /// Song-wide take number (`max + 1`).
+    pub number: u16,
+    /// Final take path relative to the song folder (`Takes/Take_3_….m4a`).
+    pub file: String,
+    /// RFC3339 creation stamp for the row.
+    pub created_at: String,
+}
+
+impl TakePlan {
+    /// The name the take row will show, derived exactly as [`crate::domain::take_display_name`].
+    pub fn display_name(&self) -> String {
+        format!("{} (take {})", self.section_title, self.number)
+    }
+}
+
+/// The review draft for one take row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Review {
+    pub take_id: TakeId,
+    pub draft_start: f64,
+    pub draft_end: f64,
+    /// The row's trim when review opened (and after a save), used by Revert.
+    pub original_start: f64,
+    pub original_end: f64,
+    /// True once the draft has been written as a new version; the next draft change clears it.
+    pub saved_version: bool,
+    /// Measured audio length, the upper bound of the trim.
+    pub duration: f64,
+    /// 160 normalised bars for the trim card.
+    pub peaks: Vec<f32>,
+}
+
+impl Review {
+    pub fn new(take_id: TakeId, start: f64, end: f64, duration: f64, peaks: Vec<f32>) -> Self {
+        let (start, end) = crate::domain::clamp_trim(start, end, duration);
+        Self {
+            take_id,
+            draft_start: start,
+            draft_end: end,
+            original_start: start,
+            original_end: end,
+            saved_version: false,
+            duration,
+            peaks,
+        }
+    }
+
+    /// The buttons stay disabled inside the 0.01 s tolerance (a drag that returns to its start is
+    /// not a change).
+    pub fn changed(&self) -> bool {
+        (self.draft_start - self.original_start).abs() > 0.01
+            || (self.draft_end - self.original_end).abs() > 0.01
+    }
+
+    /// Audible length of the draft.
+    pub fn draft_duration(&self) -> f64 {
+        (self.draft_end - self.draft_start).max(0.0)
+    }
+}
+
+/// Where capture is. `Failed` keeps the cause so the view can choose its callout.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Capture {
+    #[default]
+    Armed,
+    Starting {
+        attempt: u64,
+        plan: TakePlan,
+        /// Permission has been granted and `StartCapture` has been asked for. Guards against a
+        /// repeated `Permission(Granted)` starting the backend twice.
+        allowed: bool,
+    },
+    Recording {
+        attempt: u64,
+        /// Wall-clock start, for a backend that cannot report elapsed yet. The recorder's own
+        /// `elapsed()` wins whenever it is available.
+        started: f64,
+        take_number: u16,
+        target: SectionId,
+        plan: TakePlan,
+    },
+    Finishing {
+        attempt: u64,
+        plan: TakePlan,
+    },
+    Review(Review),
+    Failed {
+        error: AppError,
+        /// `Interrupted` is a warning (a cable moved; prior takes are safe), not a danger.
+        interrupted: bool,
+    },
+}
+
+impl Capture {
+    pub fn is_recording(&self) -> bool {
+        matches!(self, Self::Recording { .. })
+    }
+
+    /// Whether the window is owned by an in-flight take and Focus Mode must be refused.
+    pub fn is_busy(&self) -> bool {
+        matches!(self, Self::Recording { .. } | Self::Finishing { .. })
+    }
+
+    pub fn review(&self) -> Option<&Review> {
+        match self {
+            Self::Review(review) => Some(review),
+            _ => None,
+        }
+    }
+
+    fn attempt(&self) -> Option<u64> {
+        match self {
+            Self::Starting { attempt, .. }
+            | Self::Recording { attempt, .. }
+            | Self::Finishing { attempt, .. } => Some(*attempt),
+            _ => None,
+        }
+    }
+}
+
+/// Inputs. Result events repeat the attempt they belong to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// Record key in `Armed`/`Review`/`Failed`; the handler builds the plan (song, number, file).
+    RecordPressed {
+        attempt: u64,
+        plan: TakePlan,
+    },
+    /// Record key in `Recording` (the same key becomes stop).
+    StopPressed,
+    /// Record key in `Starting`/`Finishing` dismisses the pending attempt.
+    CancelPressed,
+    Permission {
+        attempt: u64,
+        permission: MicPermission,
+    },
+    Started {
+        attempt: u64,
+    },
+    Stopped {
+        attempt: u64,
+        take_id: TakeId,
+        captured: CapturedFile,
+    },
+    Failed {
+        attempt: u64,
+        error: AppError,
+        interrupted: bool,
+    },
+    TrimChanged {
+        start: f64,
+        end: f64,
+    },
+    SaveVersion {
+        new_id: TakeId,
+    },
+    Revert,
+    TrashRetry,
+    /// A take row was clicked: open its review draft.
+    OpenReview {
+        take_id: TakeId,
+        start: f64,
+        end: f64,
+        duration: f64,
+        peaks: Vec<f32>,
+    },
+    /// Dismiss the inline failure callout.
+    DismissFailed,
+}
+
+/// What the handler layer must perform. Effects carry data, never borrowed state.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    /// A take is about to start; never audition over it.
+    PausePlayback,
+    /// Ask for permission (or read the already-granted answer) and feed back a `Permission`.
+    CheckPermission {
+        attempt: u64,
+    },
+    StartCapture {
+        attempt: u64,
+    },
+    StopCapture {
+        attempt: u64,
+    },
+    CancelCapture,
+    /// Insert the finished take row into the song.
+    InsertTake {
+        take_id: TakeId,
+        plan: TakePlan,
+        captured: CapturedFile,
+    },
+    /// Duplicate `from` with the review draft as a new version sharing the file.
+    SaveVersion {
+        from: TakeId,
+        new_id: TakeId,
+        start: f64,
+        end: f64,
+    },
+    /// Remove a row, then trash its file only if no row references it.
+    RemoveTake {
+        take_id: TakeId,
+    },
+    SelectTake(Option<TakeId>),
+    /// The document changed; the caller flushes it (U10/U15).
+    DocumentChanged,
+}
+
+/// The one pure transition function.
+pub fn step(state: &mut Capture, event: Event) -> Vec<Effect> {
+    match (state.clone(), event) {
+        (
+            Capture::Armed | Capture::Review(_) | Capture::Failed { .. },
+            Event::RecordPressed { attempt, plan },
+        ) => {
+            *state = Capture::Starting {
+                attempt,
+                plan,
+                allowed: false,
+            };
+            vec![Effect::PausePlayback, Effect::CheckPermission { attempt }]
+        }
+
+        (
+            Capture::Starting {
+                attempt,
+                plan,
+                allowed,
+            },
+            Event::Permission {
+                attempt: result,
+                permission,
+            },
+        ) if result == attempt => {
+            match permission {
+                MicPermission::Granted => {
+                    if allowed {
+                        // A repeated answer must not start the backend twice.
+                        return Vec::new();
+                    }
+                    *state = Capture::Starting {
+                        attempt,
+                        plan,
+                        allowed: true,
+                    };
+                    vec![Effect::StartCapture { attempt }]
+                }
+                MicPermission::Undetermined => {
+                    *state = Capture::Failed {
+                        error: AppError {
+                            kind: ErrorKind::MicDenied,
+                            detail: "Microphone access was not granted.".to_string(),
+                        },
+                        interrupted: false,
+                    };
+                    vec![Effect::CancelCapture]
+                }
+                MicPermission::Denied | MicPermission::Restricted => {
+                    *state = Capture::Failed {
+                        error: AppError {
+                            kind: ErrorKind::MicDenied,
+                            detail: if permission == MicPermission::Restricted {
+                                "Microphone access is restricted on this device.".to_string()
+                            } else {
+                                String::new()
+                            },
+                        },
+                        interrupted: false,
+                    };
+                    vec![Effect::CancelCapture]
+                }
+            }
+        }
+
+        (Capture::Starting { attempt, plan, .. }, Event::Started { attempt: result })
+            if result == attempt =>
+        {
+            *state = Capture::Recording {
+                attempt,
+                started: 0.0,
+                take_number: plan.number,
+                target: plan.section,
+                plan,
+            };
+            Vec::new()
+        }
+
+        (Capture::Recording { attempt, plan, .. }, Event::StopPressed) => {
+            *state = Capture::Finishing { attempt, plan };
+            vec![Effect::StopCapture { attempt }]
+        }
+
+        (
+            Capture::Starting { .. } | Capture::Recording { .. } | Capture::Finishing { .. },
+            Event::CancelPressed,
+        ) => {
+            *state = Capture::Armed;
+            vec![Effect::CancelCapture, Effect::SelectTake(None)]
+        }
+
+        (
+            Capture::Finishing { attempt, plan },
+            Event::Stopped {
+                attempt: result,
+                take_id,
+                captured,
+            },
+        ) if result == attempt => {
+            // A zero-length file still has to address a 0.1 s window, or the trim card has no
+            // legal position for either handle.
+            let duration = captured.duration.max(crate::domain::MIN_TRIM_DURATION);
+            let review = Review::new(take_id, 0.0, duration, duration, captured.peaks.clone());
+            *state = Capture::Review(review);
+            vec![
+                Effect::InsertTake {
+                    take_id,
+                    plan,
+                    captured,
+                },
+                Effect::SelectTake(Some(take_id)),
+                Effect::DocumentChanged,
+            ]
+        }
+
+        (
+            Capture::Starting { .. } | Capture::Recording { .. } | Capture::Finishing { .. },
+            Event::Failed {
+                attempt: result,
+                error,
+                interrupted,
+            },
+        ) => {
+            let matches = state.attempt() == Some(result);
+            if !matches {
+                return Vec::new();
+            }
+            *state = Capture::Failed { error, interrupted };
+            vec![
+                Effect::CancelCapture,
+                Effect::SelectTake(None),
+                Effect::DocumentChanged,
+            ]
+        }
+
+        (Capture::Recording { attempt, .. }, Event::Permission { .. }) => {
+            let _ = attempt;
+            Vec::new()
+        }
+
+        (Capture::Review(review), Event::TrimChanged { start, end }) => {
+            let (start, end) = crate::domain::clamp_trim(start, end, review.duration);
+            let mut next = review;
+            next.draft_start = snap(start);
+            next.draft_end = snap(end);
+            // Keep the 0.1 s minimum after snapping (0.05 s steps can collapse the window).
+            let (start, end) =
+                crate::domain::clamp_trim(next.draft_start, next.draft_end, next.duration);
+            next.draft_start = start;
+            next.draft_end = end;
+            next.saved_version = false;
+            *state = Capture::Review(next);
+            Vec::new()
+        }
+
+        (Capture::Review(review), Event::SaveVersion { new_id }) => {
+            if !review.changed() {
+                return Vec::new();
+            }
+            let old_id = review.take_id;
+            let start = review.draft_start;
+            let end = review.draft_end;
+            *state = Capture::Review(Review {
+                take_id: new_id,
+                original_start: start,
+                original_end: end,
+                draft_start: start,
+                draft_end: end,
+                saved_version: true,
+                ..review
+            });
+            vec![
+                Effect::SaveVersion {
+                    from: old_id,
+                    new_id,
+                    start,
+                    end,
+                },
+                Effect::SelectTake(Some(new_id)),
+                Effect::DocumentChanged,
+            ]
+        }
+
+        (Capture::Review(review), Event::Revert) => {
+            let mut next = review;
+            next.draft_start = next.original_start;
+            next.draft_end = next.original_end;
+            next.saved_version = false;
+            *state = Capture::Review(next);
+            Vec::new()
+        }
+
+        (Capture::Review(review), Event::TrashRetry) => {
+            let take_id = review.take_id;
+            *state = Capture::Armed;
+            vec![
+                Effect::RemoveTake { take_id },
+                Effect::SelectTake(None),
+                Effect::DocumentChanged,
+            ]
+        }
+
+        (
+            Capture::Armed | Capture::Review(_) | Capture::Failed { .. },
+            Event::OpenReview {
+                take_id,
+                start,
+                end,
+                duration,
+                peaks,
+            },
+        ) => {
+            // A row click cannot interrupt an in-flight take; the recording owns the console.
+            let review = Review::new(take_id, start, end, duration, peaks);
+            *state = Capture::Review(review);
+            vec![Effect::SelectTake(Some(take_id))]
+        }
+
+        (Capture::Failed { .. }, Event::DismissFailed) => {
+            *state = Capture::Armed;
+            Vec::new()
+        }
+
+        // Everything else is a late, repeated or out-of-state result: ignore it.
+        _ => Vec::new(),
+    }
+}
+
+/// `0.05 s` snap, matching the shipped `TrimHandle` drag.
+pub fn snap(seconds: f64) -> f64 {
+    (seconds / 0.05).round() * 0.05
+}
+
+/// Map a backend error onto the product's callout taxonomy.
+pub fn app_error(error: &CaptureError) -> (AppError, bool) {
+    match error {
+        CaptureError::Denied => (
+            AppError {
+                kind: ErrorKind::MicDenied,
+                detail: String::new(),
+            },
+            false,
+        ),
+        CaptureError::Restricted => (
+            AppError {
+                kind: ErrorKind::MicDenied,
+                detail: "Microphone access is restricted on this device.".to_string(),
+            },
+            false,
+        ),
+        CaptureError::Interrupted(message) => (
+            AppError {
+                kind: ErrorKind::MicInUse,
+                detail: message.clone(),
+            },
+            true,
+        ),
+        CaptureError::Unsupported(mode) => (
+            AppError {
+                kind: ErrorKind::MicInUse,
+                detail: format!("The {mode} channel mode needs the alternative capture backend."),
+            },
+            false,
+        ),
+        CaptureError::Failed(message) => {
+            let lower = message.to_ascii_lowercase();
+            let kind = if lower.contains("disk")
+                || lower.contains("space")
+                || lower.contains("quota")
+            {
+                ErrorKind::DiskFull
+            } else if lower.contains("use") || lower.contains("busy") || lower.contains("device") {
+                ErrorKind::MicInUse
+            } else {
+                ErrorKind::Store
+            };
+            (
+                AppError {
+                    kind,
+                    detail: message.clone(),
+                },
+                false,
+            )
+        }
+        CaptureError::Store(message) | CaptureError::Io(message) => (
+            AppError {
+                kind: ErrorKind::Store,
+                detail: message.clone(),
+            },
+            false,
+        ),
+        CaptureError::NotRecording => (
+            AppError {
+                kind: ErrorKind::Store,
+                detail: "Not recording.".to_string(),
+            },
+            false,
+        ),
+    }
+}
+
+#[cfg(test)]
+impl Capture {
+    /// A minimal in-flight recording, for tests that need the window owned by a take.
+    pub fn recording_for_test() -> Self {
+        Self::Recording {
+            attempt: 1,
+            started: 0.0,
+            take_number: 1,
+            target: crate::domain::SectionId::nil(),
+            plan: TakePlan {
+                song: crate::domain::SongId::nil(),
+                section: crate::domain::SectionId::nil(),
+                section_title: "Verse 1".into(),
+                number: 1,
+                file: "Takes/test.m4a".into(),
+                created_at: "2026-01-01T00:00:00Z".into(),
+            },
+        }
+    }
+}
