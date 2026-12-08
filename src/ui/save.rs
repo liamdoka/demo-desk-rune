@@ -25,9 +25,9 @@ use std::time::Duration;
 
 use rune::{CloseResponse, Tx, WakeKey, task};
 
-use crate::app::{AppError, AppState, ErrorKind};
+use crate::app::{AppError, AppState, ErrorKind, Selection};
 use crate::domain::Song;
-use crate::store::{Store, StoreError};
+use crate::store::{Prefs, Store, StoreError};
 use crate::ui::sheet;
 
 /// A dirty document is written after this much quiet.
@@ -96,7 +96,7 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
         return false;
     }
     tx.cancel_wake(WAKE);
-    start_write(s, attempt);
+    start_write(s, attempt, Some(tx));
     true
 }
 
@@ -111,7 +111,7 @@ pub fn flush(s: &mut AppState, tx: &mut Tx) {
         return;
     };
     tx.cancel_wake(WAKE);
-    start_write(s, attempt);
+    start_write(s, attempt, Some(tx));
 }
 
 /// Writes the current document synchronously, for lifecycle hooks where the process may exit
@@ -140,21 +140,24 @@ pub fn flush_blocking(s: &mut AppState) {
     let newest = s.doc.newest.clone();
     newest.store(attempt, Ordering::SeqCst);
     let outcome = write(&store, &song, &lock, &newest, attempt);
-    land(s, attempt, outcome);
+    land(s, attempt, outcome, None);
 }
 
 /// `App::on_close`: every close path flushes before the window goes away.
 pub fn on_close(s: &mut AppState, _tx: &mut Tx) {
+    remember_selection(s);
     flush_blocking(s);
 }
 
 /// `App::on_quit`: the process may end once the hook returns, so this one is synchronous.
 pub fn on_quit(s: &mut AppState, _tx: &mut Tx) {
+    remember_selection(s);
     flush_blocking(s);
 }
 
 /// `App::on_close_request`: flush, then let the window close.
 pub fn on_close_request(s: &mut AppState, _tx: &mut Tx) -> CloseResponse {
+    remember_selection(s);
     flush_blocking(s);
     CloseResponse::Close
 }
@@ -162,8 +165,35 @@ pub fn on_close_request(s: &mut AppState, _tx: &mut Tx) -> CloseResponse {
 /// `App::on_power`: a sleeping machine can be killed, so save before it goes down.
 pub fn on_power(s: &mut AppState, event: rune::PowerEvent, _tx: &mut Tx) {
     if matches!(event, rune::PowerEvent::WillSleep) {
+        remember_selection(s);
         flush_blocking(s);
     }
+}
+
+/// Remember the selection and Focus Mode for the next launch (`Library`'s scan restores them).
+///
+/// Runs only in a real app (`handle` is injected): a headless test without one must never write
+/// the user's preferences file.
+fn remember_selection(s: &AppState) {
+    if s.handle.is_none() {
+        return;
+    }
+    let mut prefs = Prefs::open();
+    match s.selection {
+        Selection::Song(id) => {
+            let _ = prefs.set_last_song(Some(id));
+            let _ = prefs.set_last_section(None);
+        }
+        Selection::Section { song, section } => {
+            let _ = prefs.set_last_song(Some(song));
+            let _ = prefs.set_last_section(Some(section));
+        }
+        Selection::None => {
+            let _ = prefs.set_last_song(None);
+            let _ = prefs.set_last_section(None);
+        }
+    }
+    let _ = prefs.set_focus_mode(s.focus_mode);
 }
 
 /// Hands attempt `attempt` to a worker (or writes it inline when there is no worker queue).
@@ -171,7 +201,7 @@ pub fn on_power(s: &mut AppState, event: rune::PowerEvent, _tx: &mut Tx) {
 /// The production app always has a handle — it is injected in `main` — so handlers never touch
 /// the disk. A headless runtime without one (unit tests, scenes) runs the same write inline so the
 /// machine still settles.
-fn start_write(s: &mut AppState, attempt: u64) {
+fn start_write(s: &mut AppState, attempt: u64, tx: Option<&mut Tx>) {
     let Some(song) = s.doc.song.clone() else {
         s.save = SaveMachine::Idle;
         return;
@@ -191,7 +221,7 @@ fn start_write(s: &mut AppState, attempt: u64) {
 
     let Some(handle) = s.handle.clone() else {
         let outcome = write(&store, &song, &lock, &newest, attempt);
-        land(s, attempt, outcome);
+        land(s, attempt, outcome, tx);
         return;
     };
 
@@ -199,12 +229,12 @@ fn start_write(s: &mut AppState, attempt: u64) {
     let fallback = (store.clone(), song.clone(), lock.clone(), newest.clone());
     let spawned = task::spawn("demo-desk-save", move || {
         let outcome = write(&store, &song, &lock, &newest, attempt);
-        handle.update_if(move |s, _tx| land(s, attempt, outcome));
+        handle.update_if(move |s, tx| land(s, attempt, outcome, Some(tx)));
     });
     if spawned.is_err() {
         let (store, song, lock, newest) = fallback;
         let outcome = write(&store, &song, &lock, &newest, attempt);
-        land(s, attempt, outcome);
+        land(s, attempt, outcome, tx);
     }
 }
 
@@ -227,7 +257,12 @@ fn write(
 }
 
 /// Lands a finished write. A stale attempt (a newer edit owns the machine) changes nothing.
-fn land(s: &mut AppState, attempt: u64, outcome: Result<(), StoreError>) -> bool {
+fn land(
+    s: &mut AppState,
+    attempt: u64,
+    outcome: Result<(), StoreError>,
+    tx: Option<&mut Tx>,
+) -> bool {
     if !matches!(s.save, SaveMachine::Writing { attempt: current } if current == attempt) {
         return false;
     }
@@ -248,6 +283,14 @@ fn land(s: &mut AppState, attempt: u64, outcome: Result<(), StoreError>) -> bool
                 kind: ErrorKind::Store,
                 detail: error.to_string(),
             });
+            // The banner is `role="alert"` already; the live region also covers a save that fails
+            // while the sheet has focus and the banner is off screen.
+            if let Some(tx) = tx {
+                tx.announce(
+                    crate::copy::ANNOUNCE_SAVE_FAILED,
+                    rune::LiveRegion::Assertive,
+                );
+            }
             true
         }
     }

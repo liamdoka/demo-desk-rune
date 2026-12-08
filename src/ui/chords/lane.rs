@@ -183,6 +183,22 @@ fn rect(chip_x: f32, name: &str) -> (f32, f32) {
     (chip_x, chip_x + width)
 }
 
+/// The left edge and full width of the chips on one line: the hover rail spans the chip run, not
+/// the whole sheet.
+fn chip_run(chords: &[crate::domain::Chord], lyrics: &str) -> Option<(f32, f32)> {
+    if lyrics.is_empty() {
+        return None;
+    }
+    let mut left = f32::INFINITY;
+    let mut right = f32::NEG_INFINITY;
+    for chord in chords {
+        let (x, x_right) = rect(chip_x(lyrics, chord.at as usize), &chord.name);
+        left = left.min(x);
+        right = right.max(x_right);
+    }
+    right.is_finite().then_some((left, right - left))
+}
+
 /// A candidate slot is free when the chip fits inside the line and its bounds expanded by the
 /// 2 pt collision pad do not intersect another chip. `exclude` is the chord's own index during a
 /// move or a rename.
@@ -309,14 +325,10 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
                 if hide_dragged(s, slot.paragraph, index) {
                     continue;
                 }
-                let selected = s.chords.selected == Some((slot.paragraph, index));
-                let ring = if selected {
-                    theme::accent(dark)
-                } else {
-                    theme::kit(dark).c.border_muted
-                };
-                let highlight = TextHighlight::new(range, theme::chip_bg(dark))
-                    .ring(ring, if selected { metrics::FOCUS_RING } else { 1.0 })
+                // The pill in the lane is the chip. The text highlight supplies the glyph
+                // geometry (and the caret/selection rectangles) only, exactly as the shipped
+                // text view drew no chip over the character.
+                let highlight = TextHighlight::new(range, Color::TRANSPARENT)
                     .pad(metrics::CHIP_INSET)
                     .radius(metrics::CHIP_RADIUS)
                     .vpad(CHIP_VPAD)
@@ -376,20 +388,21 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
         let active = selected_here || s.chords.hover_line == Some(slot.paragraph);
 
         let mut strip = row().w_full().h(metrics::LANE_OFFSET);
-        if active {
+        if active && let Some((run_x, run_w)) = chip_run(&line.chords, line_text(text, slot)) {
             let rail_y = (metrics::CHIP_H - 1.0) * 0.5;
             let rail = el()
                 .absolute(
-                    0.0,
+                    run_x,
                     if slot.paragraph == 0 {
                         rail_y - metrics::LANE_OFFSET
                     } else {
                         rail_y
                     },
                 )
-                .w(if field_width > 0.0 { field_width } else { 0.0 })
+                .w(run_w.max(1.0))
                 .h(1.0)
-                .fill(color.alpha(metrics::RAIL_HOVER));
+                .fill(color.alpha(metrics::RAIL_HOVER))
+                .a11y_hidden();
             if slot.paragraph == 0 {
                 top = top.child(rail);
             } else {
@@ -460,7 +473,8 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
                         .absolute(0.0, y)
                         .w(field_width)
                         .h(1.0)
-                        .fill(hairline),
+                        .fill(hairline)
+                        .a11y_hidden(),
                 )
                 .child(
                     el().key(format!("section-rule-{anchor_index}"))
@@ -468,7 +482,8 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
                         .w(metrics::RULE_W)
                         .h(metrics::RULE_H)
                         .radius(1.0)
-                        .fill(color),
+                        .fill(color)
+                        .a11y_hidden(),
                 );
         }
     }
@@ -529,9 +544,14 @@ fn pill(
         .justify_center()
         .radius(metrics::CHIP_RADIUS)
         .fill(theme::chip_bg(dark))
-        .cursor(rune::Cursor::Grab);
+        .cursor(rune::Cursor::Grab)
+        .role("button")
+        .label(format!("Chord {name}, line {}", line + 1))
+        .checked(selected)
+        .focusable(true);
     if selected {
-        chip = chip.border(metrics::FOCUS_RING, accent);
+        // The shipped focus ring: outside the chip, same weight and radius as the pill.
+        chip = chip.outline(metrics::FOCUS_RING, metrics::FOCUS_RING_INSET, accent);
     }
     chip = chip
         .on_press_tx(move |s: &mut AppState, _tx| {
@@ -636,6 +656,7 @@ fn take_flag(flag: TakeFlag, section: usize, x: f32, y: f32, dark: bool) -> El {
         .w(width)
         .h(height)
         .radius(metrics::TAKE_FLAG_RADIUS)
+        .a11y_hidden()
         .fill(if flag.is_main {
             theme::record_red(dark).alpha(0.06)
         } else {
@@ -703,6 +724,7 @@ pub(super) fn ghost(s: &AppState, dark: bool) -> Option<El> {
             .radius(metrics::CHIP_RADIUS)
             .fill(theme::chip_bg(dark).alpha(0.9))
             .border(1.0, outline)
+            .a11y_hidden()
             .child(
                 text(&drag.name)
                     .font(theme::type_::MONO_CHIP)

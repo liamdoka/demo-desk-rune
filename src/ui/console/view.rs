@@ -236,7 +236,7 @@ pub(super) fn record_key(s: &AppState, k: &Kit) -> El {
                 .a11y_hidden(),
         );
     }
-    key.on_press(move |s: &mut AppState| {
+    key.on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
         if recording {
             stop_recording(s);
         } else if busy {
@@ -244,6 +244,7 @@ pub(super) fn record_key(s: &AppState, k: &Kit) -> El {
         } else {
             start_recording(s);
         }
+        super::announce_capture(s, tx);
     })
 }
 
@@ -287,6 +288,7 @@ fn recording(s: &AppState, k: &Kit) -> El {
             k,
             chrome::section_tag(k, k.dark, kind, &title),
             &format!("0:00 – {}", clock(elapsed)),
+            &format!("Live waveform, {} recorded", clock(elapsed)),
         ))
 }
 
@@ -302,6 +304,8 @@ fn meter(s: &AppState, k: &Kit) -> El {
         .key("level-meter")
         .role("meter")
         .label("Input level")
+        .range_value(0.0, 0.0, 1.0)
+        .live_range_value(&level)
         .w(64.0)
         .h(6.0)
         .radius(3.0)
@@ -318,7 +322,7 @@ fn meter(s: &AppState, k: &Kit) -> El {
         )
 }
 
-fn waveform_card(s: &AppState, k: &Kit, tag: El, trailing: &str) -> El {
+fn waveform_card(s: &AppState, k: &Kit, tag: El, trailing: &str, summary: &str) -> El {
     let peaks = s.audio.peaks.clone();
     let dark = k.dark;
     let canvas = canvas_with_live(&peaks.revision(), move |[w, h], _scale, shape| {
@@ -328,7 +332,8 @@ fn waveform_card(s: &AppState, k: &Kit, tag: El, trailing: &str) -> El {
         live_bars(shape, w, h, &values, dark)
     })
     .key("live-waveform")
-    .label("Live waveform")
+    .role("img")
+    .label(summary.to_owned())
     .w_full()
     .h(metrics::WAVE_CARD_H);
 

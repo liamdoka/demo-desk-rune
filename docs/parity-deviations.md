@@ -17,12 +17,33 @@ Visible differences from the shipped SwiftUI app (M9 + M10), and why. Every entr
 ## Platform deviations
 
 - **Text size is an app preference.** Rune reports `system_text_scale() == 1.0` on macOS, so the
-  system text-size setting is not wired through; an in-app scale replaces it. (U07)
+  system text-size setting is not wired through; an in-app scale (`Prefs::text_size`, and Rune's
+  `RUNE_TEXT_SCALE` for captures) replaces it. `Kit::with_text_scale` exists and is tested, but the
+  shell does not yet rebuild its cached kit on a live preference change; the stored value is
+  forward-compatible. (U07/U15)
 - **Controls are drawn, not AppKit.** No `NSSwitch`/`NSButton`/`NSTextView`; widgets are measured to
-  AppKit metrics, but native accessibility and materials are provided by AccessKit and system
-  surfaces. (U08)
-- **Blank lyric lines are preserved.** The Swift codec dropped them on save; WYSIWYG wins. Decision D2. (U10)
+  AppKit metrics, and native accessibility is provided through AccessKit. Roles, labels, values and
+  live regions are asserted in `src/ui/a11y_tests.rs`. (U08/U15)
+- **Blank lyric lines are preserved.** The Swift codec dropped them on save; WYSIWYG wins, and two
+  Returns survive save → reload → export. Decision D2. (U10)
+- **The chord highlight is geometry only.** The chip is the lane pill; the text highlight behind the
+  anchored character paints no fill and no ring. This matches the shipped text view, which drew the
+  chip and its outside focus ring in the lane, not over the glyph. (U11/U15)
+- **Very long sheets are not virtualized.** Normal songs type at ~0.4 ms per keystroke; the
+  2 000-line stress fixture (`sheet-long`) takes ~104 ms per keystroke and ~7 s for its first view
+  build because every paragraph and chord is built each frame. Real M9 songs stay well under a frame,
+  so this is recorded as a benchmark limit rather than a redesign; the fix is `virtual_rows` over the
+  sheet. See `docs/perf.md`. (U15)
 
-## Pending
+## Device picker
 
-- Device picker / channel modes: shipping via the native bridge (U05); no deviation planned.
+Shipped as locked by decision D1: U05's native AudioToolbox bridge enumerates inputs by UID, records
+from a non-default device, and offers Stereo / Left / Right / Mix-to-mono exactly as the Swift app
+did. No deviation. With `--no-default-features` (headless journeys, CI) the picker falls back to
+U04's recorder: Stereo and Mix work, Left/Right are hidden with the inline note, and tests use the
+fake microphone. (U05/U12)
+
+## Retired (unchanged from the charter)
+
+No block reorder, no play-through queue, no active-take radio. The details popover, section editor
+and take flags behave as the shipped M10 app; "Save as Take" versions still share one audio file.

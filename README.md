@@ -7,9 +7,15 @@ versions sharing a single audio file.
 The port targets [Rune](https://github.com/anomalyco/rune) (Anomaly's GPU-rendered Rust UI framework) and replaces a
 SwiftUI + SwiftData + AVFoundation app of ~6.6k lines.
 
-> **Status: W3 landed — library, sheet, console and details are real.**
-> W4 in progress: chord lane, native capture, menus/keys. Tracker:
-> [#3](https://github.com/liamdoka/demo-desk-rune/issues/3).
+> **Status: feature-complete for v1.0.0-rune.** Library, sheet, chord lane, console, details,
+> native capture, menus/keys, accessibility and performance are landed; release packaging is
+> implemented and dry-run clean, with signing/notarization pending credentials.
+> `cargo test`: 222 passed (plus 5 ignored: four release-only perf measurements and one existing). 19 scenes render.
+> Tracker: [#3](https://github.com/liamdoka/demo-desk-rune/issues/3).
+>
+> Start with [`docs/running.md`](docs/running.md); the data contract is
+> [`docs/data-format.md`](docs/data-format.md); measured budgets are in
+> [`docs/perf.md`](docs/perf.md).
 
 ![app](docs/artifacts/app.png)
 

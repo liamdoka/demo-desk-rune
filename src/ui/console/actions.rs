@@ -133,6 +133,22 @@ pub fn stop_recording(s: &mut AppState) {
     let _ = handle(s, Event::StopPressed);
 }
 
+/// Tell assistive technology what the record key just did, if anything. Called by the key's own
+/// press handler and by ⌘R, so both routes announce once.
+pub fn announce_capture(s: &AppState, tx: &mut Tx) {
+    if s.console.capture.is_recording() {
+        tx.announce(
+            crate::copy::ANNOUNCE_RECORDING_STARTED,
+            rune::LiveRegion::Polite,
+        );
+    } else if matches!(s.console.capture, Capture::Review(_)) {
+        tx.announce(
+            crate::copy::ANNOUNCE_RECORDING_STOPPED,
+            rune::LiveRegion::Polite,
+        );
+    }
+}
+
 /// The small cancel on a starting/finishing take.
 pub fn cancel_recording(s: &mut AppState) {
     let _ = handle(s, Event::CancelPressed);
@@ -279,9 +295,12 @@ fn take_path_and_trim(s: &AppState, take_id: TakeId) -> Option<(std::path::PathB
 }
 
 /// Save the review draft as a new take version. Disabled by the view when unchanged.
-pub fn save_review_version(s: &mut AppState) {
+pub fn save_review_version(s: &mut AppState, tx: &mut Tx) {
     let new_id = Uuid::new_v4();
     let _ = handle(s, Event::SaveVersion { new_id });
+    if s.console.selected_take == Some(new_id) {
+        tx.announce(crate::copy::ANNOUNCE_TAKE_SAVED, rune::LiveRegion::Polite);
+    }
 }
 
 pub fn revert_review(s: &mut AppState) {

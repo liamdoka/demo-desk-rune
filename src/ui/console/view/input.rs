@@ -60,6 +60,7 @@ pub(super) fn input_body(s: &AppState, k: &Kit) -> El {
         )
         .child(
             SegmentedControl::new(&["Stereo", "Mix to mono"], Some(channels))
+                .label("Channels")
                 .fit()
                 .on_pick(|s: &mut AppState, index: usize, _tx: &mut Tx| {
                     set_channel_mode(
@@ -110,6 +111,7 @@ fn device_row(_s: &AppState, k: &Kit, id: Option<String>, name: &str, selected: 
         })
         .role("button")
         .label(name.to_string())
+        .checked(selected)
         .on_press(move |s: &mut AppState| set_device(s, id.clone()))
         .child(
             text(name.to_string())
@@ -118,8 +120,10 @@ fn device_row(_s: &AppState, k: &Kit, id: Option<String>, name: &str, selected: 
                 .truncate(),
         )
         .child(if selected {
-            icon(&glyphs::CHECK, 12.0).color(k.c.text_accent)
+            icon(&glyphs::CHECK, 12.0)
+                .color(k.c.text_accent)
+                .a11y_hidden()
         } else {
-            el().size(12.0, 12.0)
+            el().size(12.0, 12.0).a11y_hidden()
         })
 }

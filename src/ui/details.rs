@@ -752,6 +752,7 @@ pub fn details_body(s: &AppState, k: &Kit) -> El {
 fn notes_editor(s: &AppState, k: &Kit) -> El {
     let edit = rune::text_input(&s.details.notes, NOTES_TYPE)
         .key("details-notes-input")
+        .label("Notes")
         .w_full()
         .color(k.c.text_base)
         .caret(k.c.text_base, k.selection())

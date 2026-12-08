@@ -41,12 +41,6 @@ pub enum ErrorKind {
     Export,
 }
 
-/// Focus memory for Finder-style navigation (the row that had focus when a field closed).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct FocusMemory {
-    pub last_row: Option<uuid::Uuid>,
-}
-
 pub struct AppState {
     /// UI-thread handle for background work that must land state (`update_if`).
     /// Injected once in `main`; `None` in tests and scenes.
@@ -62,7 +56,6 @@ pub struct AppState {
     pub save: SaveMachine,
     pub focus_mode: bool,
     pub error: Option<AppError>,
-    pub focus: FocusMemory,
 }
 
 impl Default for AppState {
@@ -80,7 +73,6 @@ impl Default for AppState {
             save: SaveMachine::default(),
             focus_mode: false,
             error: None,
-            focus: FocusMemory::default(),
         }
     }
 }

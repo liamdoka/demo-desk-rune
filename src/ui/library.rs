@@ -206,8 +206,20 @@ pub fn ensure_loaded(s: &mut AppState, _tx: &mut Tx) -> bool {
     let generation = s.library.generation;
 
     let spawned = rune::task::spawn("library-scan", move || {
-        let result = Store::open().and_then(|store| store.scan());
-        handle.update_if(move |s: &mut AppState, _tx: &mut Tx| {
+        // Launch housekeeping runs before the scan, on this worker: the one-time SwiftData
+        // import, then the `.part`/orphan/archive sweep, then the list. A crash mid-recording
+        // leaves no `.part` after the next launch, and the scan cannot run ahead of the
+        // documents the import writes.
+        let prefs = crate::store::Prefs::open();
+        let last_song = prefs.last_song();
+        let last_section = prefs.last_section();
+        let restore_focus = prefs.focus_mode();
+        let result = Store::open().and_then(|store| {
+            let _ = store.migrate();
+            let _ = store.sweep();
+            store.scan()
+        });
+        handle.update_if(move |s: &mut AppState, tx: &mut Tx| {
             // A later scan superseded this one: never clobber newer projection state.
             if s.library.generation != generation || !s.library.scanning {
                 return false;
@@ -222,6 +234,26 @@ pub fn ensure_loaded(s: &mut AppState, _tx: &mut Tx) -> bool {
                         .filter(|row| row.archived_at.is_none())
                         .collect();
                     s.library.now = OffsetDateTime::now_utc();
+                    // Relaunch restores the song (and section) selected at quit.
+                    if s.selection == Selection::None
+                        && let Some(id) = last_song
+                        && s.library.songs.iter().any(|row| row.id == id)
+                    {
+                        s.selection = match last_section {
+                            Some(section) => Selection::Section { song: id, section },
+                            None => Selection::Song(id),
+                        };
+                        sheet::load(s, tx, id);
+                    }
+                    if restore_focus {
+                        let _ = crate::ui::shell::set_focus_mode(s, true);
+                    }
+                    if s.library.songs.is_empty() {
+                        tx.announce(
+                            crate::copy::ANNOUNCE_LIBRARY_EMPTY,
+                            rune::LiveRegion::Polite,
+                        );
+                    }
                 }
                 Err(err) => {
                     s.error = Some(AppError {
@@ -262,8 +294,7 @@ pub fn create_song(s: &mut AppState, tx: &mut Tx) {
     s.library.rename.set_selection(0, song.name.len());
     s.library.renaming = Some(id);
 
-    persist_song(s, song);
-    sheet::load(s, tx, id);
+    persist_then_load(s, tx, song, id);
 }
 
 /// Focuses a song's name for inline rename. Ignored while another rename is open.
@@ -387,11 +418,43 @@ fn summary_of(song: &Song) -> SongSummary {
     }
 }
 
-fn persist_song(s: &AppState, song: Song) {
-    with_store(s, "library-create", move |store| store.create(&song));
+/// Writes a new song, then loads it: the load must wait for the write, or a worker read can lose
+/// the race with the worker write and report a missing document. Inline without a worker queue.
+fn persist_then_load(s: &mut AppState, tx: &mut Tx, song: Song, id: SongId) {
+    let Some(store) = sheet::store(s) else {
+        sheet::load(s, tx, id);
+        return;
+    };
+    let Some(handle) = s.handle.clone() else {
+        if let Some(err) = store.create(&song).err() {
+            s.error = Some(AppError {
+                kind: ErrorKind::Store,
+                detail: err.to_string(),
+            });
+            return;
+        }
+        sheet::load(s, tx, id);
+        return;
+    };
+    let _ = rune::task::spawn("library-create", move || {
+        let outcome = store.create(&song);
+        handle.update_if(move |s: &mut AppState, tx: &mut Tx| match outcome {
+            Ok(()) => {
+                sheet::load(s, tx, id);
+                true
+            }
+            Err(err) => {
+                s.error = Some(AppError {
+                    kind: ErrorKind::Store,
+                    detail: err.to_string(),
+                });
+                true
+            }
+        });
+    });
 }
 
-fn rename_on_disk(s: &AppState, id: SongId, name: String) {
+fn rename_on_disk(s: &mut AppState, id: SongId, name: String) {
     with_store(s, "library-rename", move |store| {
         let mut song = store.load(id)?;
         song.name = name;
@@ -401,20 +464,28 @@ fn rename_on_disk(s: &AppState, id: SongId, name: String) {
 
 /// Runs `work` on the store worker, reporting a failure through `AppState::error`.
 ///
-/// `Store::open` resolves the data folder off the UI thread, so the handler never touches disk.
+/// The store is the document's injected one when a test or scene supplied it (so a unit test can
+/// never reach the real container), else [`Store::open`]. With no worker queue — unit tests and
+/// scenes — the same work runs inline so a headless create still lands before the sheet loads.
 fn with_store(
-    s: &AppState,
+    s: &mut AppState,
     name: &'static str,
     work: impl FnOnce(&Store) -> Result<(), StoreError> + Send + 'static,
 ) {
+    let Some(store) = sheet::store(s) else {
+        return;
+    };
     let Some(handle) = s.handle.clone() else {
+        if let Some(err) = work(&store).err() {
+            s.error = Some(AppError {
+                kind: ErrorKind::Store,
+                detail: err.to_string(),
+            });
+        }
         return;
     };
     let _ = rune::task::spawn(name, move || {
-        let failure = match Store::open() {
-            Ok(store) => work(&store).err(),
-            Err(err) => Some(err),
-        };
+        let failure = work(&store).err();
         if let Some(err) = failure {
             handle.update_if(move |s: &mut AppState, _tx: &mut Tx| {
                 s.error = Some(AppError {
@@ -607,7 +678,9 @@ fn add_section(k: &Kit) -> El {
     Button::new(format!("+ {}", copy::ADD_SECTION))
         .variant(ButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
-        .on_press(|s: &mut AppState| s.overlays.open(OverlayKey::SectionEditor))
+        // The editor owns the draft (title follows the type until edited); opening the overlay
+        // directly would leave an empty, unsaveable body.
+        .on_press(|s: &mut AppState| crate::ui::details::open_section_editor(s))
         .build(k)
         .key("library-add-section")
         .w_full()

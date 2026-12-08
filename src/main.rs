@@ -9,8 +9,10 @@
 #![deny(unsafe_code)]
 // Tests may unwrap; production code may not (see `[lints.clippy]` in Cargo.toml).
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
-// Scaffold stage: most items are declared for units that have not landed yet.
-// U15 removes this and the dead-code warnings with it.
+// The U00 scaffold stubs are gone as of U15. What remains under this allow is module API whose
+// only caller is that module's own tests (and a few verbs another unit's tests exercise), so the
+// binary target would otherwise flag it. Every entry was checked: none is unreachable product
+// code.
 #![allow(dead_code)]
 
 mod actions;
@@ -24,6 +26,11 @@ mod store;
 mod testsupport;
 mod theme;
 mod ui;
+
+#[cfg(test)]
+mod journey;
+#[cfg(test)]
+mod perf;
 
 use rune::{AppSpec, Tx};
 
@@ -41,6 +48,7 @@ const SCENES: &[Scene] = &[
     ("library-archived", ui::library::scene_library_archived),
     ("sheet", ui::sheet::scene_sheet),
     ("sheet-empty", ui::sheet::scene_sheet_empty),
+    ("sheet-long", ui::sheet::scene_sheet_long),
     ("chords", ui::chords::scene_chords),
     ("chords-drag", ui::chords::scene_chords_drag),
     ("chords-inline", ui::chords::scene_chords_inline),
@@ -79,6 +87,7 @@ fn main() {
     let handle = app.handle();
     let app = menus::items().into_iter().fold(app, rune::App::menu_item);
     app.init(move || {
+        #[allow(unused_mut)] // mutating the capture backend is feature-gated below
         let mut state = AppState {
             handle: Some(handle.clone()),
             ..AppState::default()

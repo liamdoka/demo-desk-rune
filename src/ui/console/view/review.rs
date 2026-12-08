@@ -41,7 +41,7 @@ pub(super) fn review_card(s: &AppState, k: &Kit, review: &Review) -> El {
                 .child(
                     col()
                         .gap(2.0)
-                        .child(text(name).font(REVIEW_NAME).color(k.c.text_base))
+                        .child(text(name.clone()).font(REVIEW_NAME).color(k.c.text_base))
                         .child(
                             text(format_duration(review.draft_duration()))
                                 .font(type_::META)
@@ -50,10 +50,11 @@ pub(super) fn review_card(s: &AppState, k: &Kit, review: &Review) -> El {
                 )
                 .child({
                     let take_id = review.take_id;
+                    let label = format!("Delete {name}");
                     IconButton::new(&TRASH)
                         .variant(IconButtonVariant::GhostDanger)
                         .control_size(ControlSize::Small)
-                        .label("Delete take")
+                        .label(label)
                         .on_press(move |s: &mut AppState| delete_take(s, take_id))
                         .build(k)
                         .key("review-trash")
@@ -70,7 +71,7 @@ pub(super) fn review_card(s: &AppState, k: &Kit, review: &Review) -> El {
                         .variant(ButtonVariant::Submit)
                         .control_size(ControlSize::Regular)
                         .disabled(!changed)
-                        .on_press(|s: &mut AppState| save_review_version(s))
+                        .on_press_tx(|s: &mut AppState, tx: &mut Tx| save_review_version(s, tx))
                         .build(k)
                         .key("review-save"),
                 )
@@ -101,7 +102,12 @@ fn trim_card(s: &AppState, k: &Kit, review: &Review) -> El {
     })
     .key("trim-canvas")
     .role("group")
-    .label("Trim range")
+    .label(format!(
+        "Trim range, {} to {} of {}",
+        trim_clock(start),
+        trim_clock(end),
+        format_duration(duration)
+    ))
     .w_full()
     .h(64.0)
     .on_drag(
@@ -135,18 +141,98 @@ fn trim_card(s: &AppState, k: &Kit, review: &Review) -> El {
     chrome::card_surface(
         k,
         col().key("trim-card").gap(space::S1).child(canvas).child(
-            col().w_full().items_center().child(
-                text(format!(
-                    "{} – {}  ·  {}",
-                    trim_clock(start),
-                    trim_clock(end),
-                    format_duration(review.draft_duration())
+            row()
+                .w_full()
+                .items_center()
+                .justify_center()
+                .gap(4.0)
+                .child(trim_slider(
+                    k,
+                    "trim-start",
+                    "Trim start",
+                    start,
+                    duration,
+                    start,
+                    end,
+                    true,
                 ))
-                .font(TRIM_READOUT)
-                .color(k.c.text_muted),
-            ),
+                .child(
+                    text("–")
+                        .font(TRIM_READOUT)
+                        .color(k.c.text_muted)
+                        .a11y_hidden(),
+                )
+                .child(trim_slider(
+                    k, "trim-end", "Trim end", end, duration, start, end, false,
+                ))
+                .child(
+                    text(format!("  ·  {}", format_duration(review.draft_duration())))
+                        .font(TRIM_READOUT)
+                        .color(k.c.text_muted),
+                ),
         ),
     )
+}
+
+/// One trim boundary as a keyboard-operable range value.
+///
+/// Dragging the canvas stays the pointer path; these two values are what VoiceOver and the keyboard
+/// use. Left/Right/Up/Down move the boundary in 0.5 s steps (`snap` rounds to 0.05 s), Home/End
+/// jump to the ends, and `SetValue` from assistive technology works too.
+#[allow(clippy::too_many_arguments)]
+fn trim_slider(
+    k: &Kit,
+    key: &str,
+    label: &str,
+    seconds: f64,
+    max: f64,
+    start: f64,
+    end: f64,
+    is_start: bool,
+) -> El {
+    let step = move |s: &mut AppState, delta: i32| {
+        let next = (seconds + f64::from(delta) * 0.5).clamp(0.0, max);
+        if is_start {
+            change_trim(s, next, end);
+        } else {
+            change_trim(s, start, next);
+        }
+    };
+    el().key(key.to_owned())
+        .role("slider")
+        .label(label.to_owned())
+        .range_value(seconds, 0.0, max)
+        .range_step(0.5)
+        .h(16.0)
+        .px(5.0)
+        .center()
+        .radius(k.radius.sm)
+        .on_step(move |s: &mut AppState, delta: i32, _tx: &mut Tx| step(s, delta))
+        .on_step_limit(move |s: &mut AppState, max_end: bool, _tx: &mut Tx| {
+            if max_end {
+                if is_start {
+                    change_trim(s, max, end);
+                } else {
+                    change_trim(s, start, max);
+                }
+            } else if is_start {
+                change_trim(s, 0.0, end);
+            } else {
+                change_trim(s, start, 0.0);
+            }
+        })
+        .on_set_value(move |s: &mut AppState, value: f64, _tx: &mut Tx| {
+            if is_start {
+                change_trim(s, value, end);
+            } else {
+                change_trim(s, start, value);
+            }
+        })
+        .child(
+            text(trim_clock(seconds))
+                .font(TRIM_READOUT)
+                .color(k.c.text_muted),
+        )
 }
 
 #[allow(clippy::too_many_arguments)]

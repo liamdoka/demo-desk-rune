@@ -163,9 +163,8 @@ mod tests {
                 "a11y: every item carries a title, never a bare icon"
             );
 
-            let parsed = shortcut(command.shortcut).unwrap_or_else(|| {
-                panic!("{} is not a valid Shortcut", command.shortcut)
-            });
+            let parsed = shortcut(command.shortcut)
+                .unwrap_or_else(|| panic!("{} is not a valid Shortcut", command.shortcut));
             assert!(
                 parsed.to_string().contains("super+"),
                 "{} is a Command chord on macOS",

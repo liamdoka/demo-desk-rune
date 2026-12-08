@@ -237,6 +237,7 @@ fn add_chord_popover(s: &AppState, cx: &mut Cx<AppState>, dark: bool, layer: &mu
 
     let field = text_input(&popover.edit, theme::type_::MONO_CHIP)
         .key("add-chord-field")
+        .label("Chord name")
         .w(110.0)
         .autofocus()
         .on_edit(|s: &mut AppState| match s.chords.popover.as_mut() {

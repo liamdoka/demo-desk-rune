@@ -13,6 +13,9 @@ pub mod save;
 pub mod sheet;
 pub mod shell;
 
+#[cfg(test)]
+mod a11y_tests;
+
 use rune::{Cx, El};
 
 use crate::app::AppState;

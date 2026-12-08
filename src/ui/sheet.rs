@@ -545,6 +545,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
     // never from line spacing (a taller line inflates the caret).
     let mut field = text_input(&s.doc.edit, theme::type_::BODY)
         .key("lyrics")
+        .label("Lyrics")
         .w_full()
         .color(k.c.text_base)
         .reveal_caret_on_focus(true)

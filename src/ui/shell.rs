@@ -16,7 +16,6 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 
 use crate::actions;
 use crate::app::AppState;
-use crate::copy;
 use crate::theme::{self, metrics, space};
 use crate::ui::overlays::OverlayKey;
 use crate::ui::{chrome, console, library, overlays, sheet};
@@ -208,110 +207,7 @@ fn pane(key: &'static str, body: El) -> El {
     el().key(key).w_full().h_full().child(body)
 }
 
-/// The left pane. TODO(U09): `library::view` replaces the body (search, songs, sections).
-fn sidebar_pane(s: &AppState, k: &Kit) -> El {
-    let mut pane = col()
-        .key("sidebar")
-        .w_full()
-        .h_full()
-        .px(space::S2)
-        .py(space::S1)
-        .gap(space::S1);
-
-    if s.library.songs.is_empty() {
-        return pane.child(chrome::empty_state(
-            k,
-            chrome::EmptyState {
-                key: "library-empty",
-                icon: Some(&chrome::icons::SONG),
-                title: copy::EMPTY_LIBRARY_TITLE,
-                hint: copy::EMPTY_LIBRARY_HINT,
-                action: Some(
-                    Button::new(copy::NEW_SONG)
-                        .control_size(ControlSize::Small)
-                        .on_press_tx(actions::new_song)
-                        .build(k)
-                        .key("library-new-song"),
-                ),
-            },
-        ));
-    }
-
-    pane = pane.child(
-        text(copy::SONGS_HEADER)
-            .font(theme::type_::SECTION)
-            .color(k.c.text_faint)
-            .px(space::S2),
-    );
-    for song in &s.library.songs {
-        pane = pane.child(
-            row()
-                .key(format!("song-{}", song.id))
-                .w_full()
-                .h(metrics::ROW_H_SONG)
-                .px(space::S2)
-                .radius(metrics::ROW_RADIUS_SONG)
-                .center_y()
-                .child(
-                    text(song.name.clone())
-                        .font(k.ty.ui)
-                        .color(k.c.text_base)
-                        .truncate(),
-                ),
-        );
-    }
-    pane
-}
-
-/// The main pane: the continuous lyric sheet. TODO(U10): the real `TextArea` and section rules.
-fn sheet_pane(k: &Kit) -> El {
-    // Inset past the flat-main hairlines `SplitView` draws on the card's shared edges (1 pt each),
-    // so sheet content never sits under a separator: 232 + 1 | 506 | 1 + 440 at 1180 pt.
-    col()
-        .key("sheet")
-        .h_full()
-        .ml(metrics::HAIRLINE)
-        .mr(metrics::HAIRLINE)
-        .fill(k.c.bg_base)
-        .child(chrome::empty_state(
-            k,
-            chrome::EmptyState {
-                key: "sheet-empty",
-                icon: None,
-                title: copy::UNTITLED_SONG,
-                hint: copy::EMPTY_LIBRARY_HINT,
-                action: None,
-            },
-        ))
-}
-
-/// The right rail. TODO(U12): record key, meter, takes, review, input popover.
-fn console_pane(_s: &AppState, k: &Kit) -> El {
-    col()
-        .key("console")
-        .w_full()
-        .h_full()
-        .padding(metrics::CONSOLE_PAD)
-        .gap(space::S2)
-        .child(
-            row()
-                .w_full()
-                .justify_between()
-                .center_y()
-                .child(
-                    text(copy::RECORD_TAKE)
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_base),
-                )
-                .child(
-                    text("0:00")
-                        .font(theme::type_::MONO_CAPTION)
-                        .color(k.c.text_muted),
-                ),
-        )
-}
-
-/// The 52 pt player strip mounted below the panes. TODO(U06/U12): transport, clocks, progress.
+/// The 52 pt player strip mounted below the panes.
 fn strip(_s: &AppState, k: &Kit) -> El {
     let playing = false;
     let transport: &'static rune::Icon = if playing {

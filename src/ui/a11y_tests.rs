@@ -1,0 +1,323 @@
+//! Accessibility-tree assertions for the three surfaces that matter most (U15).
+//!
+//! `rt.accessibility_json()` is the same tree VoiceOver reads: role, key, name, value, range and
+//! states. The tests assert what a reader hears, not how the view is built — pixels and element
+//! keys are checked by the unit suites.
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, Runtime};
+    use serde_json::Value;
+
+    use crate::app::AppState;
+    use crate::domain::fixtures;
+    use crate::ui::{console, library, sheet};
+
+    fn tree(state: AppState) -> Value {
+        let mut rt = Runtime::new(
+            state,
+            crate::ui::shell::view,
+            (1180.0, 760.0),
+            Env {
+                system_dark: true,
+                scale: 2.0,
+            },
+        );
+        rt.frame(0.0);
+        // The typed tree and its JSON dump are the same data; assert the typed one is non-empty
+        // here and read the JSON (role/name/range) below.
+        assert!(
+            !rt.accessibility_tree().nodes.is_empty(),
+            "the window exposes an accessibility tree"
+        );
+        rt.accessibility_json()
+    }
+
+    fn walk<'a>(node: &'a Value, out: &mut Vec<&'a Value>) {
+        out.push(node);
+        for child in node["children"].as_array().into_iter().flatten() {
+            walk(child, out);
+        }
+    }
+
+    fn nodes(tree: &Value) -> Vec<&Value> {
+        let mut out = Vec::new();
+        walk(tree, &mut out);
+        out
+    }
+
+    fn node<'a>(tree: &'a Value, key: &str) -> Option<&'a Value> {
+        nodes(tree).into_iter().find(|node| node["key"] == key)
+    }
+
+    fn name(node: &Value) -> &str {
+        node["name"].as_str().unwrap_or_default()
+    }
+
+    fn states(node: &Value) -> Vec<&str> {
+        node["states"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect()
+    }
+
+    #[test]
+    fn library_rows_and_search_are_labelled_and_the_selection_is_announced() {
+        let mut s = AppState::default();
+        library::scene_library(&mut s);
+        let song = fixtures::small_song().id;
+        let tree = tree(s);
+
+        let row = node(&tree, &format!("song-{song}"))
+            .unwrap_or_else(|| panic!("the selected song row is in the accessibility tree"));
+        assert_eq!(row["role"], "list-item");
+        assert!(
+            name(row).starts_with("Half Light, Created"),
+            "row name describes it: {}",
+            name(row)
+        );
+        assert!(states(row).contains(&"selected"), "selection is a state");
+
+        let archive = node(&tree, &format!("song-{song}-archive"))
+            .unwrap_or_else(|| panic!("the row's archive control is in the tree"));
+        assert_eq!(archive["role"], "button");
+        assert_eq!(name(archive), "Archive song “Half Light”");
+
+        let search = nodes(&tree)
+            .into_iter()
+            .find(|node| name(node) == "Search songs");
+        assert!(
+            search.is_some_and(|node| node["role"] == "text-input"),
+            "the search field is a labelled text input"
+        );
+    }
+
+    #[test]
+    fn sheet_exposes_the_lyrics_field_and_every_chip() {
+        let mut s = AppState::default();
+        sheet::scene_sheet(&mut s);
+        s.chords.selected = Some((0, 1));
+        let tree = tree(s);
+
+        let lyrics = node(&tree, "lyrics").unwrap_or_else(|| panic!("Lyrics is in the tree"));
+        assert_eq!(lyrics["role"], "multiline-text-input");
+        assert_eq!(name(lyrics), "Lyrics");
+        assert!(
+            lyrics["value"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("Did you know")),
+            "the reader hears the document"
+        );
+
+        let chip = node(&tree, "chord-pill-0-1")
+            .unwrap_or_else(|| panic!("the selected chip is interactive"));
+        assert_eq!(chip["role"], "button");
+        assert_eq!(name(chip), "Chord Amaj7, line 1");
+        assert!(
+            states(chip).contains(&"checked"),
+            "the selection is exposed"
+        );
+
+        // Decorative art stays out of the tree.
+        assert!(node(&tree, "section-rule-0").is_none());
+        assert!(node(&tree, "section-hairline-0").is_none());
+    }
+
+    #[test]
+    fn console_meter_waveform_takes_and_trim_values_are_readable() {
+        let mut s = AppState::default();
+        console::scene_recording(&mut s);
+        let tree = tree(s);
+
+        let key = node(&tree, "record-key").unwrap_or_else(|| panic!("the record key"));
+        assert_eq!(key["role"], "button");
+        assert_eq!(name(key), "Stop recording");
+
+        let meter = node(&tree, "level-meter").unwrap_or_else(|| panic!("the meter"));
+        assert_eq!(meter["role"], "meter");
+        assert_eq!(name(meter), "Input level");
+        let range = meter["range"].as_array().cloned().unwrap_or_default();
+        assert_eq!(range.len(), 4, "a meter carries a live numeric value");
+        assert_eq!(range[1].as_f64(), Some(0.0));
+        assert_eq!(range[2].as_f64(), Some(1.0));
+        assert!(
+            range[0]
+                .as_f64()
+                .is_some_and(|level| (0.0..=1.0).contains(&level)),
+            "the level is live and in range"
+        );
+
+        let wave = node(&tree, "live-waveform").unwrap_or_else(|| panic!("the waveform"));
+        assert_eq!(wave["role"], "image");
+        assert!(
+            name(wave).starts_with("Live waveform,"),
+            "the waveform has a summary: {}",
+            name(wave)
+        );
+
+        // "Chorus (take 3), 0:42, main"
+        let take = fixtures::small_song()
+            .takes
+            .last()
+            .map(|take| take.id)
+            .unwrap_or_default();
+        let row = node(&tree, &format!("take-{take}")).unwrap_or_else(|| panic!("the take row"));
+        assert_eq!(row["role"], "button");
+        assert!(
+            name(row).starts_with("Verse 1 (take 2), 2:57") && name(row).ends_with(", main"),
+            "the main take is named with its flag: {}",
+            name(row)
+        );
+
+        // Review exposes both trim boundaries as half-second ranges.
+        let mut s = AppState::default();
+        console::scene_review(&mut s);
+        let review_tree = self::tree(s);
+        for (key, label) in [("trim-start", "Trim start"), ("trim-end", "Trim end")] {
+            let slider = node(&review_tree, key).unwrap_or_else(|| panic!("{key} is adjustable"));
+            assert_eq!(slider["role"], "slider");
+            assert_eq!(name(slider), label);
+            let range = slider["range"].as_array().cloned().unwrap_or_default();
+            assert_eq!(range[3].as_f64(), Some(0.5), "{key} steps in 0.5 s");
+        }
+    }
+
+    /// Keyboard-only reachability: Tab walks the keyed controls, including the chord lane and both
+    /// trim boundaries. This is the surface VoiceOver's keyboard path uses, without a pointer.
+    #[test]
+    fn tab_reaches_the_chord_lane_and_the_trim_handles() {
+        let mut s = AppState::default();
+        sheet::scene_sheet(&mut s);
+        let mut rt = Runtime::new(
+            s,
+            crate::ui::shell::view,
+            (1180.0, 760.0),
+            Env {
+                system_dark: true,
+                scale: 2.0,
+            },
+        );
+        rt.frame(0.0);
+        let sheet_reached = tab_through(&mut rt, 120);
+        assert!(
+            sheet_reached.iter().any(|key| key == "lyrics"),
+            "the lyric field is on the Tab path"
+        );
+        assert!(
+            sheet_reached
+                .iter()
+                .any(|key| key.starts_with("chord-pill-")),
+            "the chord chips are on the Tab path"
+        );
+
+        let mut s = AppState::default();
+        console::scene_review(&mut s);
+        let mut rt = Runtime::new(
+            s,
+            crate::ui::shell::view,
+            (1180.0, 760.0),
+            Env {
+                system_dark: true,
+                scale: 2.0,
+            },
+        );
+        rt.frame(0.0);
+        let console_reached = tab_through(&mut rt, 120);
+        assert!(
+            console_reached.iter().any(|key| key == "trim-start"),
+            "the start handle is on the Tab path"
+        );
+        assert!(
+            console_reached.iter().any(|key| key == "trim-end"),
+            "the end handle is on the Tab path"
+        );
+    }
+
+    /// Live regions: the record key tells VoiceOver what started or stopped, without moving focus.
+    #[test]
+    fn recording_start_and_stop_are_announced() {
+        let mut s = AppState::default();
+        console::scene_armed(&mut s);
+        let mut rt = Runtime::new(
+            s,
+            crate::ui::shell::view,
+            (1180.0, 760.0),
+            Env {
+                system_dark: true,
+                scale: 2.0,
+            },
+        );
+        rt.frame(0.0);
+
+        let status = |rt: &Runtime<AppState>| {
+            nodes(&rt.accessibility_json())
+                .into_iter()
+                .find(|node| node["role"] == "status")
+                .and_then(|node| node["name"].as_str().map(str::to_owned))
+                .map(|name| name.trim_end_matches('\u{200b}').to_owned())
+                .unwrap_or_default()
+        };
+
+        rt.click("record-key");
+        rt.frame(0.0);
+        assert_eq!(status(&rt), "Recording started");
+
+        rt.click("record-key");
+        rt.frame(0.0);
+        assert_eq!(status(&rt), "Recording stopped");
+    }
+
+    /// A failed save is both an alert banner and an assertive live-region message.
+    #[test]
+    fn save_failure_is_announced() {
+        let root = crate::testsupport::TempRoot::new("u15-a11y-save");
+        let blocked = root.path().join("blocked");
+        std::fs::write(&blocked, b"not a directory").expect("write blocker");
+        let mut s = AppState::default();
+        s.doc.open(fixtures::small_song());
+        s.doc.store = Some(crate::store::Store::with_root(blocked));
+        let mut rt = Runtime::new(
+            s,
+            crate::ui::shell::view,
+            (1180.0, 760.0),
+            Env {
+                system_dark: true,
+                scale: 2.0,
+            },
+        );
+        rt.frame(0.0);
+
+        rt.update(|s, tx| {
+            crate::ui::save::mark_dirty(s, tx);
+            crate::ui::save::flush(s, tx);
+        });
+        rt.frame(0.0);
+        assert!(rt.state.error.is_some(), "the failure is visible state too");
+        let status = nodes(&rt.accessibility_json())
+            .into_iter()
+            .find(|node| node["role"] == "status")
+            .and_then(|node| node["name"].as_str().map(str::to_owned))
+            .unwrap_or_default();
+        assert_eq!(
+            status.trim_end_matches('\u{200b}'),
+            "Could not save the song"
+        );
+    }
+
+    fn tab_through(rt: &mut Runtime<AppState>, presses: usize) -> Vec<String> {
+        let mut seen = Vec::new();
+        for _ in 0..presses {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::default(),
+            });
+            rt.frame(0.0);
+            if let Some(key) = rt.presented_focus_key() {
+                seen.push(key.to_owned());
+            }
+        }
+        seen
+    }
+}

@@ -19,7 +19,6 @@ use rune::Color;
 use rune_kit::{Kit, KitEnv, Radius};
 
 /// Rune's core semantic tokens, re-exported so every view has one import root.
-pub use rune::tok;
 #[allow(unused_imports)] // `radius`/`space` are used by units that have not landed yet.
 pub use rune::tok::{radius, space};
 
@@ -151,14 +150,6 @@ pub mod type_ {
             .lh(size * 1.4)
             .family(Family::SystemMono)
     }
-}
-
-/// Rune's core theme for the current appearance.
-///
-/// Scaffold surface, kept for `ui::scaffold` until U08's shell switches to [`kit`]. Prefer
-/// [`kit`] for anything that hosts kit components.
-pub fn theme(dark: bool) -> tok::Theme {
-    tok::theme(dark)
 }
 
 /// The system accent for this appearance (macOS `controlAccentColor`; headless runs report the

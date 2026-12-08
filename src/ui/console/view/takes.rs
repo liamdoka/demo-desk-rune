@@ -106,7 +106,7 @@ fn take_row(
     let trigger = IconButton::new(&chrome::icons::MORE)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
-        .label("Take actions")
+        .label(format!("Take actions for {}", take_display_name(take)))
         .on_press(move |s: &mut AppState| {
             s.console.menu_take = if s.console.menu_take == Some(id) {
                 None
@@ -176,9 +176,10 @@ fn take_row(
         })
         .role("button")
         .label(format!(
-            "{}, {}{}",
+            "{}, {}{}{}",
             take_display_name(take),
             format_duration(take.effective_duration()),
+            if main_id == Some(id) { ", main" } else { "" },
             if missing { ", audio missing" } else { "" }
         ))
         .on_press(move |s: &mut AppState| open_review(s, id))
