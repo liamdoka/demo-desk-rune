@@ -74,9 +74,18 @@ fn main() {
     let app = rune::App::new(spec);
     let handle = app.handle();
     let app = menus::items().into_iter().fold(app, rune::App::menu_item);
-    app.init(move || AppState {
-        handle: Some(handle.clone()),
-        ..AppState::default()
+    app.init(move || {
+        let mut state = AppState {
+            handle: Some(handle.clone()),
+            ..AppState::default()
+        };
+        // U05: per-device capture with channel selection and the ExtAudioFile AAC writer.
+        #[cfg(feature = "native-capture")]
+        state
+            .audio
+            .capture
+            .set_backend(Box::new(crate::audio::native::NativeBackend::default()));
+        state
     })
     // Required: our custom items replace the default bar, so the standard Edit menu (Undo,
     // Redo, Cut, Copy, Paste) must be installed explicitly for field-level editing.
