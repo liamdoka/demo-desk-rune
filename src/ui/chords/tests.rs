@@ -142,6 +142,10 @@ fn drag_moves_the_chip_to_the_target_byte() {
         rt.find("chord-drop-target-0").is_some(),
         "the snapped target character is marked in the rail"
     );
+    assert!(
+        rt.find("chord-marker-0").is_none(),
+        "the hover dot is hidden while a chip is held"
+    );
     rt.pointer_up(to_x, to_y);
     rt.frame(0.0);
 

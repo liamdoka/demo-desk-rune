@@ -505,7 +505,10 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
             let paint = ChipPaint { selected, hidden };
             strip = strip.child(pill(paragraph, index, chord, [x, y], field_x, paint, dark));
         }
+        // The hover dot is an idle affordance only. While a chip is held, the drop target's
+        // underline and character tint already say where it will land; two markers compete.
         if !composing
+            && s.chords.drag.is_none()
             && let Some((marker_line, abs)) = s.chords.hover_marker
             && marker_line == paragraph
         {
