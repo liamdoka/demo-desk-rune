@@ -309,6 +309,21 @@ impl Store {
         Ok(())
     }
 
+    /// Put a located file back at the row's stored relative path.
+    ///
+    /// The row keeps its `file` string, so every version that shares the recording is repaired by
+    /// one locate. Call on a worker; this copies the audio but never rewrites `song.json`.
+    pub fn restore_take_file(
+        &self,
+        id: SongId,
+        file: &str,
+        source: &Path,
+    ) -> Result<(), StoreError> {
+        let relative = paths::relative_file(file)?;
+        let destination = self.song_dir(id).join(relative);
+        write::copy_file_atomic(source, &destination)
+    }
+
     /// Drop takes whose audio file is missing **from this projection only**.
     ///
     /// The sweep calls nothing like this on disk: a missing file is usually an unmounted volume,

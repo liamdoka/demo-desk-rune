@@ -120,6 +120,30 @@ fn replace_file(path: &Path, temp: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
+/// Copy `source` to `path` through the same temp → flush → sync → rename path as a document.
+///
+/// Used by Locate Audio to repair a take that points at a missing file. The destination is
+/// replaced only after the complete copy has reached the disk.
+pub fn copy_file_atomic(source: &Path, path: &Path) -> Result<(), StoreError> {
+    let dir = parent_dir(path);
+    ensure_dir(dir)?;
+    let temp = temp_path(path);
+    let result = (|| -> io::Result<()> {
+        let mut input = File::open(source)?;
+        let mut output = File::create_new(&temp)?;
+        io::copy(&mut input, &mut output)?;
+        output.flush()?;
+        output.sync_all()?;
+        drop(output);
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result.map_err(|source| StoreError::io(path, source))?;
+    sync_dir(dir).map_err(|source| StoreError::io(path, source))
+}
+
 /// Remove a file, tolerating "already gone".
 pub fn remove_file(path: &Path) -> Result<(), StoreError> {
     match fs::remove_file(path) {

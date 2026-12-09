@@ -58,6 +58,7 @@ const SCENES: &[Scene] = &[
     ("console-armed", ui::console::scene_armed),
     ("console-recording", ui::console::scene_recording),
     ("console-review", ui::console::scene_review),
+    ("console-missing", ui::console::scene_missing_review),
     ("details", ui::details::scene_details),
     ("focus", |s| {
         ui::library::scene_empty(s);

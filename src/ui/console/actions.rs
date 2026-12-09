@@ -11,12 +11,12 @@ use crate::app::{AppError, AppState, ErrorKind, Selection};
 use crate::audio::capture::{CaptureError, CaptureState, ChannelMode};
 use crate::audio::playback::{PROGRESS_CADENCE, Playback, PlaybackError, PlaybackState};
 use crate::audio::waveform::PeaksFile;
-use crate::domain::{TakeId, format_timestamp, next_take_number};
-use crate::store::Prefs;
+use crate::domain::{SongId, Take, TakeId, format_timestamp, next_take_number};
+use crate::store::{Prefs, Store, StoreError};
 
-use super::document::take_file;
-use super::machine::{Capture, Effect, Event, TakePlan};
-use super::{apply, handle, metronome};
+use super::document::{take_file, trash_take};
+use super::machine::{Capture, Event, TakePlan};
+use super::{handle, metronome};
 
 /// The wake that keeps `poll` running while a take plays. Keyed so stopping playback can
 /// cancel the last deadline instead of letting one stale tick fire.
@@ -202,9 +202,12 @@ pub fn cancel_recording(s: &mut AppState) {
 }
 
 /// Open a take row in review. Peaks are decoded on a worker when the app has a handle.
+///
+/// A row whose audio file is gone opens the recovery surface instead of a full trim review:
+/// there is nothing to decode and, more importantly, nothing a "Save as Take" could version.
 pub fn open_review(s: &mut AppState, take_id: TakeId) {
-    if s.console.capture.is_busy() {
-        // A row click cannot interrupt a take; the recording owns the console.
+    if take_actions_blocked(s) {
+        // A row click cannot interrupt a take or an archive; the console owns the window.
         return;
     }
     let Some(song) = s.doc.song.as_ref() else {
@@ -224,15 +227,25 @@ pub fn open_review(s: &mut AppState, take_id: TakeId) {
 
     s.console.review_attempt = s.console.review_attempt.wrapping_add(1);
     let attempt = s.console.review_attempt;
+    if missing {
+        let _ = handle(
+            s,
+            Event::OpenReview {
+                take_id,
+                start,
+                end,
+                duration,
+                peaks: Vec::new(),
+                missing: true,
+            },
+        );
+        return;
+    }
     if let Some(app) = s.handle.clone() {
         std::thread::spawn(move || {
-            let peaks = if missing {
-                Vec::new()
-            } else {
-                PeaksFile::for_take(&path)
-                    .map(|peaks| peaks.bars(160))
-                    .unwrap_or_default()
-            };
+            let peaks = PeaksFile::for_take(&path)
+                .map(|peaks| peaks.bars(160))
+                .unwrap_or_default();
             app.update_if(move |s, _| {
                 if s.console.review_attempt != attempt {
                     return false;
@@ -245,18 +258,15 @@ pub fn open_review(s: &mut AppState, take_id: TakeId) {
                         end,
                         duration,
                         peaks,
+                        missing: false,
                     },
                 )
             });
         });
     } else {
-        let peaks = if missing {
-            Vec::new()
-        } else {
-            PeaksFile::for_take(&path)
-                .map(|peaks| peaks.bars(160))
-                .unwrap_or_default()
-        };
+        let peaks = PeaksFile::for_take(&path)
+            .map(|peaks| peaks.bars(160))
+            .unwrap_or_default();
         let _ = handle(
             s,
             Event::OpenReview {
@@ -265,6 +275,7 @@ pub fn open_review(s: &mut AppState, take_id: TakeId) {
                 end,
                 duration,
                 peaks,
+                missing: false,
             },
         );
     }
@@ -274,7 +285,10 @@ pub fn open_review(s: &mut AppState, take_id: TakeId) {
 /// user-facing kind; a started take also becomes the console's selection so the strip's transport
 /// keeps playing it.
 pub fn play_take(s: &mut AppState, take_id: TakeId) {
-    if s.doc.pending_song.is_some() || s.console.capture.attempt().is_some() {
+    if s.doc.pending_song.is_some()
+        || s.library.archive_write.is_some()
+        || s.console.capture.attempt().is_some()
+    {
         return;
     }
     let Some(song) = s.doc.song.as_ref() else {
@@ -415,16 +429,288 @@ pub fn reveal_take(s: &mut AppState, take_id: TakeId, tx: &mut Tx) {
     let _ = tx.reveal_path(path.display().to_string());
 }
 
-/// Delete a take row; the file goes only when it was the last reference.
+/// Ask to delete a take row. Nothing reaches the disk here: the shared confirm owns the question,
+/// and the accepted arm removes the row from the document and persists it before any audio moves.
 ///
 /// Deleting the reviewed row leaves review and arms the recorder (Trash & retry); deleting any
 /// other row only removes that row.
 pub fn delete_take(s: &mut AppState, take_id: TakeId) {
-    if s.console.reviewing().map(|review| review.take_id) == Some(take_id) {
-        let _ = handle(s, Event::TrashRetry);
-    } else {
-        apply(s, vec![Effect::RemoveTake { take_id }]);
+    if take_actions_blocked(s) || s.console.delete_in_flight {
+        return;
     }
+    if !s
+        .doc
+        .song
+        .as_ref()
+        .is_some_and(|song| song.takes.iter().any(|take| take.id == take_id))
+    {
+        return;
+    }
+    s.console.pending_delete_take = Some(take_id);
+    s.overlays
+        .open(crate::ui::overlays::OverlayKey::ConfirmDeleteTake);
+}
+
+/// The confirm dialog's accepted arm. The row leaves the projection immediately, but the snapshot
+/// is written on the document worker first; only a successful save releases the audio to the
+/// Trash. A failed save puts the row back and leaves the file where it is.
+pub fn confirm_delete_take(s: &mut AppState, _tx: &mut Tx) {
+    let Some(take_id) = s.console.pending_delete_take.take() else {
+        return;
+    };
+    if take_actions_blocked(s) || s.console.delete_in_flight {
+        return;
+    }
+    remove_take_now(s, take_id);
+}
+
+/// Remove one row and hand its snapshot to the document worker. Shared by the confirm's accepted
+/// arm and the capture machine's Trash & retry effect.
+pub(super) fn remove_take_now(s: &mut AppState, take_id: TakeId) {
+    if take_actions_blocked(s) || s.console.delete_in_flight {
+        return;
+    }
+    let Some((backup, file)) = s.doc.song.as_mut().and_then(|song| {
+        let index = song.takes.iter().position(|take| take.id == take_id)?;
+        let backup = RemovedTake {
+            song: song.id,
+            take: song.takes[index].clone(),
+            index,
+            main_before: song.main_take,
+        };
+        let file = trash_take(song, take_id);
+        Some((backup, file))
+    }) else {
+        return;
+    };
+
+    if s.console.reviewing().map(|review| review.take_id) == Some(take_id) {
+        s.console.capture = Capture::Armed;
+    }
+    if s.console.selected_take == Some(take_id) {
+        s.console.selected_take = None;
+    }
+    s.console.delete_in_flight = true;
+    persist_take_removal(s, backup, file);
+}
+
+/// One row removed from the projection, kept only so a failed save can put it back.
+#[derive(Clone, Debug)]
+struct RemovedTake {
+    song: SongId,
+    take: Take,
+    index: usize,
+    main_before: Option<TakeId>,
+}
+
+enum DeleteOutcome {
+    Saved,
+    SaveFailed(StoreError),
+    /// The row persisted but its audio could not be moved (or the path was unsafe). The take stays
+    /// deleted; the file stays on disk and the failure is surfaced.
+    TrashFailed(StoreError),
+}
+
+fn persist_take_removal(s: &mut AppState, backup: RemovedTake, file: Option<String>) {
+    let Some(store) = s.console.store() else {
+        land_delete(
+            s,
+            Some(backup),
+            DeleteOutcome::SaveFailed(StoreError::NoDataDir),
+        );
+        return;
+    };
+    let Some(snapshot) = s.doc.song.clone() else {
+        s.console.delete_in_flight = false;
+        return;
+    };
+    let work = move || remove_take_on_disk(store, snapshot, file);
+    if let Some(handle) = s.handle.clone() {
+        let job = move || {
+            let outcome = work();
+            handle.update_if(move |s, _tx| land_delete(s, Some(backup), outcome));
+        };
+        if let Err(job) = s.doc.enqueue(job) {
+            job();
+        }
+    } else {
+        let outcome = work();
+        land_delete(s, Some(backup), outcome);
+    }
+}
+
+/// Worker side: save the row-removed snapshot, then refcount and trash. The order is the fix: a
+/// save that never reached the disk cannot move the audio first.
+fn remove_take_on_disk(
+    store: Store,
+    snapshot: crate::domain::Song,
+    file: Option<String>,
+) -> DeleteOutcome {
+    if let Err(error) = store.save(&snapshot) {
+        return DeleteOutcome::SaveFailed(error);
+    }
+    if let Some(file) = file
+        && let Err(error) = store.delete_take_file_if_unreferenced(&snapshot, &file)
+    {
+        return DeleteOutcome::TrashFailed(error);
+    }
+    DeleteOutcome::Saved
+}
+
+fn land_delete(s: &mut AppState, backup: Option<RemovedTake>, outcome: DeleteOutcome) -> bool {
+    s.console.delete_in_flight = false;
+    match outcome {
+        DeleteOutcome::Saved => {
+            s.doc.writes = s.doc.writes.wrapping_add(1);
+            if s.error
+                .as_ref()
+                .is_some_and(|error| error.kind == ErrorKind::Store)
+            {
+                s.error = None;
+            }
+        }
+        DeleteOutcome::SaveFailed(error) => {
+            restore_removed_take(s, backup);
+            crate::ui::save::report_failure(s, error, None);
+        }
+        DeleteOutcome::TrashFailed(error) => {
+            // The document no longer names the file, so do not resurrect the row: that would make
+            // the projection disagree with disk. Keep the file and report the failed move.
+            s.error = Some(AppError {
+                kind: ErrorKind::Store,
+                detail: error.to_string(),
+            });
+        }
+    }
+    true
+}
+
+fn restore_removed_take(s: &mut AppState, backup: Option<RemovedTake>) {
+    let Some(backup) = backup else {
+        return;
+    };
+    let Some(song) = s.doc.song.as_mut().filter(|song| song.id == backup.song) else {
+        // The user moved to another song while the failed write was in flight; the row is still
+        // in that song's on-disk document, so reloading it is the safe outcome.
+        return;
+    };
+    if !song.takes.iter().any(|take| take.id == backup.take.id) {
+        let index = backup.index.min(song.takes.len());
+        song.takes.insert(index, backup.take.clone());
+        // A save captured while the row was out may already be queued behind the failed one;
+        // writing the restored projection again keeps it and the disk in agreement.
+        s.console.pending_save = true;
+    }
+    if song.main_take.is_none() && backup.main_before == Some(backup.take.id) {
+        song.main_take = backup.main_before;
+    }
+}
+
+/// Locate a missing take file through the open panel, import it into the song folder on a worker,
+/// then reopen the normal review. The stored relative path is kept, so every version sharing the
+/// file is repaired at once.
+pub fn locate_take(s: &mut AppState, take_id: TakeId, tx: &mut Tx) {
+    if take_actions_blocked(s) {
+        return;
+    }
+    let Some(song) = s.doc.song.as_ref() else {
+        return;
+    };
+    let Some(take) = song.takes.iter().find(|take| take.id == take_id) else {
+        return;
+    };
+    let song_id = song.id;
+    let file = take.file.clone();
+    let Some(store) = s.console.store() else {
+        return;
+    };
+    let options = rune::FileDialogOptions {
+        title: crate::copy::LOCATE_AUDIO.to_owned(),
+        ..Default::default()
+    }
+    .filter("Audio", &["m4a", "wav", "aiff", "aif", "caf", "mp3"]);
+    tx.open_file(
+        options,
+        move |s: &mut AppState, result: rune::FileDialogResult, _tx| match result {
+            Ok(Some(source)) => {
+                import_located_take(s, store.clone(), song_id, take_id, file, source)
+            }
+            Ok(None) => {}
+            Err(error) => {
+                s.error = Some(AppError {
+                    kind: ErrorKind::Store,
+                    detail: error.to_string(),
+                });
+            }
+        },
+    );
+}
+
+fn import_located_take(
+    s: &mut AppState,
+    store: Store,
+    song_id: SongId,
+    take_id: TakeId,
+    file: String,
+    source: std::path::PathBuf,
+) {
+    let work = move || store.restore_take_file(song_id, &file, &source);
+    if let Some(handle) = s.handle.clone() {
+        let job = move || {
+            let outcome = work();
+            handle.update_if(move |s, _tx| land_locate(s, song_id, take_id, outcome));
+        };
+        if let Err(job) = s.doc.enqueue(job) {
+            job();
+        }
+    } else {
+        let outcome = work();
+        land_locate(s, song_id, take_id, outcome);
+    }
+}
+
+fn land_locate(
+    s: &mut AppState,
+    song_id: SongId,
+    take_id: TakeId,
+    outcome: Result<(), StoreError>,
+) -> bool {
+    if s.doc.song.as_ref().map(|song| song.id) != Some(song_id) {
+        return false;
+    }
+    match outcome {
+        Ok(()) => {
+            if s.error
+                .as_ref()
+                .is_some_and(|error| error.kind == ErrorKind::Store)
+            {
+                s.error = None;
+            }
+            if s.doc
+                .song
+                .as_ref()
+                .is_some_and(|song| song.takes.iter().any(|take| take.id == take_id))
+            {
+                open_review(s, take_id);
+            }
+            true
+        }
+        Err(error) => {
+            s.error = Some(AppError {
+                kind: ErrorKind::Store,
+                detail: error.to_string(),
+            });
+            true
+        }
+    }
+}
+
+/// Actions on a take row share one gate: a live capture, an archive write, or a song switch in
+/// flight all own the document and must not be raced by a row edit.
+fn take_actions_blocked(s: &AppState) -> bool {
+    s.library.archive_write.is_some()
+        || s.doc.pending_song.is_some()
+        || s.console.capture.attempt().is_some()
 }
 
 fn take_path_and_trim(s: &AppState, take_id: TakeId) -> Option<(std::path::PathBuf, (f64, f64))> {
@@ -439,6 +725,9 @@ fn take_path_and_trim(s: &AppState, take_id: TakeId) -> Option<(std::path::PathB
 
 /// Save the review draft as a new take version. Disabled by the view when unchanged.
 pub fn save_review_version(s: &mut AppState, tx: &mut Tx) {
+    if s.console.reviewing().is_some_and(|review| review.missing) {
+        return;
+    }
     let new_id = Uuid::new_v4();
     let _ = handle(s, Event::SaveVersion { new_id });
     if s.console.selected_take == Some(new_id) {

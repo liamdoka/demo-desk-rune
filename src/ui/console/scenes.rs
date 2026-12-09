@@ -235,3 +235,24 @@ pub fn scene_error_missing(s: &mut AppState) {
     s.doc.song = Some(song);
     s.console.capture = Capture::Armed;
 }
+
+/// Scene `console-missing`: the recovery surface opened for a row whose file is gone.
+pub fn scene_missing_review(s: &mut AppState) {
+    scene_error_missing(s);
+    let Some(take) = s
+        .doc
+        .song
+        .as_ref()
+        .and_then(|song| song.takes.first())
+        .cloned()
+    else {
+        return;
+    };
+    s.console.selected_take = Some(take.id);
+    s.console.capture = Capture::Review(Review::missing(
+        take.id,
+        take.trim_start,
+        take.playback_end(),
+        take.duration.max(crate::domain::MIN_TRIM_DURATION),
+    ));
+}

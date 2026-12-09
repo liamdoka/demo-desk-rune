@@ -29,6 +29,7 @@ pub enum OverlayKey {
     InputMix,
     ConfirmArchive,
     ConfirmDeleteSection,
+    ConfirmDeleteTake,
 }
 
 impl OverlayKey {
@@ -41,6 +42,7 @@ impl OverlayKey {
             Self::InputMix => "input-mix",
             Self::ConfirmArchive => "confirm-archive",
             Self::ConfirmDeleteSection => "confirm-delete-section",
+            Self::ConfirmDeleteTake => "confirm-delete-take",
         }
     }
 
@@ -53,6 +55,7 @@ impl OverlayKey {
             Self::AddChord => "toolbar-add-chord",
             Self::InputMix => "console-input",
             Self::ConfirmArchive | Self::ConfirmDeleteSection => "sidebar",
+            Self::ConfirmDeleteTake => "console",
         }
     }
 
@@ -65,12 +68,16 @@ impl OverlayKey {
             Self::InputMix => "Input & Mix",
             Self::ConfirmArchive => "Archive song?",
             Self::ConfirmDeleteSection => "Delete section?",
+            Self::ConfirmDeleteTake => "Delete take?",
         }
     }
 
     /// True for the confirms, which render as a modal [`Dialog`] rather than a popover.
     pub fn is_confirm(self) -> bool {
-        matches!(self, Self::ConfirmArchive | Self::ConfirmDeleteSection)
+        matches!(
+            self,
+            Self::ConfirmArchive | Self::ConfirmDeleteSection | Self::ConfirmDeleteTake
+        )
     }
 
     /// The popover surface's pinned `(width, padding)`, when the body is a fixed-width form.
@@ -90,7 +97,7 @@ impl OverlayKey {
     /// The confirm's primary button label.
     fn accept_label(self) -> &'static str {
         match self {
-            Self::ConfirmDeleteSection => "Delete",
+            Self::ConfirmDeleteSection | Self::ConfirmDeleteTake => "Delete",
             _ => "Archive",
         }
     }
@@ -99,6 +106,9 @@ impl OverlayKey {
     fn message(self) -> &'static str {
         match self {
             Self::ConfirmDeleteSection => "Its lyrics and chords are deleted with it.",
+            Self::ConfirmDeleteTake => {
+                "The audio moves to the Trash only after this song is saved."
+            }
             _ => "It leaves the library but stays on disk.",
         }
     }
@@ -448,6 +458,9 @@ pub fn accept(s: &mut AppState, tx: &mut Tx, key: OverlayKey) {
         }
         OverlayKey::ConfirmDeleteSection => {
             crate::ui::details::delete_pending_section(s);
+        }
+        OverlayKey::ConfirmDeleteTake => {
+            crate::ui::console::confirm_delete_take(s, tx);
         }
         _ => {}
     }

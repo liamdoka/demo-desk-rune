@@ -21,6 +21,8 @@ pub const BPM: &str = "BPM";
 pub const MIC_DENIED: &str = "Microphone blocked — Enable in System Settings > Privacy to record.";
 pub const OPEN_SETTINGS: &str = "Open Settings";
 pub const MISSING_FILE: &str = "Audio file missing";
+pub const LOCATE_AUDIO: &str = "Locate Audio…";
+pub const MISSING_AUDIO_HINT: &str = "The recording is not where this take expects it. Locate the file to repair the take, or delete the take.";
 
 pub const UNTITLED_SONG: &str = "Untitled Song";
 pub const UNTITLED_SECTION: &str = "Untitled";
