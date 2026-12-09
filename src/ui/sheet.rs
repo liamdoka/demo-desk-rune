@@ -27,7 +27,7 @@ use rune_kit::Kit;
 
 use crate::app::{AppError, AppState, ErrorKind, Selection};
 use crate::copy;
-use crate::domain::{Line, Section, SectionId, SectionKind, Song, SongId, rebase_chords};
+use crate::domain::{Chord, Line, Section, SectionId, SectionKind, Song, SongId, rebase_chords};
 use crate::store::{Store, StoreError};
 use crate::theme::{self, metrics};
 use crate::ui::{chrome, save};
@@ -222,8 +222,16 @@ fn sync_text(s: &mut AppState) -> bool {
     let next = edit.text.clone();
     song.ensure_one_section();
     apply_text(song, anchors, text, &next);
+    // A Return before a materialised anchor leaves it at the start of the *next* paragraph,
+    // where it is no longer display-only: the editor would keep it while `lyric` strips it, so
+    // the next keystroke would embed U+200B. Strip every stray one before the editor and the
+    // model diverge. `amend_text` keeps undo and remaps the caret.
+    let next = sanitize_anchors(&next, &anchors_for(song, &next));
+    if next != edit.text {
+        edit.amend_text(next.clone());
+    }
+    *anchors = anchors_for(song, &next);
     *text = next;
-    *anchors = anchors_for(song, text);
     true
 }
 
@@ -357,9 +365,36 @@ fn anchor_width(text: &str, start: usize) -> usize {
     }
 }
 
-/// The lyric text for one paragraph: the display-only anchor never reaches the document.
+/// The lyric text for one paragraph: a display-only anchor never reaches the document.
+///
+/// Every `U+200B` goes, not just a leading one: the character only exists so a paragraph can
+/// carry a section anchor on screen, and an anchor left mid-line (a Return that moved it) would
+/// otherwise be embedded by the next keystroke.
 fn lyric(text: &str) -> String {
-    text.strip_prefix(ANCHOR).unwrap_or(text).to_string()
+    if text.contains(ANCHOR) {
+        text.replace(ANCHOR, "")
+    } else {
+        text.to_string()
+    }
+}
+
+/// The sheet text with every anchor that is not a section's first character removed.
+///
+/// `anchors` are the section starts in `text`; a section whose first paragraph is empty keeps its
+/// anchor, so the paragraph can still carry the rule. Any other `U+200B` is the leftover of a
+/// Return typed before an anchor and is dropped.
+fn sanitize_anchors(text: &str, anchors: &[SectionAnchor]) -> String {
+    if !text.contains(ANCHOR) {
+        return text.to_string();
+    }
+    let mut clean = String::with_capacity(text.len());
+    for (at, ch) in text.char_indices() {
+        if ch == ANCHOR && !anchors.iter().any(|anchor| anchor.start == at) {
+            continue;
+        }
+        clean.push(ch);
+    }
+    clean
 }
 
 /// The section anchor owning paragraph `line`, if that paragraph exists.
@@ -450,7 +485,8 @@ fn apply_text(song: &mut Song, anchors: &[SectionAnchor], old: &str, next: &str)
 /// The replacement lines for `old_window` → `next_window` inside one section.
 ///
 /// Paired lines rebase their chords; chords in the part of the window with no counterpart are
-/// dropped (ADR-3: chords inside the changed span die with their characters).
+/// dropped (ADR-3: chords inside the changed span die with their characters). A line split by a
+/// Return keeps the chords to the right of the caret: they ride the character that moved down.
 fn merge_window(
     section: &Section,
     local_start: usize,
@@ -459,21 +495,69 @@ fn merge_window(
     next_window: &[&str],
 ) -> Vec<Line> {
     let old = section.lines.get(local_start..local_end).unwrap_or(&[]);
-    let paired = old.len().min(old_window.len()).min(next_window.len());
     let mut merged = Vec::with_capacity(next_window.len().max(1));
-    for index in 0..paired {
-        let mut line = old[index].clone();
-        line.chords = rebase_chords(old_window[index], next_window[index], &line.chords);
-        line.lyrics = lyric(next_window[index]);
+    let mut old_index = 0usize;
+    let mut next_index = 0usize;
+    while next_index < next_window.len() {
+        let text = next_window[next_index];
+        let Some(line) = old.get(old_index) else {
+            merged.push(Line::new(lyric(text)));
+            next_index += 1;
+            continue;
+        };
+        let previous = old_window.get(old_index).copied().unwrap_or("");
+        // A mid-line Return: this new paragraph is the old line's head and the next one its tail,
+        // so the split sits at the head's byte length. (A Return at either end of the line never
+        // reaches the window: the common prefix/suffix trims it to an inserted empty paragraph.)
+        if let Some(tail) = next_window.get(next_index + 1)
+            && text.len() < previous.len()
+            && previous.starts_with(text)
+            && &previous[text.len()..] == *tail
+        {
+            let (head, moved) = split_line(line, text, tail);
+            merged.push(head);
+            merged.push(moved);
+            old_index += 1;
+            next_index += 2;
+            continue;
+        }
+        let mut line = line.clone();
+        line.chords = rebase_chords(previous, text, &line.chords);
+        line.lyrics = lyric(text);
         merged.push(line);
-    }
-    for text in &next_window[paired..] {
-        merged.push(Line::new(lyric(text)));
+        old_index += 1;
+        next_index += 1;
     }
     if merged.is_empty() {
         merged.push(Line::new(""));
     }
     merged
+}
+
+/// Split one line at the head paragraph `head`, keeping the chords before the caret on the head
+/// and moving the chords at or after it onto the tail, rebased into the tail's lyrics.
+///
+/// The caret is the head's length in *lyrics* bytes: the display-only anchor counts for the
+/// editor but never for a chord offset. Both halves are re-normalised, so the one-chord-per-
+/// character rule (and its last-wins tie-break) holds across the move.
+fn split_line(line: &Line, head: &str, tail: &str) -> (Line, Line) {
+    let caret = head.len().saturating_sub(anchor_width(head, 0));
+    let mut first = line.clone();
+    first.lyrics = lyric(head);
+    let mut moved = Line::new(lyric(tail));
+    let (before, after): (Vec<Chord>, Vec<Chord>) = line
+        .chords
+        .iter()
+        .cloned()
+        .partition(|chord| (chord.at as usize) < caret);
+    first.chords = before;
+    moved.chords = after
+        .into_iter()
+        .map(|chord| Chord::new(chord.at.saturating_sub(caret as u32), chord.name))
+        .collect();
+    first.normalize_chords();
+    moved.normalize_chords();
+    (first, moved)
 }
 
 /// Rebuild every section's lines from the text, keeping each section's old line count (the last
@@ -549,6 +633,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
         .w_full()
         .color(k.c.text_base)
         .reveal_caret_on_focus(true)
+        // Document, not chat: Return breaks the paragraph. The override is per frame because
+        // `sync_structure` rebuilds the `TextEdit`; a model flag alone would be lost. ⌘Return
+        // still submits (and Shift/Option+Return break too).
+        .return_inserts_newline(true)
         .on_edit(|s: &mut AppState| &mut s.doc.edit)
         .on_input_change(on_edit)
         .on_focus_change(|s: &mut AppState, focused: bool, tx: &mut Tx| {
@@ -664,7 +752,7 @@ mod tests {
     use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Runtime, Tx};
 
     use super::*;
-    use crate::domain::{Chord, fixtures};
+    use crate::domain::{Chord, Line, Section, SectionKind, fixtures};
     use crate::testsupport::TempRoot;
     use crate::ui::save::{self, SaveMachine};
 
@@ -790,6 +878,12 @@ mod tests {
         rt.frame(0.0);
     }
 
+    /// Press one non-text key through the real input routing, not by injecting text.
+    fn press(rt: &mut Runtime<AppState>, key: Key, mods: Mods) {
+        rt.key(KeyEvent { key, mods });
+        rt.frame(0.0);
+    }
+
     // --- acceptance ---------------------------------------------------------
 
     #[test]
@@ -854,6 +948,271 @@ mod tests {
         assert_eq!(
             song.sections[2].lines[1].chords,
             vec![Chord::new(9, "Bm"), Chord::new(10, "E")]
+        );
+    }
+
+    #[test]
+    fn return_inserts_a_newline() {
+        let root = TempRoot::new("sheet-return");
+        let store = songs_root(&root);
+        let song = fixtures::small_song();
+        let id = song.id;
+        ok(store.create(&song));
+
+        let mut rt = headless(&root, None);
+        load_and_wait(&mut rt, id);
+        let anchors = rt.state.doc.anchors.len();
+        let before = rt.state.doc.writes;
+
+        caret_at(&mut rt, 4);
+        press(&mut rt, Key::Enter, Mods::default());
+
+        let sheet = &rt.state.doc;
+        assert!(
+            sheet.edit.text[4..].starts_with('\n'),
+            "Return breaks the paragraph: {:?}",
+            sheet.edit.text
+        );
+        assert_eq!(sheet.edit.focus, 5, "the caret follows the break");
+        assert_eq!(
+            sheet.anchors.len(),
+            anchors,
+            "a paragraph break never adds or drops a section"
+        );
+        assert!(
+            matches!(rt.state.save, SaveMachine::Dirty { .. }),
+            "the break marks the document dirty"
+        );
+
+        rt.frame(1.2);
+        assert!(
+            wait_for(&mut rt, "the autosave after Return", |s| {
+                s.doc.writes == before + 1
+            }),
+            "the break is written once"
+        );
+        rt.frame(3.0);
+        assert_eq!(
+            rt.state.doc.writes,
+            before + 1,
+            "still one write per quiet period"
+        );
+        let saved = read_song(&store, id);
+        assert_eq!(
+            saved.sections[0].lines[0].lyrics, "Did ",
+            "the store keeps the split"
+        );
+        assert_eq!(
+            saved.sections[0].lines[1].lyrics,
+            "you know when you came out,"
+        );
+    }
+
+    #[test]
+    fn shift_return_inserts_a_newline_and_does_not_submit() {
+        let root = TempRoot::new("sheet-shift-return");
+        let mut rt = headless(&root, Some(fixtures::small_song()));
+        let before = rt.state.doc.edit.text.clone();
+
+        caret_at(&mut rt, 4);
+        press(
+            &mut rt,
+            Key::Enter,
+            Mods {
+                shift: true,
+                ..Mods::default()
+            },
+        );
+
+        let text = rt.state.doc.edit.text.clone();
+        assert!(
+            text[4..].starts_with('\n'),
+            "Shift+Return breaks the paragraph: {text:?}"
+        );
+        assert_eq!(rt.state.doc.edit.focus, 5);
+        assert_ne!(text, before, "nothing was submitted instead of inserted");
+        let section = &rt.state.doc.song.as_ref().expect("open").sections[0];
+        assert_eq!(section.lines[0].lyrics, "Did ");
+        assert_eq!(section.lines[1].lyrics, "you know when you came out,");
+
+        // Option+Return is the other document-style break (the acceptance scope names it).
+        press(
+            &mut rt,
+            Key::Enter,
+            Mods {
+                alt: true,
+                ..Mods::default()
+            },
+        );
+        let section = &rt.state.doc.song.as_ref().expect("open").sections[0];
+        assert_eq!(section.lines[1].lyrics, "", "Option+Return broke the line");
+        assert_eq!(section.lines[2].lyrics, "you know when you came out,");
+    }
+
+    #[test]
+    fn cmd_return_does_not_insert() {
+        let root = TempRoot::new("sheet-cmd-return");
+        let mut rt = headless(&root, Some(fixtures::small_song()));
+        let before = rt.state.doc.edit.text.clone();
+
+        caret_at(&mut rt, 4);
+        press(
+            &mut rt,
+            Key::Enter,
+            Mods {
+                cmd: true,
+                ..Mods::default()
+            },
+        );
+
+        assert_eq!(
+            rt.state.doc.edit.text, before,
+            "⌘Return is the submit chord, not a paragraph break"
+        );
+        assert_eq!(rt.state.doc.edit.focus, 4, "the caret never moved");
+        let section = &rt.state.doc.song.as_ref().expect("open").sections[0];
+        assert_eq!(section.lines.len(), 2, "the document is untouched");
+    }
+
+    #[test]
+    fn return_mid_line_keeps_the_chords_after_the_caret() {
+        let root = TempRoot::new("sheet-return-chords");
+        let mut song = fixtures::empty_song();
+        song.sections[0].lines = vec![Line {
+            lyrics: "abcdefgh".to_string(),
+            chords: vec![Chord::new(0, "C"), Chord::new(2, "G"), Chord::new(6, "Am")],
+        }];
+        let mut rt = headless(&root, Some(song));
+
+        // "abcd | efgh": the two chords before the caret stay, the one after rides the tail.
+        caret_at(&mut rt, 4);
+        press(&mut rt, Key::Enter, Mods::default());
+
+        let section = &rt.state.doc.song.as_ref().expect("open").sections[0];
+        assert_eq!(section.lines[0].lyrics, "abcd");
+        assert_eq!(
+            section.lines[0].chords,
+            vec![Chord::new(0, "C"), Chord::new(2, "G")],
+            "chords left of the caret stay on the first line"
+        );
+        assert_eq!(section.lines[1].lyrics, "efgh");
+        assert_eq!(
+            section.lines[1].chords,
+            vec![Chord::new(2, "Am")],
+            "the chord right of the caret moves down, rebased by the caret byte"
+        );
+        assert_eq!(rt.state.doc.anchors.len(), 1);
+    }
+
+    #[test]
+    fn a_chord_exactly_on_the_caret_rides_the_tail() {
+        let line = Line {
+            lyrics: "abcd".to_string(),
+            chords: vec![Chord::new(0, "C"), Chord::new(4, "Am")],
+        };
+        let (head, tail) = split_line(&line, "abcd", "");
+        assert_eq!(head.lyrics, "abcd");
+        assert_eq!(head.chords, vec![Chord::new(0, "C")]);
+        assert_eq!(tail.lyrics, "");
+        assert_eq!(
+            tail.chords,
+            vec![Chord::new(0, "Am")],
+            "a chord exactly at the caret belongs to the character that moved"
+        );
+    }
+
+    #[test]
+    fn return_before_a_section_anchor_leaves_no_zero_width_space_in_the_model() {
+        let root = TempRoot::new("sheet-return-anchor");
+        let mut song = fixtures::empty_song();
+        song.sections[0].lines = vec![Line::new("first")];
+        let mut second = Section::new(uuid::Uuid::from_u128(0xd1), SectionKind::Verse, "Verse 2");
+        second.lines = vec![Line::new("")];
+        song.sections.push(second);
+        let mut rt = headless(&root, Some(song));
+        assert!(
+            rt.state.doc.edit.text.ends_with(&format!("\n{ANCHOR}")),
+            "the empty section materialises its anchor: {:?}",
+            rt.state.doc.edit.text
+        );
+
+        // Start of the anchor line: a new blank paragraph lands above the section.
+        caret_at(&mut rt, 6);
+        press(&mut rt, Key::Enter, Mods::default());
+
+        let sheet = &rt.state.doc;
+        assert!(
+            !sheet.edit.text.contains(ANCHOR),
+            "no zero-width space survives in the editor: {:?}",
+            sheet.edit.text
+        );
+        assert!(
+            !sheet.text.contains(ANCHOR),
+            "nor in the synced text: {:?}",
+            sheet.text
+        );
+        let section = &sheet.song.as_ref().expect("open").sections[1];
+        assert_eq!(section.lines.len(), 2, "the section gained the blank line");
+        assert!(
+            section.lines.iter().all(|line| line.lyrics.is_empty()),
+            "the anchor never reached the model: {:?}",
+            section.lines
+        );
+        assert_eq!(
+            sheet.edit.text, "first\n\n",
+            "the stray anchor is gone; the blank paragraph above the section is kept"
+        );
+    }
+
+    #[test]
+    fn paragraph_gaps_and_take_flags_follow_the_new_line() {
+        let root = TempRoot::new("sheet-return-gaps");
+        let mut rt = headless(&root, Some(fixtures::small_song()));
+        let (_, flag_y) = rt
+            .find("take-flag-2")
+            .expect("the chorus take flag is drawn");
+        let chorus = paragraph_starts(&rt.state.doc.edit.text)[4];
+        let chorus_y = rt
+            .text_line("lyrics", chorus)
+            .expect("the chorus line is laid out")
+            .rect[1];
+
+        caret_at(&mut rt, 4);
+        press(&mut rt, Key::Enter, Mods::default());
+
+        let section_start = rt.state.doc.anchors[1].start;
+        assert_eq!(
+            rt.state.doc.anchors[1].line, 3,
+            "the section below the break moved down one paragraph"
+        );
+        let gaps = paragraph_gaps(&rt.state);
+        assert!(
+            gaps.iter()
+                .any(|&(at, gap)| at == 4 && gap == metrics::PARA_GAP),
+            "the new break is an ordinary 16 pt gap: {gaps:?}"
+        );
+        assert!(
+            gaps.iter()
+                .any(|&(at, gap)| at == section_start - 1 && gap == metrics::PARA_GAP_SECTION),
+            "the section gap follows its anchor: {gaps:?}"
+        );
+
+        // The take flag is placed from the section's keyed anchor, so it moves with the line.
+        let (_, moved_flag) = rt
+            .find("take-flag-2")
+            .expect("the chorus take flag is still drawn");
+        let moved_chorus = paragraph_starts(&rt.state.doc.edit.text)[5];
+        let moved_y = rt
+            .text_line("lyrics", moved_chorus)
+            .expect("the chorus line is still laid out")
+            .rect[1];
+        assert!(
+            moved_y > chorus_y,
+            "the chorus line moved down the sheet ({chorus_y} -> {moved_y})"
+        );
+        assert!(
+            (moved_flag - flag_y - (moved_y - chorus_y)).abs() < 0.5,
+            "the take flag follows its section line ({flag_y} -> {moved_flag})"
         );
     }
 
