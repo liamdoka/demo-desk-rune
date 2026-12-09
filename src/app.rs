@@ -63,6 +63,8 @@ pub struct AppState {
     pub overlays: Overlays,
     pub save: SaveMachine,
     pub focus_mode: bool,
+    /// Monospace lyric sheet (default on; chords are character-anchored).
+    pub mono_lyrics: bool,
     pub error: Option<AppError>,
 }
 
@@ -80,6 +82,7 @@ impl Default for AppState {
             overlays: Overlays::default(),
             save: SaveMachine::default(),
             focus_mode: false,
+            mono_lyrics: true,
             error: None,
         }
     }

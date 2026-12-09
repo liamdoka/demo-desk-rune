@@ -138,9 +138,17 @@ fn drag_moves_the_chip_to_the_target_byte() {
         rt.find("chord-pill-0-1").is_some(),
         "the dragged pill stays mounted for the whole gesture"
     );
+    assert!(
+        rt.find("chord-drop-target-0").is_some(),
+        "the snapped target character is marked in the rail"
+    );
     rt.pointer_up(to_x, to_y);
     rt.frame(0.0);
 
+    assert!(
+        rt.find("chord-drop-target-0").is_none(),
+        "the target marker disappears when the drag ends"
+    );
     assert!(
         chord_offsets(&rt.state, 0)
             .iter()

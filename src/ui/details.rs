@@ -11,7 +11,7 @@
 
 use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text};
 use rune_kit::headless;
-use rune_kit::{Button, ButtonVariant, Callout, ControlSize, Field, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, Callout, ControlSize, Field, Kit, Switch, TextInput};
 
 use crate::app::{AppState, Selection};
 use crate::domain::{self, Section, SectionKind, Song};
@@ -742,6 +742,7 @@ pub fn details_body(s: &AppState, k: &Kit) -> El {
                 .child(fact_cell(k, "details-capo-cell", "CAPO", capo))
                 .child(fact_cell(k, "details-time", "TIME", meter_grid)),
         )
+        .child(mono_lyrics_row(s, k))
         .child(notes_editor(s, k))
         .child(
             row().w_full().justify_end().child(
@@ -760,6 +761,33 @@ pub fn details_body(s: &AppState, k: &Kit) -> El {
             ),
         );
     body
+}
+
+/// Monospace lyric sheet: the chords are character-anchored, so a fixed pitch makes columns line
+/// up and drag targets obvious. Persisted in `Prefs`, default on.
+fn mono_lyrics_row(s: &AppState, k: &Kit) -> El {
+    row()
+        .key("details-mono-row")
+        .w_full()
+        .justify_between()
+        .center_y()
+        .child(
+            text("Monospace lyrics")
+                .font(type_::LABEL)
+                .color(k.c.text_base),
+        )
+        .child(
+            Switch::new(s.mono_lyrics)
+                .on_toggle(|s: &mut AppState| {
+                    s.mono_lyrics = !s.mono_lyrics;
+                    let mut prefs = crate::store::Prefs::open();
+                    let _ = prefs.set_mono_lyrics(s.mono_lyrics);
+                })
+                .build(k)
+                // A11y label only: the row already prints the visible text.
+                .label("Monospace lyrics")
+                .key("details-mono-toggle"),
+        )
 }
 
 /// The notes scratchpad: 96 pt, plain, 11 pt, no spellcheck or corrections.

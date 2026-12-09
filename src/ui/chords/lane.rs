@@ -384,6 +384,25 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
                     .key(format!("chord-{}-{index}", slot.paragraph));
                 field = field.text_highlight(highlight);
             }
+            // While dragging, tint the character the chip will land on. The lane underline below
+            // repeats it in the rail so the target reads at a glance.
+            if let Some(drag) = &s.chords.drag
+                && let Some((target_line, target_rel)) = drag.target
+                && target_line == slot.paragraph
+                && let Some(len) = text
+                    .get(slot.lyrics_start + target_rel as usize..slot.end)
+                    .and_then(|tail| tail.chars().next())
+                    .map(char::len_utf8)
+            {
+                let start = slot.lyrics_start + target_rel as usize;
+                field = field.text_highlight(
+                    TextHighlight::new(start..start + len, rune::tok::accent(0, dark).alpha(0.18))
+                        .pad(0.0)
+                        .radius(2.0)
+                        .vpad(0.0)
+                        .key("chord-drop-target"),
+                );
+            }
         }
         // The inline editor's byte anchor: a transparent highlight that gives the editor a
         // window rect even when it is adding a chip that has no keyed highlight of its own.
@@ -492,6 +511,12 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
         {
             let rel = (abs as usize).saturating_sub(slot.lyrics_start);
             strip = strip.child(marker(paragraph, lyrics, rel, color));
+        }
+        if let Some(drag) = &s.chords.drag
+            && let Some((target_line, target_rel)) = drag.target
+            && target_line == paragraph
+        {
+            strip = strip.child(drop_target(paragraph, lyrics, target_rel as usize, color));
         }
         strip = strip
             .on_pointer_move_local(move |_s: &mut AppState, p, tx| {
@@ -702,6 +727,18 @@ fn marker(paragraph: usize, lyrics: &str, rel: usize, color: Color) -> El {
         .size(metrics::HOVER_MARKER, metrics::HOVER_MARKER)
         .radius(metrics::HOVER_MARKER * 0.5)
         .border(1.5, color)
+        .a11y_hidden()
+}
+
+/// A short underline in the rail at the drag's snapped target character.
+fn drop_target(paragraph: usize, lyrics: &str, rel: usize, color: Color) -> El {
+    let x = chip_x(lyrics, rel);
+    el().key(format!("chord-drop-target-{paragraph}"))
+        .absolute(x, metrics::CHIP_H - 3.0)
+        .w(12.0)
+        .h(2.0)
+        .radius(1.0)
+        .fill(color)
         .a11y_hidden()
 }
 

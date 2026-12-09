@@ -317,6 +317,7 @@ const KEY_LAST_SECTION: &str = "last_section";
 const KEY_CHANNEL_MODE: &str = "channel_mode";
 const KEY_TEXT_SIZE: &str = "text_size";
 const KEY_FOCUS_MODE: &str = "focus_mode";
+const KEY_MONO_LYRICS: &str = "mono_lyrics";
 
 /// The app's small settings, via [`rune::prefs::Prefs`].
 ///
@@ -396,6 +397,15 @@ impl Prefs {
 
     pub fn set_focus_mode(&mut self, on: bool) -> Result<(), StoreError> {
         self.set(KEY_FOCUS_MODE, &on)
+    }
+
+    /// Whether the lyric sheet uses a monospace face (default on: chords are character-anchored).
+    pub fn mono_lyrics(&self) -> bool {
+        self.inner.get(KEY_MONO_LYRICS).unwrap_or(true)
+    }
+
+    pub fn set_mono_lyrics(&mut self, on: bool) -> Result<(), StoreError> {
+        self.set(KEY_MONO_LYRICS, &on)
     }
 
     fn set<T: Serialize + ?Sized>(&mut self, key: &str, value: &T) -> Result<(), StoreError> {

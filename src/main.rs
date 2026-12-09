@@ -92,6 +92,7 @@ fn main() {
             handle: Some(handle.clone()),
             ..AppState::default()
         };
+        state.mono_lyrics = crate::store::Prefs::open().mono_lyrics();
         // U05: per-device capture with channel selection and the ExtAudioFile AAC writer.
         #[cfg(feature = "native-capture")]
         state
