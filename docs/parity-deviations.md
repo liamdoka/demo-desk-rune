@@ -68,8 +68,10 @@ Visible differences from the shipped SwiftUI app (M9 + M10), and why. Every entr
 Shipped as locked by decision D1: U05's native AudioToolbox bridge enumerates inputs by UID, records
 from a non-default device, and offers Stereo / Left / Right / Mix-to-mono exactly as the Swift app
 did. No deviation. With `--no-default-features` (headless journeys, CI) the picker falls back to
-U04's recorder: Stereo and Mix work, Left/Right are hidden with the inline note, and tests use the
-fake microphone. (U05/U12)
+U04's recorder: Stereo and Mix work, Left/Right are shown disabled on both Settings and Input &
+Mix with the same inline note, and a stored Left/Right choice is kept and explained rather than
+silently rewritten to Stereo; tests use the fake microphone. Both surfaces ask the installed
+backend which modes it supports, so they cannot disagree. (U05/U12, #50)
 
 ## Retired (unchanged from the charter)
 

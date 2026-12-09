@@ -5,7 +5,8 @@ use rune::{Live, MicPermission};
 
 use crate::app::{AppError, AppState, ErrorKind, Selection};
 use crate::audio::capture::{
-    Backend, CaptureConfig, CaptureError, CaptureState, InputDevice, PermissionCallback,
+    Backend, CaptureConfig, CaptureError, CaptureState, ChannelMode, InputDevice,
+    PermissionCallback,
 };
 use crate::audio::waveform::Peaks;
 use crate::domain::{Song, next_take_number};
@@ -52,6 +53,11 @@ impl SceneBackend {
 }
 
 impl Backend for SceneBackend {
+    /// Scenes stand in for the production (native) backend, which honours every mode.
+    fn supports_channel_mode(&self, _mode: ChannelMode) -> bool {
+        true
+    }
+
     fn devices(&self) -> Vec<InputDevice> {
         vec![
             InputDevice {

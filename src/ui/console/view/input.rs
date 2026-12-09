@@ -1,13 +1,21 @@
-//! Input & mix popover: device list, channel mode and the honest note about Left/Right.
+//! Input & mix popover: device list, channel mode and the honest note about unavailable modes.
+//!
+//! The channel segments are every mode in [`ChannelMode::ALL`] order, with the ones the
+//! installed capture backend cannot honour disabled — the same list, the same disabling
+//! and the same note Settings shows, both read from the backend's one capability answer
+//! (#50). A stored-but-unavailable choice stays selected and is explained, never
+//! silently rewritten.
 
 use rune::{El, Tx, col, el, icon, row, text};
-use rune_kit::{Kit, Popover, SegmentedControl, glyphs};
+use rune_kit::{Kit, Popover, SegmentedControl, State, glyphs};
 
 use crate::app::AppState;
 use crate::audio::capture::ChannelMode;
 use crate::theme::{space, type_};
 
-use super::super::{set_channel_mode, set_device};
+use super::super::{
+    channel_mode_display_note, set_channel_mode, set_device, supported_channel_modes,
+};
 
 // --- input & mix popover ----------------------------------------------------
 
@@ -47,10 +55,22 @@ pub(super) fn input_body(s: &AppState, k: &Kit) -> El {
             s.console.device.as_deref() == Some(device.id.as_str()),
         ));
     }
-    let channels = match s.console.channels {
-        ChannelMode::Stereo | ChannelMode::Left | ChannelMode::Right => 0,
-        ChannelMode::Mix => 1,
-    };
+    let labels: Vec<&str> = ChannelMode::ALL.iter().map(|mode| mode.label()).collect();
+    let supported = supported_channel_modes(s);
+    let selected = ChannelMode::ALL
+        .iter()
+        .position(|mode| mode == &s.console.channels);
+    let mut channels = SegmentedControl::new(&labels, selected)
+        .label("Channels")
+        .fit()
+        .on_pick(|s: &mut AppState, index: usize, _tx: &mut Tx| {
+            let _ = set_channel_mode(s, ChannelMode::ALL[index.min(3)]);
+        });
+    for (index, mode) in ChannelMode::ALL.iter().enumerate() {
+        if !supported.contains(mode) {
+            channels = channels.segment_state(index, State::Disabled);
+        }
+    }
     body = body
         .child(
             text("CHANNELS")
@@ -58,36 +78,26 @@ pub(super) fn input_body(s: &AppState, k: &Kit) -> El {
                 .color(k.c.text_faint)
                 .mt(space::S1),
         )
-        .child(
-            SegmentedControl::new(&["Stereo", "Mix to mono"], Some(channels))
-                .label("Channels")
-                .fit()
-                .on_pick(|s: &mut AppState, index: usize, _tx: &mut Tx| {
-                    set_channel_mode(
-                        s,
-                        if index == 0 {
-                            ChannelMode::Stereo
-                        } else {
-                            ChannelMode::Mix
-                        },
-                    );
-                })
-                .build(k)
-                .key("channel-modes"),
-        )
-        .child(
-            text(
-                "Left and Right need the alternative capture backend, so they are hidden for now.",
-            )
-            .font(type_::META)
-            .color(k.c.text_faint)
-            .wrap(),
-        )
-        .child(
-            text("Channel mode applies to the next take.")
+        .child(channels.build(k).key("channel-modes"));
+    if let Some(note) = channel_mode_display_note(s) {
+        let refused = s.console.channel_mode_error.is_some();
+        body = body.child(
+            text(note)
+                .key("channel-mode-note")
                 .font(type_::META)
-                .color(k.c.text_faint),
+                .color(if refused {
+                    k.c.danger.fg
+                } else {
+                    k.c.text_faint
+                })
+                .wrap(),
         );
+    }
+    body = body.child(
+        text("Channel mode applies to the next take.")
+            .font(type_::META)
+            .color(k.c.text_faint),
+    );
     body
 }
 

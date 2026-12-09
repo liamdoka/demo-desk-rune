@@ -82,6 +82,11 @@ pub fn click_bar(bpm: u16, beats: usize, rate: u32) -> Vec<f32> {
 #[derive(Default)]
 pub struct Metronome {
     stop: Option<Arc<AtomicBool>>,
+    /// Test hook (`#46`): when set, `start` fails with this message instead of opening an
+    /// output, so the switch rollback can be exercised headlessly. The headless output
+    /// always opens, so a real failure cannot be provoked in a test any other way.
+    #[cfg(test)]
+    fail_start_with: Option<String>,
 }
 
 impl Metronome {
@@ -89,10 +94,20 @@ impl Metronome {
         self.stop.is_some()
     }
 
+    /// Make every subsequent `start` fail with `message` (tests only, see the field).
+    #[cfg(test)]
+    pub fn fail_starts_with(&mut self, message: impl Into<String>) {
+        self.fail_start_with = Some(message.into());
+    }
+
     /// Start (or restart) the click. A second call replaces the running stream so a BPM or
     /// signature change takes effect on the next bar.
     pub fn start(&mut self, bpm: u16, beats: usize) -> Result<(), String> {
         self.stop();
+        #[cfg(test)]
+        if let Some(message) = &self.fail_start_with {
+            return Err(message.clone());
+        }
         let bpm = bpm.clamp(40, 240);
         let beats = beats.max(1);
         let spec = AudioOutputSpec::new(SampleFormat::F32, RATE, 1)

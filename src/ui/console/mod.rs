@@ -23,12 +23,14 @@ pub mod metronome;
 mod scenes;
 mod view;
 
+use std::path::PathBuf;
+
 use rune::{LiveText, MicPermission, PointerPress, TextEdit};
 
 use crate::app::{AppError, AppState, ErrorKind};
 use crate::audio::capture::{CaptureConfig, ChannelMode, InputDevice};
 use crate::domain::{SongId, Take, TakeId, format_timestamp};
-use crate::store::{Store, StoreError};
+use crate::store::{Prefs, Store, StoreError};
 
 use actions::{song_bpm, start_click};
 
@@ -79,8 +81,13 @@ pub struct Console {
     pub selected_take: Option<TakeId>,
     /// Metronome switch. The click is a user preference, so it survives a take.
     pub click: bool,
-    /// Persisted channel mode (`stereo` / `mix`); loudness edits affect the **next** take.
+    /// Persisted channel mode (`stereo` / `mix` / `left` / `right`); loudness edits affect
+    /// the **next** take. A stored mode the installed backend cannot honour is kept as-is
+    /// and explained by `channel_mode_note`, never silently rewritten (#50).
     pub channels: ChannelMode,
+    /// Why a newly picked channel mode was refused, shown inline by both pickers. Cleared
+    /// by the next accepted pick.
+    pub channel_mode_error: Option<String>,
     /// Picked input UID; `None` is the system default.
     pub device: Option<String>,
     /// Device list, refreshed when the input popover opens (never enumerated in `view`).
@@ -108,6 +115,11 @@ pub struct Console {
     pub metronome_error: Option<String>,
     /// Store override for tests and scenes; production resolves [`Store::open`].
     pub store: Option<Store>,
+    /// Prefs-file override for tests and scenes; production resolves [`Prefs::open`].
+    /// `Prefs::open` is an anonymous memory store under `cfg(test)`, so a test that must
+    /// prove a choice survives (the click and channel preferences, #46/#50) points this
+    /// at its temp file and reads it back with [`Prefs::at`].
+    pub prefs_path: Option<PathBuf>,
     /// Set by any document edit; U10/U15 flush it through the save machine.
     pub pending_save: bool,
     metronome: metronome::Metronome,
@@ -122,6 +134,7 @@ impl Default for Console {
             selected_take: None,
             click: false,
             channels: ChannelMode::default(),
+            channel_mode_error: None,
             device: None,
             devices: Vec::new(),
             bpm_edit: TextEdit::new("88"),
@@ -135,6 +148,7 @@ impl Default for Console {
             elapsed_text: LiveText::new("0:00"),
             metronome_error: None,
             store: None,
+            prefs_path: None,
             pending_save: false,
             metronome: metronome::Metronome::default(),
             capture_jobs: jobs::Jobs::default(),
@@ -149,6 +163,22 @@ impl Console {
     /// can never read the developer's real song library.
     pub fn store(&self) -> Option<Store> {
         self.store.clone().or_else(|| Store::open().ok())
+    }
+
+    /// The preferences the console's click and channel choices persist through: the
+    /// injected file in tests and scenes, the app's real prefs in production. Both the
+    /// console pickers and Settings go through this one store (#46/#50).
+    pub fn prefs(&self) -> Prefs {
+        match &self.prefs_path {
+            Some(path) => Prefs::at(path.clone()),
+            None => Prefs::open(),
+        }
+    }
+
+    /// Whether the metronome stream is actually sounding. The switch (`click`) is the
+    /// preference; this is the running reality the preference must match.
+    pub fn metronome_running(&self) -> bool {
+        self.metronome.is_running()
     }
 
     /// The take currently open in review, if any.
@@ -186,7 +216,7 @@ fn apply_one(s: &mut AppState, effect: Effect) {
             s.audio.playback.pause();
             s.console.elapsed_text.set("0:00");
             if s.console.click && !s.console.metronome.is_running() {
-                start_click(s);
+                let _ = start_click(s);
             }
         }
 
@@ -207,7 +237,7 @@ fn apply_one(s: &mut AppState, effect: Effect) {
         Effect::CancelCapture => {
             jobs::submit(s, jobs::Job::Cancel(None));
             if s.console.click && !s.console.metronome.is_running() {
-                start_click(s);
+                let _ = start_click(s);
             }
         }
 

@@ -84,6 +84,25 @@ pub enum ChannelMode {
 }
 
 impl ChannelMode {
+    /// Every mode, in the order both channel pickers offer them.
+    pub const ALL: [ChannelMode; 4] = [
+        ChannelMode::Stereo,
+        ChannelMode::Mix,
+        ChannelMode::Left,
+        ChannelMode::Right,
+    ];
+
+    /// The picker's label for this mode: the shipped app's wording ("Mix to mono"),
+    /// shared by both pickers so they name every mode identically (#50).
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stereo => "Stereo",
+            Self::Mix => "Mix to mono",
+            Self::Left => "Left",
+            Self::Right => "Right",
+        }
+    }
+
     /// The channel count this backend would request, or `None` when only U05 can honour it.
     pub fn recorder_channels(self) -> Option<u16> {
         match self {
@@ -232,6 +251,14 @@ pub type PermissionCallback = Box<dyn FnOnce(MicPermission) + Send + 'static>;
 
 /// What the console talks to. U05 swaps the implementation, not the console.
 pub trait Backend: Send {
+    /// Whether this backend can honour `mode` for a take. The default is the `Recorder`
+    /// backend's answer (Stereo and Mix only); the native bridge overrides it because it
+    /// extracts any channel from the device's native layout. Both channel pickers ask this
+    /// one question, so they can never disagree about what is on offer.
+    fn supports_channel_mode(&self, mode: ChannelMode) -> bool {
+        mode.recorder_channels().is_some()
+    }
+
     fn devices(&self) -> Vec<InputDevice>;
     fn permission(&self) -> MicPermission;
     fn request_permission(&self, callback: PermissionCallback);
@@ -287,6 +314,32 @@ impl Capture {
 
     pub fn available(&self) -> bool {
         self.backend.is_some()
+    }
+
+    /// Whether the installed backend can honour `mode`. With no backend installed (a take
+    /// owns it on a worker) the `Recorder` backend's answer stands in, so a picker never
+    /// offers a mode the take could not start with.
+    pub fn supports_channel_mode(&self, mode: ChannelMode) -> bool {
+        self.backend.as_ref().map_or_else(
+            || mode.recorder_channels().is_some(),
+            |backend| backend.supports_channel_mode(mode),
+        )
+    }
+
+    /// The modes the installed backend can honour, in picker order.
+    pub fn supported_channel_modes(&self) -> Vec<ChannelMode> {
+        ChannelMode::ALL
+            .into_iter()
+            .filter(|mode| self.supports_channel_mode(*mode))
+            .collect()
+    }
+
+    /// The modes the installed backend cannot honour, in picker order.
+    pub fn unsupported_channel_modes(&self) -> Vec<ChannelMode> {
+        ChannelMode::ALL
+            .into_iter()
+            .filter(|mode| !self.supports_channel_mode(*mode))
+            .collect()
     }
 
     pub fn devices(&self) -> Vec<InputDevice> {
@@ -899,5 +952,28 @@ mod tests {
         }
         assert_eq!(ChannelMode::Stereo.recorder_channels(), Some(2));
         assert_eq!(ChannelMode::Mix.recorder_channels(), Some(1));
+    }
+
+    #[test]
+    fn the_recorder_backend_declares_stereo_and_mix_only() {
+        // The capability the pickers read (#50): the Recorder backend honours Stereo/Mix
+        // and must say so before a take is attempted, not after.
+        let capture = super::Capture::default();
+        assert!(capture.supports_channel_mode(ChannelMode::Stereo));
+        assert!(capture.supports_channel_mode(ChannelMode::Mix));
+        assert!(!capture.supports_channel_mode(ChannelMode::Left));
+        assert!(!capture.supports_channel_mode(ChannelMode::Right));
+        assert_eq!(
+            capture.supported_channel_modes(),
+            vec![ChannelMode::Stereo, ChannelMode::Mix]
+        );
+        assert_eq!(
+            capture.unsupported_channel_modes(),
+            vec![ChannelMode::Left, ChannelMode::Right]
+        );
+        assert_eq!(
+            ChannelMode::ALL.map(|mode| mode.label()),
+            ["Stereo", "Mix to mono", "Left", "Right"]
+        );
     }
 }
