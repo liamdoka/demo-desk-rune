@@ -16,6 +16,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 
 use crate::actions;
 use crate::app::AppState;
+use crate::audio::playback::PlaybackState;
 use crate::theme::{self, metrics, space};
 use crate::ui::overlays::OverlayKey;
 use crate::ui::{chrome, console, library, overlays, sheet};
@@ -208,14 +209,27 @@ fn pane(key: &'static str, body: El) -> El {
 }
 
 /// The 52 pt player strip mounted below the panes.
-fn strip(_s: &AppState, k: &Kit) -> El {
-    let playing = false;
+///
+/// The transport reads `PlaybackState`; the playhead is a `Live<f32>` bound with `live_w_frac`, so
+/// progress moves without a per-tick view commit. The elapsed clock is the console's live text
+/// (capture and playback share the one timecode).
+fn strip(s: &AppState, k: &Kit) -> El {
+    let state = s.audio.playback.state();
+    let playing = state == PlaybackState::Playing;
+    let failure = match &state {
+        PlaybackState::Failed(message) => Some(message.clone()),
+        _ => None,
+    };
     let transport: &'static rune::Icon = if playing {
         &chrome::icons::PAUSE
     } else {
         &chrome::icons::PLAY
     };
-    row()
+    let progress = s.audio.playback.progress();
+    let duration = s.audio.playback.duration();
+    let elapsed = s.audio.playback.elapsed();
+
+    let mut body = row()
         .key("strip")
         .w_full()
         .h(metrics::STRIP_H)
@@ -233,17 +247,200 @@ fn strip(_s: &AppState, k: &Kit) -> El {
                 .key("strip-play"),
         )
         .child(
-            text("0:00")
+            text(transport_clock(elapsed))
+                .key("strip-elapsed")
                 .font(theme::type_::MONO_CAPTION)
-                .color(k.c.text_muted),
+                .color(k.c.text_muted)
+                .live_text(&s.console.elapsed_text),
         )
-        .child(el().grow(1.0).a11y_hidden())
+        .child(
+            text(format!("/ {}", transport_clock(duration)))
+                .key("strip-duration")
+                .font(theme::type_::MONO_CAPTION)
+                .color(k.c.text_faint),
+        );
+
+    body = match failure {
+        Some(message) => body.child(
+            text(message)
+                .key("strip-failure")
+                .font(theme::type_::META)
+                .color(k.c.danger.fg)
+                .truncate()
+                .max_w(320.0),
+        ),
+        None => body.child(
+            el().key("strip-progress")
+                .grow(1.0)
+                .h(4.0)
+                .radius(2.0)
+                .fill(k.c.border_muted)
+                .clip_rounded(2.0)
+                .child(
+                    el().key("strip-progress-fill")
+                        .h_full()
+                        .w_full()
+                        .origin(0.0, 0.5)
+                        .radius(2.0)
+                        .fill(k.c.text_accent)
+                        .live_w_frac(&progress)
+                        .a11y_hidden(),
+                ),
+        ),
+    };
+
+    body.child(el().grow(1.0).a11y_hidden())
+}
+
+/// `m:ss`, the strip's floor-rounded transport clock.
+fn transport_clock(seconds: f64) -> String {
+    let total = seconds.max(0.0).floor() as i64;
+    format!("{}:{:02}", total / 60, total % 60)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use rune::{Env, Runtime};
+
+    use crate::app::Selection;
+    use crate::store::Store;
+    use crate::testsupport::TempRoot;
+
+    /// A song whose two fixture takes both point at decodable WAVs under the temp store.
+    #[allow(clippy::field_reassign_with_default)] // `Console`'s metronome field is private.
+    fn state_with_wavs(root: &TempRoot) -> AppState {
+        let mut song = crate::domain::fixtures::small_song();
+        let store = Store::with_root(root.path());
+        for (index, take) in song.takes.iter_mut().enumerate() {
+            let file = format!("Takes/Take_{}.wav", index + 1);
+            take.file = file.clone();
+            take.trim_start = 0.0;
+            take.trim_end = 0.0;
+            let path = store.take_path(song.id, &file);
+            std::fs::create_dir_all(path.parent().expect("take folder")).expect("take folder");
+            write_wav(&path, 2.0).expect("wav fixture");
+        }
+        let mut console = crate::ui::console::Console::default();
+        console.store = Some(store);
+        AppState {
+            selection: Selection::Song(song.id),
+            doc: crate::ui::sheet::SheetDoc {
+                song: Some(song),
+                ..Default::default()
+            },
+            console,
+            ..AppState::default()
+        }
+    }
+
+    /// Mono 16-bit WAV; `AudioClip` decodes it without a codec feature.
+    fn write_wav(path: &std::path::Path, seconds: f64) -> std::io::Result<()> {
+        const RATE: u32 = 8_000;
+        let frames = (seconds * f64::from(RATE)).round() as u32;
+        let data_len = frames * 2;
+        let mut bytes = Vec::with_capacity(44 + data_len as usize);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&RATE.to_le_bytes());
+        bytes.extend_from_slice(&(RATE * 2).to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        for frame in 0..frames {
+            let sample = ((frame as f32 * 0.05).sin() * 0.2 * f32::from(i16::MAX)) as i16;
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        std::fs::write(path, bytes)
+    }
+
+    fn label_of(rt: &Runtime<AppState>, key: &str) -> Option<String> {
+        rt.elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some(key))
+            .and_then(|element| element.label)
+    }
+
+    /// The whole defect in one flow: a decodable take, a row click that selects it, the strip's
+    /// play key starting the silent player, live progress after one cadence, and the pause glyph.
+    #[test]
+    fn strip_plays_the_selected_row_and_shows_pause_and_progress() {
+        let root = TempRoot::new("shell-strip-play");
+        let state = state_with_wavs(&root);
+        let id = state.doc.song.as_ref().expect("song").takes[0].id;
+        let mut rt = runtime(state);
+
+        rt.click(&format!("take-{id}"));
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.console.selected_take,
+            Some(id),
+            "the row click leaves a selection"
+        );
+
+        rt.click("strip-play");
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.audio.playback.state(),
+            PlaybackState::Playing,
+            "the strip's play key starts the take"
+        );
+        assert_eq!(label_of(&rt, "strip-play").as_deref(), Some(PAUSE_LABEL));
+
+        std::thread::sleep(std::time::Duration::from_millis(320));
+        rt.update(|s, tx| {
+            crate::ui::console::app_poll(s, 0.0, tx);
+        });
+        rt.frame(0.0);
+        assert!(
+            rt.state.audio.playback.progress().get() > 0.0,
+            "the playhead advanced"
+        );
+        let fill = rt
+            .presented("strip-progress-fill")
+            .map(|([_, _, width, _], _)| width)
+            .unwrap_or(0.0);
+        assert!(fill > 1.0, "the strip progress fill is {fill} pt wide");
+
+        // Pausing swaps the glyph back without losing the strip.
+        rt.click("strip-play");
+        rt.frame(0.0);
+        assert_eq!(
+            label_of(&rt, "strip-play").as_deref(),
+            Some(PLAY_LABEL),
+            "pause is an audible-state toggle"
+        );
+    }
+
+    #[test]
+    fn strip_renders_a_failed_player_instead_of_silence() {
+        let mut state = AppState::default();
+        state
+            .audio
+            .playback
+            .audition(std::path::Path::new("/nonexistent-take.m4a"), (0.0, 0.0))
+            .expect_err("missing audio fails");
+        let rt = runtime(state);
+        assert!(rt.find("strip-failure").is_some());
+        assert_eq!(label_of(&rt, "strip-play").as_deref(), Some(PLAY_LABEL));
+    }
+
+    #[test]
+    fn strip_play_without_a_take_reports_instead_of_no_op() {
+        let mut rt = runtime(AppState::default());
+        rt.click("strip-play");
+        rt.frame(0.0);
+        assert!(
+            matches!(&rt.state.error, Some(error) if error.kind == crate::app::ErrorKind::NothingToPlay),
+            "the hint replaced the silent no-op"
+        );
+        assert_eq!(rt.state.audio.playback.state(), PlaybackState::Idle);
+    }
 
     /// The shell view directly, not `ui::view`: the swatch scene's process-global flag is
     /// toggled by another suite and would swap the shell out under these tests.

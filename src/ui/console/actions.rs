@@ -4,12 +4,12 @@
 //! console follows: no `SheetDoc::revision` bump, so the lyric editor never rebuilds because a
 //! take was recorded, trimmed or deleted.
 
-use rune::Tx;
+use rune::{Tx, WakeKey};
 use uuid::Uuid;
 
 use crate::app::{AppError, AppState, ErrorKind, Selection};
 use crate::audio::capture::{CaptureError, CaptureState, ChannelMode};
-use crate::audio::playback::Playback;
+use crate::audio::playback::{PROGRESS_CADENCE, Playback, PlaybackError, PlaybackState};
 use crate::audio::waveform::PeaksFile;
 use crate::domain::{TakeId, format_timestamp, next_take_number};
 use crate::store::Prefs;
@@ -18,6 +18,10 @@ use super::document::take_file;
 use super::machine::{Capture, Effect, Event, TakePlan};
 use super::{apply, handle, metronome};
 
+/// The wake that keeps `poll` running while a take plays. Keyed so stopping playback can
+/// cancel the last deadline instead of letting one stale tick fire.
+pub(super) const PLAYBACK_WAKE: WakeKey = WakeKey::new(0x4445_4D4F_504C_4159);
+
 /// Per-frame work the console owns: poll capture (which advances the live trace and returns the
 /// elapsed clock), catch a backend interruption, and poll the one player.
 ///
@@ -25,52 +29,69 @@ use super::{apply, handle, metronome};
 /// (backend failure, playback ended); the timecode and waveform update through `Live` handles and
 /// deliberately do not rebuild the view.
 pub fn poll(s: &mut AppState, _now: f64) -> bool {
+    let recording = matches!(s.console.capture, Capture::Recording { .. });
+
+    // The player is independent of capture; poll it unless a live take owns the console clock.
+    let mut changed = false;
+    if !recording && s.audio.playback.is_active() {
+        changed = s.audio.playback.poll();
+        s.console
+            .elapsed_text
+            .set(super::view::clock(s.audio.playback.elapsed()));
+    }
+
     let Some(attempt) = (match &s.console.capture {
         Capture::Recording { attempt, .. } => Some(*attempt),
         _ => None,
     }) else {
-        return if s.audio.playback.is_active() {
-            s.audio.playback.poll()
-        } else {
-            false
-        };
+        return changed;
     };
 
     match s.audio.capture.state() {
         CaptureState::Interrupted(message) => {
             let (error, _) = super::machine::app_error(&CaptureError::Interrupted(message));
-            return handle(
-                s,
-                Event::Failed {
-                    attempt,
-                    error,
-                    interrupted: true,
-                },
-            );
+            return changed
+                | handle(
+                    s,
+                    Event::Failed {
+                        attempt,
+                        error,
+                        interrupted: true,
+                    },
+                );
         }
         CaptureState::Failed(message) => {
             let (error, interrupted) = super::machine::app_error(&CaptureError::Failed(message));
-            return handle(
-                s,
-                Event::Failed {
-                    attempt,
-                    error,
-                    interrupted,
-                },
-            );
+            return changed
+                | handle(
+                    s,
+                    Event::Failed {
+                        attempt,
+                        error,
+                        interrupted,
+                    },
+                );
         }
         _ => {}
     }
 
     let elapsed = s.audio.capture.poll();
     s.console.elapsed_text.set(super::view::clock(elapsed));
-    false
+    changed
 }
 
 /// [`poll`] plus [`flush_pending`], shaped for `AppSpec::poll` (`main.rs` combines this with
 /// U10's `ui::save::app_poll` in one frame callback).
 pub fn app_poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let changed = poll(s, now);
+    // Keep one 250 ms tick armed only while a take is actually advancing. Polling observes
+    // `Ended`/`DeviceLost` and advances the live playhead; paused or idle playback needs no
+    // tick, so the last deadline is cancelled and the loop can rest.
+    if s.audio.playback.state() == PlaybackState::Playing {
+        tx.wake_after_key(PLAYBACK_WAKE, PROGRESS_CADENCE);
+    } else {
+        tx.cancel_wake(PLAYBACK_WAKE);
+    }
     flush_pending(s, tx);
     changed
 }
@@ -223,26 +244,46 @@ pub fn open_review(s: &mut AppState, take_id: TakeId) {
     }
 }
 
-/// Audition one take (menu Play). Missing audio sets the inline missing-file error instead.
+/// Audition one take (menu Play and the strip). Stops on the first failure and reports it with a
+/// user-facing kind; a started take also becomes the console's selection so the strip's transport
+/// keeps playing it.
 pub fn play_take(s: &mut AppState, take_id: TakeId) {
     let Some((path, trim)) = take_path_and_trim(s, take_id) else {
         return;
     };
-    if Playback::missing(&path) {
-        s.error = Some(AppError {
-            kind: ErrorKind::MissingFile,
-            detail: path.display().to_string(),
-        });
-        return;
-    }
     // TODO(U15): audition decodes the clip synchronously inside `Playback`; move it to a worker
     // once U06 can hand a pre-decoded `AudioClip` to the player. The menu deliberately does not
     // call this from `view`, only from its press handler.
-    if let Err(error) = s.audio.playback.audition(&path, trim) {
-        s.error = Some(AppError {
-            kind: ErrorKind::MissingFile,
-            detail: error.to_string(),
-        });
+    match s.audio.playback.audition(&path, trim) {
+        Ok(()) => {
+            s.console.selected_take = Some(take_id);
+            if matches!(&s.error, Some(error) if error.kind == ErrorKind::NothingToPlay) {
+                s.error = None;
+            }
+            // Device changes and `Ended` are delivered from the audio thread; waking the app
+            // here means `poll` runs even when no frame is otherwise requested.
+            if let Some(handle) = s.handle.clone() {
+                s.audio
+                    .playback
+                    .set_waker(std::sync::Arc::new(move || handle.wake()));
+            }
+        }
+        Err(error) => {
+            s.error = Some(AppError {
+                kind: playback_error_kind(&error),
+                detail: error.to_string(),
+            });
+        }
+    }
+}
+
+/// Why an audition failed, for the inline error banner.
+pub(super) fn playback_error_kind(error: &PlaybackError) -> ErrorKind {
+    match error {
+        PlaybackError::Missing(_) => ErrorKind::MissingFile,
+        PlaybackError::Decode(_) => ErrorKind::DecodeFailed,
+        PlaybackError::Open(_) => ErrorKind::AudioOpen,
+        PlaybackError::Bounds(_) => ErrorKind::PlaybackBounds,
     }
 }
 

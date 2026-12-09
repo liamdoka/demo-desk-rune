@@ -5,7 +5,7 @@
 
 use rune::Tx;
 
-use crate::app::AppState;
+use crate::app::{AppError, AppState, ErrorKind};
 
 pub fn new_song(s: &mut AppState, tx: &mut Tx) {
     crate::ui::library::create_song(s, tx);
@@ -31,12 +31,41 @@ pub fn toggle_focus_mode(s: &mut AppState, tx: &mut Tx) {
     crate::ui::shell::toggle_focus_mode(s, tx);
 }
 
+/// Space and the strip's transport. While a take is loaded this pauses/resumes; otherwise it
+/// picks what to play: the console's selection, else the song's main take, else the earliest one.
+/// With nothing playable it leaves a short inline hint instead of doing nothing silently.
 pub fn toggle_playback(s: &mut AppState, _tx: &mut Tx) {
+    toggle_transport(s);
+}
+
+/// [`toggle_playback`] without a `Tx`, for the key map and tests.
+pub(crate) fn toggle_transport(s: &mut AppState) {
     if s.audio.playback.is_active() {
         s.audio.playback.toggle();
-    } else if let Some(id) = s.console.selected_take {
-        crate::ui::console::play_take(s, id);
+        return;
     }
+    let Some(song) = s.doc.song.as_ref() else {
+        hint_nothing_to_play(s);
+        return;
+    };
+    let exists = |id: &crate::domain::TakeId| song.takes.iter().any(|take| take.id == *id);
+    let target = s
+        .console
+        .selected_take
+        .filter(|id| exists(id))
+        .or_else(|| song.main_take.filter(|id| exists(id)))
+        .or_else(|| song.takes.first().map(|take| take.id));
+    match target {
+        Some(id) => crate::ui::console::play_take(s, id),
+        None => hint_nothing_to_play(s),
+    }
+}
+
+fn hint_nothing_to_play(s: &mut AppState) {
+    s.error = Some(AppError {
+        kind: ErrorKind::NothingToPlay,
+        detail: "Add or select a take, then press play.".to_string(),
+    });
 }
 
 pub fn stop_playback(s: &mut AppState, _tx: &mut Tx) {

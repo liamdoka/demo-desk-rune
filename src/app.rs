@@ -37,6 +37,14 @@ pub enum ErrorKind {
     MicInUse,
     DiskFull,
     MissingFile,
+    /// A take exists but its audio could not be decoded.
+    DecodeFailed,
+    /// The output device could not be opened.
+    AudioOpen,
+    /// The take's trim window is not a valid frame range.
+    PlaybackBounds,
+    /// The transport was pressed with nothing playable.
+    NothingToPlay,
     Store,
     Export,
 }

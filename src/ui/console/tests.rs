@@ -709,6 +709,166 @@ fn recording_pauses_playback() {
     }
 }
 
+// --- playback wiring (issue #22) -------------------------------------------
+
+/// A song whose two fixture takes both point at decodable WAVs under the temp store.
+fn state_with_wavs(root: &TempRoot) -> AppState {
+    let mut state = app_with(song_in(root), root);
+    let store = state.console.store().expect("temp store");
+    let song_id = state.doc.song.as_ref().expect("song").id;
+    let takes = &mut state.doc.song.as_mut().expect("song").takes;
+    for (index, take) in takes.iter_mut().enumerate() {
+        let file = format!("Takes/Take_{}.wav", index + 1);
+        take.file = file.clone();
+        take.trim_start = 0.0;
+        take.trim_end = 0.0;
+        let path = store.take_path(song_id, &file);
+        std::fs::create_dir_all(path.parent().expect("take folder")).expect("take folder");
+        write_wav(&path, 2.0).expect("wav fixture");
+    }
+    state
+}
+
+fn take_ids(state: &AppState) -> (crate::domain::TakeId, crate::domain::TakeId) {
+    let song = state.doc.song.as_ref().expect("song");
+    (song.takes[0].id, song.takes[1].id)
+}
+
+#[test]
+fn play_take_selects_the_row_it_starts() {
+    let root = TempRoot::new("u12-play-select");
+    let mut state = state_with_wavs(&root);
+    let (first, _) = take_ids(&state);
+    assert_eq!(state.console.selected_take, None);
+
+    play_take(&mut state, first);
+    assert_eq!(state.console.selected_take, Some(first));
+    assert_eq!(state.audio.playback.state(), PlaybackState::Playing);
+    state.audio.playback.stop();
+}
+
+#[test]
+fn toggle_transport_falls_back_selected_then_main_then_earliest() {
+    let root = TempRoot::new("u12-play-fallback");
+    let mut state = state_with_wavs(&root);
+    let (first, main) = take_ids(&state);
+    assert_eq!(
+        state.doc.song.as_ref().and_then(|song| song.main_take),
+        Some(main)
+    );
+
+    // No selection: the song's main take.
+    crate::actions::toggle_transport(&mut state);
+    assert_eq!(state.console.selected_take, Some(main));
+    assert_eq!(state.audio.playback.state(), PlaybackState::Playing);
+    state.audio.playback.stop();
+
+    // A real selection wins over the main take.
+    state.console.selected_take = Some(first);
+    crate::actions::toggle_transport(&mut state);
+    assert_eq!(state.console.selected_take, Some(first));
+    assert_eq!(state.audio.playback.state(), PlaybackState::Playing);
+    state.audio.playback.stop();
+
+    // A stale selection and no main take leave the earliest row.
+    state.console.selected_take = Some(Uuid::nil());
+    state.doc.song.as_mut().expect("song").main_take = None;
+    crate::actions::toggle_transport(&mut state);
+    assert_eq!(state.console.selected_take, Some(first));
+    assert_eq!(state.audio.playback.state(), PlaybackState::Playing);
+    state.audio.playback.stop();
+}
+
+#[test]
+fn playback_errors_map_to_distinct_kinds() {
+    use crate::audio::playback::PlaybackError;
+
+    assert_eq!(
+        super::actions::playback_error_kind(&PlaybackError::Missing(PathBuf::from("gone.m4a"))),
+        ErrorKind::MissingFile
+    );
+    assert_eq!(
+        super::actions::playback_error_kind(&PlaybackError::Decode("bad data".into())),
+        ErrorKind::DecodeFailed
+    );
+    assert_eq!(
+        super::actions::playback_error_kind(&PlaybackError::Open("no device".into())),
+        ErrorKind::AudioOpen
+    );
+    assert_eq!(
+        super::actions::playback_error_kind(&PlaybackError::Bounds("inverted".into())),
+        ErrorKind::PlaybackBounds
+    );
+}
+
+#[test]
+fn menu_play_selects_the_take_it_starts() {
+    let root = TempRoot::new("u12-menu-play");
+    let state = state_with_wavs(&root);
+    let (first, _) = take_ids(&state);
+    let mut rt = render(state);
+
+    rt.click(&format!("take-menu-{first}"));
+    rt.frame(0.0);
+    rt.click(&format!("take-play-{first}"));
+    rt.frame(0.0);
+    assert_eq!(rt.state.console.selected_take, Some(first));
+    assert_eq!(rt.state.audio.playback.state(), PlaybackState::Playing);
+}
+
+#[test]
+fn a_failed_audition_is_rendered_in_the_console() {
+    let mut state = AppState::default();
+    let err = state
+        .audio
+        .playback
+        .audition(Path::new("/nonexistent-take.m4a"), (0.0, 0.0))
+        .expect_err("missing audio must fail");
+    assert_eq!(
+        super::actions::playback_error_kind(&err),
+        ErrorKind::MissingFile
+    );
+    assert!(matches!(
+        state.audio.playback.state(),
+        PlaybackState::Failed(_)
+    ));
+
+    let rt = render(state);
+    assert!(
+        rt.find("playback-failure").is_some(),
+        "the failure is shown"
+    );
+}
+
+#[test]
+fn app_poll_arms_a_wake_while_playing_and_clears_it_when_idle() {
+    let root = TempRoot::new("u12-play-wake");
+    let mut state = state_with_wavs(&root);
+    let (first, _) = take_ids(&state);
+    play_take(&mut state, first);
+    assert_eq!(state.audio.playback.state(), PlaybackState::Playing);
+
+    let mut rt = render(state);
+    rt.update(|s, tx| {
+        super::app_poll(s, 0.0, tx);
+    });
+    rt.frame(0.0);
+    assert!(
+        rt.wake_deadline().is_some(),
+        "a playing take keeps a 250 ms tick armed"
+    );
+
+    rt.update(|s, tx| {
+        s.audio.playback.stop();
+        super::app_poll(s, 0.0, tx);
+    });
+    rt.frame(0.0);
+    assert!(
+        rt.wake_deadline().is_none(),
+        "an idle transport must let the loop rest"
+    );
+}
+
 #[test]
 fn app_errors_map_to_the_shipped_callouts() {
     let (denied, interrupted) = app_error(&CaptureError::Denied);

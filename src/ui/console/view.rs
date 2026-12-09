@@ -14,6 +14,7 @@ use rune_kit::{
 };
 
 use crate::app::{AppState, ErrorKind};
+use crate::audio::playback::PlaybackState;
 use crate::copy;
 use crate::domain::SectionKind;
 use crate::theme::{self, metrics, space, type_};
@@ -80,6 +81,9 @@ pub fn view(s: &AppState, k: &Kit) -> El {
 
     if let Some(callout) = failure(s, k) {
         pane = pane.child(callout);
+    }
+    if let PlaybackState::Failed(message) = s.audio.playback.state() {
+        pane = pane.child(playback_failure(&message, k));
     }
     if let Some(note) = &s.console.metronome_error {
         pane = pane.child(
@@ -463,6 +467,19 @@ fn parsed_bpm(s: &AppState) -> u16 {
 
 // --- failures ---------------------------------------------------------------
 
+/// The player's terminal failure. It stays visible until the next audition replaces it, so a
+/// dead output device or an undecodable take is never silent.
+fn playback_failure(message: &str, k: &Kit) -> El {
+    col().key("playback-failure").w_full().child(
+        Callout::danger()
+            .title("Couldn't play take")
+            .description(message.to_string())
+            .role("alert")
+            .build(k)
+            .w_full(),
+    )
+}
+
 fn failure(s: &AppState, k: &Kit) -> Option<El> {
     let Capture::Failed { error, interrupted } = &s.console.capture else {
         return None;
@@ -484,6 +501,13 @@ fn failure(s: &AppState, k: &Kit) -> Option<El> {
         ),
         ErrorKind::DiskFull => ("Disk full".to_string(), error.detail.clone()),
         ErrorKind::MissingFile => (copy::MISSING_FILE.to_string(), error.detail.clone()),
+        ErrorKind::DecodeFailed => ("Couldn't decode take".to_string(), error.detail.clone()),
+        ErrorKind::AudioOpen => (
+            "Couldn't open audio output".to_string(),
+            error.detail.clone(),
+        ),
+        ErrorKind::PlaybackBounds => ("Can't play this trim".to_string(), error.detail.clone()),
+        ErrorKind::NothingToPlay => ("Nothing to play".to_string(), error.detail.clone()),
         ErrorKind::Store => ("Could not save the take".to_string(), error.detail.clone()),
         ErrorKind::Export => ("Export failed".to_string(), error.detail.clone()),
     };
