@@ -101,33 +101,35 @@ fn body(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
 
 // --- rail --------------------------------------------------------------------
 
-/// The rail: grouped pages, each a row of an icon and its label, on the kit's pressed fill when
-/// selected. Hand-rolled rather than `Button` rows because a rail reads as a list, not a row of
-/// centred buttons; the fills are the kit's own tokens, so it still behaves like one.
+/// The rail: the preference pages at the top, About pinned to the foot.
+///
+/// Each page is a row of an icon and its label, on the kit's pressed fill when selected.
+/// Hand-rolled rather than `Button` rows because a rail reads as a list, not a row of centred
+/// buttons; the fills are the kit's own tokens, so it still behaves like one.
 fn rail(s: &AppState, k: &Kit) -> El {
-    let mut rail = col()
+    let mut preferences = col().w_full().gap(2.0).child(
+        text("Preferences")
+            .font(type_::SECTION)
+            .color(k.c.text_faint)
+            .px(space::S2)
+            .h(20.0)
+            .align_y(Align::Center),
+    );
+    for tab in SettingsTab::PREFERENCES {
+        preferences = preferences.child(rail_item(s, k, tab));
+    }
+
+    col()
         .key("settings-rail")
         .w(RAIL_W)
         .h_full()
         .fill(k.c.bg_deep)
         .px(space::S3)
         .py(space::S3)
-        .gap(space::S3);
-    for (heading, tabs) in SettingsTab::GROUPS {
-        let mut group = col().w_full().gap(2.0).child(
-            text(heading)
-                .font(type_::SECTION)
-                .color(k.c.text_faint)
-                .px(space::S2)
-                .h(20.0)
-                .align_y(Align::Center),
-        );
-        for tab in tabs {
-            group = group.child(rail_item(s, k, *tab));
-        }
-        rail = rail.child(group);
-    }
-    rail
+        .child(preferences)
+        // One spacer, so About sits on the rail's baseline instead of floating under the pages.
+        .child(el().grow(1.0))
+        .child(rail_item(s, k, SettingsTab::About))
 }
 
 fn rail_item(s: &AppState, k: &Kit, tab: SettingsTab) -> El {

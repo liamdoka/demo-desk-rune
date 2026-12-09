@@ -53,19 +53,13 @@ impl SettingsTab {
         SettingsTab::About,
     ];
 
-    /// The rail's groups, in order: a heading and its pages, as OpenCode's settings rail
-    /// separates "Preferences" from "About".
-    pub const GROUPS: [(&'static str, &'static [SettingsTab]); 2] = [
-        (
-            "Preferences",
-            &[
-                SettingsTab::Appearance,
-                SettingsTab::Lyrics,
-                SettingsTab::Recording,
-                SettingsTab::Shortcuts,
-            ],
-        ),
-        ("About", &[SettingsTab::About]),
+    /// The rail's preference pages, under one heading. About is pinned to the foot of the rail
+    /// on its own: a second heading over a single row repeated the row's own label.
+    pub const PREFERENCES: [SettingsTab; 4] = [
+        SettingsTab::Appearance,
+        SettingsTab::Lyrics,
+        SettingsTab::Recording,
+        SettingsTab::Shortcuts,
     ];
 
     pub fn title(self) -> &'static str {

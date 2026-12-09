@@ -36,8 +36,10 @@ first, so their popovers have anchors and the console is visible.
 
 The layout follows OpenCode Desktop's settings screen (packages/app/src/settings):
 
-- **Rail** (224): grouped pages with a small tracked heading ("Preferences", "About"), each page a
-  28 pt row of a 14 pt icon and its label; the selected row takes the kit's pressed fill.
+- **Rail** (224): the preference pages under one small tracked "Preferences" heading, each a 28 pt
+  row of a 14 pt icon and its label; About sits on the rail's baseline below a flexible spacer, with
+  no heading of its own (it would only repeat the row). The selected row takes the kit's pressed
+  fill.
 - **Page header**: title (20 semibold) and a one-line description, sticky at the top of the
   scrolling content column (720 max width, 40 pt page inset).
 - **Sections**: a 13/600 heading over one card (`layer_01`, 8 pt radius, 0.5 pt ring, 20 pt inline
