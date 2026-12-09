@@ -1204,7 +1204,10 @@ mod tests {
         rt.click("toolbar-details");
         rt.frame(0.0);
 
-        assert_eq!(rt.state.details.name.text, "Half Light", "fields seed on open");
+        assert_eq!(
+            rt.state.details.name.text, "Half Light",
+            "fields seed on open"
+        );
         assert_eq!(rt.state.details.selected_key.as_deref(), Some("E"));
         assert_eq!(rt.state.details.bpm.text, "88");
 
@@ -1226,8 +1229,14 @@ mod tests {
         rt.click("more-details");
         rt.frame(0.0);
 
-        assert_eq!(rt.state.details.name.text, "Half Light", "fields seed on open");
-        assert_eq!(rt.state.details.notes.text, "Capo 3. Let the last line hang.");
+        assert_eq!(
+            rt.state.details.name.text, "Half Light",
+            "fields seed on open"
+        );
+        assert_eq!(
+            rt.state.details.notes.text,
+            "Capo 3. Let the last line hang."
+        );
 
         rt.click("details-done");
         rt.frame(0.0);
