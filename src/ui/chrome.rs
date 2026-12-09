@@ -421,6 +421,7 @@ pub fn error_banner(s: &AppState, k: &Kit) -> Option<El> {
         ),
         ErrorKind::PlaybackBounds => ("Can't play this trim".to_owned(), error.detail.clone()),
         ErrorKind::NothingToPlay => ("Nothing to play".to_owned(), error.detail.clone()),
+        ErrorKind::CaptureBusy => ("Stop the take first".to_owned(), error.detail.clone()),
         ErrorKind::MicInUse
         | ErrorKind::DiskFull
         | ErrorKind::CaptureEncode

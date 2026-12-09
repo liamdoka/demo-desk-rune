@@ -10,7 +10,9 @@ use crate::theme::{self, space, type_};
 use crate::ui::chrome;
 
 use super::super::machine::Review;
-use super::super::{TrimHandle, change_trim, delete_take, revert_review, save_review_version};
+use super::super::{
+    TrimHandle, change_trim, delete_take, locate_take, revert_review, save_review_version,
+};
 use super::{REVIEW_NAME, TRASH, TRIM_READOUT, record_key};
 
 // --- review -----------------------------------------------------------------
@@ -26,6 +28,9 @@ pub(super) fn review_card(s: &AppState, k: &Kit, review: &Review) -> El {
         .as_ref()
         .map(take_display_name)
         .unwrap_or_else(|| "Take".to_string());
+    if review.missing {
+        return missing_card(s, k, review, &name);
+    }
     let next = s.doc.song.as_ref().map(next_take_number).unwrap_or(1);
     let changed = review.changed();
 
@@ -87,6 +92,81 @@ pub(super) fn review_card(s: &AppState, k: &Kit, review: &Review) -> El {
                 .child(el().grow(1.0).a11y_hidden())
                 .child(record_key(s, k)),
         )
+}
+
+fn missing_card(s: &AppState, k: &Kit, review: &Review, name: &str) -> El {
+    let take_id = review.take_id;
+    col()
+        .key("console-missing")
+        .w_full()
+        .gap(space::S2)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(
+                    col()
+                        .gap(2.0)
+                        .child(
+                            text(name.to_string())
+                                .font(REVIEW_NAME)
+                                .color(k.c.text_base),
+                        )
+                        .child(
+                            text(copy::MISSING_FILE)
+                                .font(type_::META)
+                                .color(k.c.danger.fg),
+                        ),
+                )
+                .child(
+                    IconButton::new(&TRASH)
+                        .variant(IconButtonVariant::GhostDanger)
+                        .control_size(ControlSize::Small)
+                        .label(format!("Delete {name}"))
+                        .on_press(move |s: &mut AppState| delete_take(s, take_id))
+                        .build(k)
+                        .key("review-trash"),
+                ),
+        )
+        .child(chrome::card_surface(
+            k,
+            col()
+                .key("review-missing")
+                .gap(space::S2)
+                .child(
+                    text(copy::MISSING_AUDIO_HINT)
+                        .font(type_::META)
+                        .color(k.c.text_muted)
+                        .wrap(),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(space::S2)
+                        .center_y()
+                        .child(
+                            Button::new(copy::LOCATE_AUDIO)
+                                .variant(ButtonVariant::Outline)
+                                .control_size(ControlSize::Regular)
+                                .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+                                    locate_take(s, take_id, tx)
+                                })
+                                .build(k)
+                                .key("review-locate"),
+                        )
+                        .child(
+                            Button::new("Delete Take")
+                                .variant(ButtonVariant::Danger)
+                                .control_size(ControlSize::Regular)
+                                .on_press(move |s: &mut AppState| delete_take(s, take_id))
+                                .build(k)
+                                .key("review-delete"),
+                        )
+                        .child(el().grow(1.0).a11y_hidden()),
+                ),
+        ))
+        .child(row().w_full().justify_end().child(record_key(s, k)))
 }
 
 fn trim_card(s: &AppState, k: &Kit, review: &Review) -> El {

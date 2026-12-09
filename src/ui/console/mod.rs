@@ -91,6 +91,10 @@ pub struct Console {
     pub input_open: bool,
     /// The take whose ellipsis menu is open.
     pub menu_take: Option<TakeId>,
+    /// The take a confirm dialog will delete when accepted.
+    pub pending_delete_take: Option<TakeId>,
+    /// A row removal is being saved (its audio is not trashed until that save lands).
+    pub delete_in_flight: bool,
     /// The take row whose right-click menu is open (never the ellipsis popover: that one is
     /// anchored to its button, this one to the pointer).
     pub take_context: Option<TakeContext>,
@@ -123,6 +127,8 @@ impl Default for Console {
             bpm_edit: TextEdit::new("88"),
             input_open: false,
             menu_take: None,
+            pending_delete_take: None,
+            delete_in_flight: false,
             take_context: None,
             trim_handle: TrimHandle::Start,
             review_attempt: 0,
@@ -255,21 +261,8 @@ fn apply_one(s: &mut AppState, effect: Effect) {
         }
 
         Effect::RemoveTake { take_id } => {
-            let mut file = None;
-            if let Some(song) = s.doc.song.as_mut() {
-                file = trash_take(song, take_id);
-                s.console.pending_save = true;
-            }
-            if let Some(file) = file
-                && let Some(store) = s.console.store()
-                && let Some(song) = s.doc.song.as_ref()
-            {
-                // Refcounted: `None` means another version still owns the audio.
-                let _ = store.delete_take_file_if_unreferenced(song, &file);
-            }
-            if s.console.selected_take == Some(take_id) {
-                s.console.selected_take = None;
-            }
+            // Save the row removal first; the worker trashes the file only after that succeeds.
+            actions::remove_take_now(s, take_id);
         }
 
         Effect::SelectTake(take_id) => s.console.selected_take = take_id,
@@ -396,5 +389,7 @@ pub use scenes::*;
 
 // --- tests ------------------------------------------------------------------
 
+#[cfg(test)]
+mod regression_tests;
 #[cfg(test)]
 mod tests;

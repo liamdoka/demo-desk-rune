@@ -21,6 +21,10 @@ pub const BPM: &str = "BPM";
 pub const MIC_DENIED: &str = "Microphone blocked — Enable in System Settings > Privacy to record.";
 pub const OPEN_SETTINGS: &str = "Open Settings";
 pub const MISSING_FILE: &str = "Audio file missing";
+pub const LOCATE_AUDIO: &str = "Locate Audio…";
+pub const MISSING_AUDIO_HINT: &str = "The recording is not where this take expects it. Locate the file to repair the take, or delete the take.";
+pub const LIBRARY_LOAD_FAILED: &str = "The library didn't fully load";
+pub const RETRY: &str = "Retry";
 
 pub const UNTITLED_SONG: &str = "Untitled Song";
 pub const UNTITLED_SECTION: &str = "Untitled";
@@ -37,6 +41,8 @@ pub const EXPORT_SYNC_WARNING: &str = "Lyrics exported, but the destination coul
 pub const ANNOUNCE_RECORDING_STARTED: &str = "Recording started";
 pub const ANNOUNCE_RECORDING_STOPPED: &str = "Recording stopped";
 pub const ANNOUNCE_SONG_OPEN_BLOCKED: &str = "Finish or cancel the take before opening a song.";
+pub const ANNOUNCE_SETTINGS_OPEN_BLOCKED: &str =
+    "Finish or cancel the take before opening Settings.";
 pub const ANNOUNCE_TAKE_SAVED: &str = "Take saved";
 pub const ANNOUNCE_SAVE_FAILED: &str = "Could not save the song";
 pub const ARCHIVING_SONG: &str = "Archiving song…";

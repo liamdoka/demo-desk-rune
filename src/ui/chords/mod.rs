@@ -957,6 +957,11 @@ pub fn close_context(s: &mut AppState) -> bool {
 
 /// The keyboard map for a selected chip. Bare keys only; Command combinations stay in the menu.
 pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // Chips are a workspace surface and are unmounted on Settings. A leftover selection must not
+    // consume the screen's keys: Escape belongs to Done, not to an invisible deselect.
+    if s.screen == crate::app::Screen::Settings {
+        return false;
+    }
     if s.chords.editing.is_some() || s.chords.popover.is_some() {
         return false;
     }

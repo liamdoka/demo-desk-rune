@@ -212,22 +212,25 @@ fn toolbar(s: &AppState, k: &Kit) -> Toolbar {
                 .key("toolbar-add-chord"),
         )
         .trailing(
-            IconButton::new(&chrome::icons::MORE)
-                .variant(IconButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
-                .label(MORE_LABEL)
-                .help(MORE_LABEL)
-                .pressed(s.overlays.more.is_some())
-                .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
-                    if let Some(point) = tx.press_point() {
-                        s.overlays.more = Some(rune::PointerPress {
-                            x: point.window_x,
-                            y: point.window_y,
-                        });
-                    }
-                })
-                .build(k)
-                .key("toolbar-more"),
+            rune_kit::Menu::new(overlays::MORE_MENU)
+                .open(s.overlays.more)
+                .trigger(
+                    IconButton::new(&chrome::icons::MORE)
+                        .variant(IconButtonVariant::GhostMuted)
+                        .control_size(ControlSize::Small)
+                        .label(MORE_LABEL)
+                        .help(MORE_LABEL)
+                        .expanded(s.overlays.more)
+                        .on_press_tx(|s: &mut AppState, _tx: &mut Tx| {
+                            // The menu is anchored to this button by its element key, so a
+                            // keyboard or VoiceOver press opens it here too (no press point).
+                            s.overlays.more = true;
+                        })
+                        .build(k)
+                        .key("toolbar-more")
+                        .press_on_return(),
+                )
+                .build_trigger(k),
         )
 }
 

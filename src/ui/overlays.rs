@@ -11,7 +11,7 @@
 
 use std::ops::ControlFlow;
 
-use rune::{El, Tx, col, el, row, task, text};
+use rune::{El, Tx, col, row, task, text};
 use rune_kit::shell::PaneState;
 use rune_kit::{Button, ButtonVariant, Callout, ControlSize, Dialog, Kit, Popover, Toast};
 
@@ -29,6 +29,7 @@ pub enum OverlayKey {
     InputMix,
     ConfirmArchive,
     ConfirmDeleteSection,
+    ConfirmDeleteTake,
 }
 
 impl OverlayKey {
@@ -41,6 +42,7 @@ impl OverlayKey {
             Self::InputMix => "input-mix",
             Self::ConfirmArchive => "confirm-archive",
             Self::ConfirmDeleteSection => "confirm-delete-section",
+            Self::ConfirmDeleteTake => "confirm-delete-take",
         }
     }
 
@@ -53,6 +55,7 @@ impl OverlayKey {
             Self::AddChord => "toolbar-add-chord",
             Self::InputMix => "console-input",
             Self::ConfirmArchive | Self::ConfirmDeleteSection => "sidebar",
+            Self::ConfirmDeleteTake => "console",
         }
     }
 
@@ -65,12 +68,16 @@ impl OverlayKey {
             Self::InputMix => "Input & Mix",
             Self::ConfirmArchive => "Archive song?",
             Self::ConfirmDeleteSection => "Delete section?",
+            Self::ConfirmDeleteTake => "Delete take?",
         }
     }
 
     /// True for the confirms, which render as a modal [`Dialog`] rather than a popover.
     pub fn is_confirm(self) -> bool {
-        matches!(self, Self::ConfirmArchive | Self::ConfirmDeleteSection)
+        matches!(
+            self,
+            Self::ConfirmArchive | Self::ConfirmDeleteSection | Self::ConfirmDeleteTake
+        )
     }
 
     /// The popover surface's pinned `(width, padding)`, when the body is a fixed-width form.
@@ -90,7 +97,7 @@ impl OverlayKey {
     /// The confirm's primary button label.
     fn accept_label(self) -> &'static str {
         match self {
-            Self::ConfirmDeleteSection => "Delete",
+            Self::ConfirmDeleteSection | Self::ConfirmDeleteTake => "Delete",
             _ => "Archive",
         }
     }
@@ -99,10 +106,17 @@ impl OverlayKey {
     fn message(self) -> &'static str {
         match self {
             Self::ConfirmDeleteSection => "Its lyrics and chords are deleted with it.",
+            Self::ConfirmDeleteTake => {
+                "The audio moves to the Trash only after this song is saved."
+            }
             _ => "It leaves the library but stays on disk.",
         }
     }
 }
+
+/// The toolbar More menu's key. Its trigger anchor (`{key}-trigger`) wraps the toolbar button
+/// and the open surface is keyed `{key}-menu`.
+pub const MORE_MENU: &str = "toolbar-more";
 
 /// A toast waiting in the region.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -135,10 +149,9 @@ pub struct Overlays {
     pub sidebar_pane: PaneState,
     /// The 440 pt console pane (`400…460`).
     pub console_pane: PaneState,
-    /// The toolbar's More menu, open at this press point. A menu (not a popover) because it is
-    /// a list of commands with key equivalents, and the kit's menu owns keyboard navigation,
-    /// dismissal and focus return to the button.
-    pub more: Option<rune::PointerPress>,
+    /// The toolbar's More menu is open. The kit menu owns keyboard navigation, dismissal and
+    /// focus return to the button; this flag is only the open state.
+    pub more: bool,
     next_toast: u64,
 }
 
@@ -152,7 +165,7 @@ impl Default for Overlays {
             export_worker: None,
             sidebar_pane: PaneState::new(232.0).range(220.0, 320.0),
             console_pane: PaneState::new(440.0).range(400.0, 460.0),
-            more: None,
+            more: false,
             next_toast: 0,
         }
     }
@@ -378,22 +391,18 @@ pub fn layer(s: &AppState, k: &Kit) -> Vec<El> {
 /// command (⌘E) and belongs in the overflow, leaving Add Chord as the toolbar's only primary
 /// action.
 fn more_menu(s: &AppState, k: &Kit) -> Vec<El> {
-    let Some(point) = s.overlays.more else {
+    if !s.overlays.more {
         return Vec::new();
-    };
-    let trigger = el()
-        .key("more-trigger")
-        .absolute(point.x, point.y)
-        .size(0.0, 0.0)
-        .a11y_hidden();
-    let menu = rune_kit::context_menu("more-menu", trigger, Some(point))
-        .on_close(|s: &mut AppState| s.overlays.more = None)
+    }
+    let menu = rune_kit::Menu::new(MORE_MENU)
+        .open(true)
+        .on_close(|s: &mut AppState| s.overlays.more = false)
         .item(
             rune_kit::MenuItem::new("Export Lyrics…")
                 .key("more-export")
                 .shortcut("⌘E")
                 .on_select_tx(|s: &mut AppState, tx: &mut rune::Tx| {
-                    s.overlays.more = None;
+                    s.overlays.more = false;
                     crate::actions::export_lyrics(s, tx);
                 }),
         )
@@ -404,7 +413,7 @@ fn more_menu(s: &AppState, k: &Kit) -> Vec<El> {
                 // Same action as the toolbar title and ⌘I, so the fields are seeded on open
                 // (#30).
                 .on_select_tx(|s: &mut AppState, tx: &mut rune::Tx| {
-                    s.overlays.more = None;
+                    s.overlays.more = false;
                     crate::actions::song_details(s, tx);
                 }),
         )
@@ -413,9 +422,9 @@ fn more_menu(s: &AppState, k: &Kit) -> Vec<El> {
             rune_kit::MenuItem::new("Settings…")
                 .key("more-settings")
                 .shortcut("⌘,")
-                .on_select(|s: &mut AppState| {
-                    s.overlays.more = None;
-                    crate::ui::settings::open(s);
+                .on_select_tx(|s: &mut AppState, tx: &mut rune::Tx| {
+                    s.overlays.more = false;
+                    crate::actions::open_settings(s, tx);
                 }),
         );
     let mut layer = Vec::new();
@@ -448,6 +457,9 @@ pub fn accept(s: &mut AppState, tx: &mut Tx, key: OverlayKey) {
         }
         OverlayKey::ConfirmDeleteSection => {
             crate::ui::details::delete_pending_section(s);
+        }
+        OverlayKey::ConfirmDeleteTake => {
+            crate::ui::console::confirm_delete_take(s, tx);
         }
         _ => {}
     }

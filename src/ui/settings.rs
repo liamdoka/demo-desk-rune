@@ -24,11 +24,39 @@ const CONTENT_W: f32 = 720.0;
 /// Horizontal inset of the page inside the content column.
 const PAGE_PAD: f32 = 40.0;
 
-/// Open Settings (⌘,). The sheet and the console keep their state; the screen replaces the
-/// workspace until Done.
-pub fn open(s: &mut AppState) {
+/// Open Settings (⌘,). The sheet and the console keep their document state; the screen replaces
+/// the workspace until Done.
+///
+/// A live take owns the console: its only visible stop control and levels are in the workspace,
+/// so opening Settings then would hide them. Like Focus Mode, entering is refused while capture
+/// is in flight (starting, recording or finishing), announcing why. Returns whether the screen
+/// opened.
+pub fn open(s: &mut AppState, tx: &mut rune::Tx) -> bool {
+    if s.console.capture.attempt().is_some() {
+        tx.announce(
+            crate::copy::ANNOUNCE_SETTINGS_OPEN_BLOCKED,
+            rune::LiveRegion::Polite,
+        );
+        return false;
+    }
+    clear_workspace_transients(s);
     s.screen = Screen::Settings;
+    true
+}
+
+/// Close the workspace's menu/popover/selection transients before its panes unmount.
+///
+/// These have key handlers of their own (Esc, row menus, chord chips) and are not visible on the
+/// Settings screen. Leaving them set made the first Esc in Settings dismiss an invisible surface
+/// instead of pressing Done (#48).
+fn clear_workspace_transients(s: &mut AppState) {
     s.overlays.close();
+    s.overlays.more = false;
+    s.library.menu = None;
+    s.console.input_open = false;
+    s.console.menu_take = None;
+    s.console.take_context = None;
+    s.chords.selected = None;
 }
 
 pub fn close(s: &mut AppState) {
@@ -834,6 +862,41 @@ mod tests {
         assert!(
             rt.find("workspace").is_some(),
             "Done restores the workspace"
+        );
+        assert!(rt.find("settings-screen").is_none());
+    }
+
+    #[test]
+    fn settings_is_refused_while_a_take_is_recording() {
+        let capture = crate::ui::console::Capture::Recording {
+            attempt: 4,
+            started: 0.0,
+            take_number: 1,
+            target: uuid::Uuid::nil(),
+            plan: crate::ui::console::TakePlan {
+                song: uuid::Uuid::nil(),
+                section: uuid::Uuid::nil(),
+                section_title: "Verse".to_owned(),
+                number: 1,
+                file: "Takes/Take_1_recording.m4a".to_owned(),
+                created_at: "2026-12-09T12:00:00Z".to_owned(),
+            },
+        };
+        let mut s = AppState::default();
+        s.console.capture = capture.clone();
+        let mut rt = runtime(s);
+
+        rt.update(crate::actions::open_settings);
+        rt.frame(0.0);
+
+        assert_eq!(
+            rt.state.screen,
+            Screen::Workspace,
+            "the console stays visible"
+        );
+        assert_eq!(
+            rt.state.console.capture, capture,
+            "the take's state is unchanged"
         );
         assert!(rt.find("settings-screen").is_none());
     }

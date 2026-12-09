@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::domain::{SCHEMA, Song};
+
 use super::StoreError;
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
@@ -30,6 +32,22 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, StoreError> {
         Err(source) => return Err(StoreError::io(path, source)),
     };
     serde_json::from_slice(&bytes).map_err(|source| StoreError::json(path, source))
+}
+
+/// Read one `song.json`, enforcing the schema floor.
+///
+/// Every document read goes through here: [`super::Store::load`], the launch scan and the sweep.
+/// A future schema is a typed error, never a partial read, and the file is never rewritten.
+pub fn read_song(path: &Path) -> Result<Song, StoreError> {
+    let song: Song = read_json(path)?;
+    if song.schema > SCHEMA {
+        return Err(StoreError::FutureSchema {
+            path: path.to_path_buf(),
+            found: song.schema,
+            supported: SCHEMA,
+        });
+    }
+    Ok(song)
 }
 
 /// Encode `value` and write it atomically to `path`.
@@ -118,6 +136,30 @@ fn replace_file(path: &Path, temp: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(temp);
     }
     result
+}
+
+/// Copy `source` to `path` through the same temp → flush → sync → rename path as a document.
+///
+/// Used by Locate Audio to repair a take that points at a missing file. The destination is
+/// replaced only after the complete copy has reached the disk.
+pub fn copy_file_atomic(source: &Path, path: &Path) -> Result<(), StoreError> {
+    let dir = parent_dir(path);
+    ensure_dir(dir)?;
+    let temp = temp_path(path);
+    let result = (|| -> io::Result<()> {
+        let mut input = File::open(source)?;
+        let mut output = File::create_new(&temp)?;
+        io::copy(&mut input, &mut output)?;
+        output.flush()?;
+        output.sync_all()?;
+        drop(output);
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result.map_err(|source| StoreError::io(path, source))?;
+    sync_dir(dir).map_err(|source| StoreError::io(path, source))
 }
 
 /// Remove a file, tolerating "already gone".

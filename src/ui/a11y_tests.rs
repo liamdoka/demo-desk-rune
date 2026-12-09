@@ -6,7 +6,7 @@
 
 #[cfg(test)]
 mod tests {
-    use rune::{Env, FakeMicrophone, Runtime};
+    use rune::{Env, FakeMicrophone, Key, KeyEvent, Mods, Runtime};
     use serde_json::Value;
 
     use crate::app::AppState;
@@ -16,7 +16,7 @@ mod tests {
     use crate::testsupport::TempRoot;
     use crate::ui::{console, library, sheet};
 
-    fn tree(state: AppState) -> Value {
+    fn runtime(state: AppState) -> Runtime<AppState> {
         let mut rt = Runtime::new(
             state,
             crate::ui::shell::view,
@@ -27,6 +27,11 @@ mod tests {
             },
         );
         rt.frame(0.0);
+        rt
+    }
+
+    fn tree(state: AppState) -> Value {
+        let rt = runtime(state);
         // The typed tree and its JSON dump are the same data; assert the typed one is non-empty
         // here and read the JSON (role/name/range) below.
         assert!(
@@ -95,6 +100,149 @@ mod tests {
         assert!(
             search.is_some_and(|node| node["role"] == "text-input"),
             "the search field is a labelled text input"
+        );
+    }
+
+    #[test]
+    fn row_overflow_and_toolbar_more_open_from_the_keyboard_and_return_focus() {
+        fn press(rt: &mut Runtime<AppState>, key: Key) {
+            rt.key(KeyEvent {
+                key,
+                mods: Mods::default(),
+            });
+            rt.frame(0.0);
+        }
+
+        fn tab_to(rt: &mut Runtime<AppState>, key: &str, limit: usize) {
+            for _ in 0..limit {
+                press(rt, Key::Tab);
+                if rt.presented_focus_key() == Some(key) {
+                    return;
+                }
+            }
+            panic!(
+                "Tab never reached {key}; focus is {:?}",
+                rt.presented_focus_key()
+            );
+        }
+
+        // The row's overflow control: Space opens the same menu a secondary press raises, in
+        // the tree, and Escape hands focus back to the button.
+        let mut s = AppState::default();
+        library::scene_library(&mut s);
+        let id = s.library.songs[0].id;
+        let overflow = format!("song-{id}-menu");
+        let mut rt = runtime(s);
+        tab_to(&mut rt, &overflow, 160);
+        press(&mut rt, Key::Text(" ".to_owned()));
+
+        let tree = rt.accessibility_json();
+        let menu = node(&tree, &format!("library-song-context-{id}-menu"))
+            .unwrap_or_else(|| panic!("the keyboard-opened song menu is in the tree"));
+        assert_eq!(menu["role"], "menu");
+        let rename = node(&tree, "song-context-rename").expect("Rename is in the menu");
+        assert_eq!(rename["role"], "menu-item");
+        assert_eq!(name(rename), "Rename…");
+        assert!(
+            rt.state.library.menu.is_some(),
+            "Space opened the menu from the overflow button"
+        );
+
+        press(&mut rt, Key::Escape);
+        assert!(
+            rt.state.library.menu.is_none(),
+            "Escape closed the row menu"
+        );
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some(overflow.as_str()),
+            "focus returns to the row's overflow button"
+        );
+
+        // Return is the other activation key for the same trigger.
+        press(&mut rt, Key::Enter);
+        assert!(
+            rt.state.library.menu.is_some(),
+            "Return opens the row menu from the overflow button"
+        );
+        press(&mut rt, Key::Escape);
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some(overflow.as_str()),
+            "focus returns after the Return-opened menu closes"
+        );
+
+        // The assistive-technology path: an AccessKit press on the button carries no press
+        // point either, and opens the same trigger-anchored menu.
+        assert!(
+            rt.accessibility_action(&overflow, rune::accesskit::Action::Click, None),
+            "the overflow button accepts an assistive-technology press"
+        );
+        rt.frame(0.0);
+        assert!(
+            rt.state.library.menu.is_some(),
+            "the assistive-technology press opened the row menu"
+        );
+        press(&mut rt, Key::Escape);
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some(overflow.as_str()),
+            "focus returns after the assistive-technology-opened menu closes"
+        );
+
+        // The toolbar's More control: Return does the same, and its menu also returns focus.
+        let mut s = AppState::default();
+        library::scene_library(&mut s);
+        let mut rt = runtime(s);
+        tab_to(&mut rt, "toolbar-more", 160);
+        press(&mut rt, Key::Enter);
+
+        let tree = rt.accessibility_json();
+        let menu = node(&tree, "toolbar-more-menu").expect("the More menu is in the tree");
+        assert_eq!(menu["role"], "menu");
+        let export = node(&tree, "more-export").expect("Export is in the menu");
+        assert_eq!(export["role"], "menu-item");
+        assert!(
+            rt.state.overlays.more,
+            "Return opened the menu from the toolbar button"
+        );
+
+        press(&mut rt, Key::Escape);
+        assert!(!rt.state.overlays.more, "Escape closed the More menu");
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some("toolbar-more"),
+            "focus returns to the toolbar More button"
+        );
+
+        // Space is the other activation key for More.
+        press(&mut rt, Key::Text(" ".to_owned()));
+        assert!(
+            rt.state.overlays.more,
+            "Space opens the More menu from the toolbar button"
+        );
+        press(&mut rt, Key::Escape);
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some("toolbar-more"),
+            "focus returns after the Space-opened menu closes"
+        );
+
+        // And an assistive-technology press on More, which likewise has no press point.
+        assert!(
+            rt.accessibility_action("toolbar-more", rune::accesskit::Action::Click, None),
+            "the toolbar More button accepts an assistive-technology press"
+        );
+        rt.frame(0.0);
+        assert!(
+            rt.state.overlays.more,
+            "the assistive-technology press opened the More menu"
+        );
+        press(&mut rt, Key::Escape);
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some("toolbar-more"),
+            "focus returns after the assistive-technology-opened More menu closes"
         );
     }
 

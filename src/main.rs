@@ -47,6 +47,10 @@ const SCENES: &[Scene] = &[
     ("empty", ui::library::scene_empty),
     ("library", ui::library::scene_library),
     ("library-archived", ui::library::scene_library_archived),
+    (
+        "library-launch-error",
+        ui::library::scene_library_launch_error,
+    ),
     ("sheet", ui::sheet::scene_sheet),
     ("sheet-empty", ui::sheet::scene_sheet_empty),
     ("sheet-long", ui::sheet::scene_sheet_long),
@@ -58,6 +62,7 @@ const SCENES: &[Scene] = &[
     ("console-armed", ui::console::scene_armed),
     ("console-recording", ui::console::scene_recording),
     ("console-review", ui::console::scene_review),
+    ("console-missing", ui::console::scene_missing_review),
     ("details", ui::details::scene_details),
     ("focus", |s| {
         ui::library::scene_empty(s);
@@ -68,7 +73,7 @@ const SCENES: &[Scene] = &[
         s.appearance = rune::ColorScheme::Light;
     }),
     ("settings-light", |s| {
-        crate::ui::settings::open(s);
+        let _ = crate::ui::settings::open(s, &mut rune::Tx::default());
         s.appearance = rune::ColorScheme::Light;
         s.settings_tab = crate::app::SettingsTab::Lyrics;
     }),
@@ -86,28 +91,30 @@ const SCENES: &[Scene] = &[
         s.appearance = rune::ColorScheme::Light;
     }),
     ("settings-tokyonight", |s| {
-        crate::ui::settings::open(s);
+        let _ = crate::ui::settings::open(s, &mut rune::Tx::default());
         s.theme = crate::schemes::index("tokyonight");
     }),
     ("more-menu", |s| {
         ui::sheet::scene_sheet(s);
-        s.overlays.more = Some(rune::PointerPress { x: 1128.0, y: 27.0 });
+        s.overlays.more = true;
     }),
-    ("settings", |s| crate::ui::settings::open(s)),
+    ("settings", |s| {
+        let _ = crate::ui::settings::open(s, &mut rune::Tx::default());
+    }),
     ("settings-lyrics", |s| {
-        crate::ui::settings::open(s);
+        let _ = crate::ui::settings::open(s, &mut rune::Tx::default());
         s.settings_tab = crate::app::SettingsTab::Lyrics;
     }),
     ("settings-recording", |s| {
-        crate::ui::settings::open(s);
+        let _ = crate::ui::settings::open(s, &mut rune::Tx::default());
         s.settings_tab = crate::app::SettingsTab::Recording;
     }),
     ("settings-shortcuts", |s| {
-        crate::ui::settings::open(s);
+        let _ = crate::ui::settings::open(s, &mut rune::Tx::default());
         s.settings_tab = crate::app::SettingsTab::Shortcuts;
     }),
     ("settings-about", |s| {
-        crate::ui::settings::open(s);
+        let _ = crate::ui::settings::open(s, &mut rune::Tx::default());
         s.settings_tab = crate::app::SettingsTab::About;
     }),
     ("error-mic-denied", ui::console::scene_error_mic),

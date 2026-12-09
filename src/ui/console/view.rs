@@ -510,6 +510,9 @@ fn transport(s: &AppState, k: &Kit) -> El {
     let progress = s.audio.playback.progress();
     let duration = s.audio.playback.duration();
     let elapsed = s.audio.playback.elapsed();
+    // A take owns the output (Starting/Recording/Finishing). Disable the strip's control as well
+    // as guarding the action, so the button cannot invite a second audio path (#38).
+    let capture_in_progress = s.console.capture.attempt().is_some();
 
     let mut body = row()
         .key("strip")
@@ -523,6 +526,7 @@ fn transport(s: &AppState, k: &Kit) -> El {
                 .variant(IconButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
                 .label(if playing { PAUSE_LABEL } else { PLAY_LABEL })
+                .disabled(capture_in_progress)
                 .on_press_tx(crate::actions::toggle_playback)
                 .build(k)
                 .key("strip-play"),
@@ -659,6 +663,7 @@ fn failure(s: &AppState, k: &Kit) -> Option<El> {
         ),
         ErrorKind::PlaybackBounds => ("Can't play this trim".to_string(), error.detail.clone()),
         ErrorKind::NothingToPlay => ("Nothing to play".to_string(), error.detail.clone()),
+        ErrorKind::CaptureBusy => ("Stop the take first".to_string(), error.detail.clone()),
         ErrorKind::Store => ("Could not save the take".to_string(), error.detail.clone()),
         ErrorKind::Export => ("Export failed".to_string(), error.detail.clone()),
     };

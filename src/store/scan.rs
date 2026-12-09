@@ -77,7 +77,7 @@ pub fn scan_report(root: &Path) -> Result<ScanReport, StoreError> {
             continue;
         };
         let path = entry.path().join(paths::SONG_FILE);
-        match write::read_json::<Song>(&path) {
+        match write::read_song(&path) {
             Ok(song) if song.id == id => report.songs.push(summary(&song)),
             Ok(song) => report.skipped.push(ScanProblem {
                 path,

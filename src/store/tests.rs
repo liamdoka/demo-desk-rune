@@ -14,7 +14,7 @@ use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::domain::{
-    Chord, Line, SectionKind, Song, SongId, Take, TakeId, format_timestamp, parse_timestamp,
+    Chord, Line, SCHEMA, SectionKind, Song, SongId, Take, TakeId, format_timestamp, parse_timestamp,
 };
 use crate::testsupport::TempRoot;
 
@@ -203,6 +203,53 @@ fn scan_of_a_missing_root_is_empty_not_an_error() {
     let store = store_for(&temp);
     assert!(ok(store.scan()).is_empty());
     assert_eq!(ok(store.scan_report()).skipped, Vec::new());
+}
+
+#[test]
+fn future_schema_is_rejected_by_load_scan_and_sweep_without_rewriting() {
+    let temp = TempRoot::new("store-future-schema");
+    let store = store_for(&temp);
+    let id = uid(15);
+    let mut future = sample_song(id, "From the future", at(1_700_000_000));
+    future.schema = SCHEMA + 1;
+    let path = store.song_file(id);
+    let bytes = serde_json::to_vec(&future).expect("encode future document");
+    write_file(&path, &bytes);
+
+    let error = store.load(id).expect_err("a future document must not load");
+    assert!(
+        matches!(
+            error,
+            StoreError::FutureSchema { found, supported, .. }
+                if found == SCHEMA + 1 && supported == SCHEMA
+        ),
+        "{error:?}"
+    );
+    assert_eq!(read_file(&path), bytes, "load never rewrites the document");
+
+    let report = ok(store.scan_report());
+    assert!(report.songs.is_empty(), "{:?}", report.songs);
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|problem| problem.reason.contains("newer version of Demo Desk")),
+        "{:?}",
+        report.skipped
+    );
+    assert_eq!(read_file(&path), bytes, "scan never rewrites the document");
+
+    let sweep = store.sweep_at(at(1_800_000_000));
+    assert_eq!(sweep.songs_scanned, 0);
+    assert!(
+        sweep
+            .problems
+            .iter()
+            .any(|problem| problem.contains("newer version of Demo Desk")),
+        "{:?}",
+        sweep.problems
+    );
+    assert_eq!(read_file(&path), bytes, "sweep never rewrites the document");
 }
 
 #[test]
@@ -791,6 +838,48 @@ fn migrate_is_idempotent() {
         })
         .unwrap_or_default();
     assert_eq!(backups, 1);
+}
+
+#[test]
+fn migrate_retry_skips_existing_documents_and_finishes_a_partial_import() {
+    let temp = TempRoot::new("store-migrate-retry");
+    let store = store_for(&temp);
+    build_fixture(&store);
+
+    let first = ok(store.migrate());
+    assert_eq!(first.songs_imported, 2, "{first:?}");
+    let marker = temp.path().join(paths::MIGRATION_MARKER);
+    assert!(marker.is_file());
+
+    // A crash after writing documents but before the marker leaves them behind. One song is
+    // edited after the first attempt; one was never written and must still be imported.
+    fs::remove_file(&marker).expect("remove marker to simulate a partial import");
+    fs::remove_dir_all(store.song_dir(song_b_id())).expect("drop the unfinished song");
+    let mut edited = ok(store.load(song_a_id()));
+    edited.name = "Edited before retry".to_string();
+    ok(store.save(&edited));
+    let document = store.song_file(song_a_id());
+    let before = read_file(&document);
+
+    let second = ok(store.migrate());
+
+    assert_eq!(second.songs_skipped, 1, "{second:?}");
+    assert_eq!(second.songs_imported, 1, "{second:?}");
+    assert_eq!(second.takes_imported, 1, "{second:?}");
+    assert_eq!(
+        read_file(&document),
+        before,
+        "a retry must not overwrite an existing song.json"
+    );
+    assert_eq!(ok(store.load(song_a_id())).name, "Edited before retry");
+    assert!(
+        store.song_file(song_b_id()).is_file(),
+        "the missing song imports"
+    );
+    assert!(
+        marker.is_file(),
+        "the marker is written after the retry finishes"
+    );
 }
 
 #[test]

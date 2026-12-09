@@ -58,6 +58,13 @@ pub enum StoreError {
         path: PathBuf,
         source: serde_json::Error,
     },
+    /// A document written by a newer build. Reading it would silently discard the semantics that
+    /// version added, so every load and scan path refuses it and leaves the bytes untouched.
+    FutureSchema {
+        path: PathBuf,
+        found: u32,
+        supported: u32,
+    },
     /// A document or take path that is malformed, not a transport failure.
     Corrupt {
         path: PathBuf,
@@ -106,6 +113,16 @@ impl fmt::Display for StoreError {
             Self::Json { path, source } => {
                 write!(formatter, "{}: invalid document ({source})", path.display())
             }
+            Self::FutureSchema {
+                path,
+                found,
+                supported,
+            } => write!(
+                formatter,
+                "{}: document schema {found} is newer than this build supports ({supported}); \
+                 it was written by a newer version of Demo Desk",
+                path.display()
+            ),
             Self::Corrupt { path, reason } => write!(formatter, "{}: {reason}", path.display()),
             Self::Migration { path, reason } => {
                 write!(formatter, "migration from {}: {reason}", path.display())
@@ -249,7 +266,7 @@ impl Store {
     /// memory only; the file is not rewritten).
     pub fn load(&self, id: SongId) -> Result<Song, StoreError> {
         let path = paths::song_file(&self.root, id);
-        let mut song: Song = write::read_json(&path)?;
+        let mut song: Song = write::read_song(&path)?;
         if song.id != id {
             return Err(StoreError::Corrupt {
                 path,
@@ -307,6 +324,21 @@ impl Store {
             write::trash(&path)?;
         }
         Ok(())
+    }
+
+    /// Put a located file back at the row's stored relative path.
+    ///
+    /// The row keeps its `file` string, so every version that shares the recording is repaired by
+    /// one locate. Call on a worker; this copies the audio but never rewrites `song.json`.
+    pub fn restore_take_file(
+        &self,
+        id: SongId,
+        file: &str,
+        source: &Path,
+    ) -> Result<(), StoreError> {
+        let relative = paths::relative_file(file)?;
+        let destination = self.song_dir(id).join(relative);
+        write::copy_file_atomic(source, &destination)
     }
 
     /// Drop takes whose audio file is missing **from this projection only**.

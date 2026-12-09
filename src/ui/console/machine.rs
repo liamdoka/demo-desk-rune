@@ -55,6 +55,9 @@ pub struct Review {
     pub duration: f64,
     /// 160 normalised bars for the trim card.
     pub peaks: Vec<f32>,
+    /// The row's audio file is gone. Review shows recovery (Locate / Delete) instead of the trim
+    /// card, and Save as Take is blocked: there is no file to version.
+    pub missing: bool,
 }
 
 impl Review {
@@ -69,7 +72,16 @@ impl Review {
             saved_version: false,
             duration,
             peaks,
+            missing: false,
         }
+    }
+
+    /// A review whose audio file is gone. The trim values are retained so the recovery surface can
+    /// still name the row, but nothing here can version a file that does not exist.
+    pub fn missing(take_id: TakeId, start: f64, end: f64, duration: f64) -> Self {
+        let mut review = Self::new(take_id, start, end, duration, Vec::new());
+        review.missing = true;
+        review
     }
 
     /// The buttons stay disabled inside the 0.01 s tolerance (a drag that returns to its start is
@@ -194,6 +206,8 @@ pub enum Event {
         end: f64,
         duration: f64,
         peaks: Vec<f32>,
+        /// The store still has the row but its audio file is missing.
+        missing: bool,
     },
     /// Dismiss the inline failure callout.
     DismissFailed,
@@ -392,6 +406,10 @@ pub fn step(state: &mut Capture, event: Event) -> Vec<Effect> {
         }
 
         (Capture::Review(review), Event::TrimChanged { start, end }) => {
+            if review.missing {
+                // Nothing to trim: the file the trim would describe is not there.
+                return Vec::new();
+            }
             let (start, end) = crate::domain::clamp_trim(start, end, review.duration);
             let mut next = review;
             next.draft_start = snap(start);
@@ -407,7 +425,7 @@ pub fn step(state: &mut Capture, event: Event) -> Vec<Effect> {
         }
 
         (Capture::Review(review), Event::SaveVersion { new_id }) => {
-            if !review.changed() {
+            if review.missing || !review.changed() {
                 return Vec::new();
             }
             let old_id = review.take_id;
@@ -461,10 +479,15 @@ pub fn step(state: &mut Capture, event: Event) -> Vec<Effect> {
                 end,
                 duration,
                 peaks,
+                missing,
             },
         ) => {
             // A row click cannot interrupt an in-flight take; the recording owns the console.
-            let review = Review::new(take_id, start, end, duration, peaks);
+            let review = if missing {
+                Review::missing(take_id, start, end, duration)
+            } else {
+                Review::new(take_id, start, end, duration, peaks)
+            };
             *state = Capture::Review(review);
             vec![Effect::SelectTake(Some(take_id))]
         }

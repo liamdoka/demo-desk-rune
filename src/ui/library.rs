@@ -19,7 +19,8 @@ use std::sync::atomic::AtomicBool;
 use rune::{Cx, El, Icon, Key, PointerPress, TextEdit, Tx, col, el, row, text};
 use rune_kit::shell::{Sidebar, SidebarRow};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, MenuItem, TextInput,
+    Button, ButtonVariant, Callout, ControlSize, IconButton, IconButtonVariant, Kit, Menu,
+    MenuItem, TextInput,
 };
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -29,7 +30,7 @@ use crate::copy;
 use crate::domain::{
     Section, SectionId, Song, SongId, Timestamp, format_timestamp, parse_timestamp, relative_date,
 };
-use crate::store::{SongSummary, Store, StoreError};
+use crate::store::{MigrationReport, ScanProblem, SongSummary, Store, StoreError, SweepReport};
 use crate::theme::{self, metrics, space};
 use crate::ui::chrome;
 use crate::ui::overlays::OverlayKey;
@@ -38,6 +39,8 @@ use crate::ui::{save, sheet};
 #[path = "library/archive.rs"]
 mod archive;
 use archive::{ArchiveWrite, archive_song};
+
+mod launch;
 
 // Copy not yet promoted to `copy.rs` (that file is shared; the shell keeps the same TODO shape).
 const SEARCH_PLACEHOLDER: &str = "Search songs";
@@ -76,13 +79,49 @@ pub enum RowTarget {
     Section { song: SongId, section: SectionId },
 }
 
-/// A context menu opened by a secondary press on a sidebar row: which menu, which row, and the
-/// window point the press landed on. Exactly one is open at a time (the field holds one value).
+/// How a row menu is anchored. The overflow button opens from its element key so keyboard and
+/// assistive-technology activation land on the button; a secondary press may fall back to the
+/// window point it landed on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RowMenuAnchor {
+    Trigger,
+    Point(PointerPress),
+}
+
+/// A context menu opened from a sidebar row: which menu, which row, and where it is anchored.
+/// Exactly one is open at a time (the field holds one value).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RowMenu {
     pub menu: &'static str,
     pub target: RowTarget,
-    pub point: PointerPress,
+    pub anchor: RowMenuAnchor,
+}
+
+/// The menu's own key. It also names the overflow button's trigger anchor (`{key}-trigger`).
+fn row_menu_key(menu: &'static str, target: RowTarget) -> String {
+    match target {
+        RowTarget::Song(id) => format!("{menu}-{id}"),
+        RowTarget::Section { section, .. } => format!("{menu}-{section}"),
+    }
+}
+
+/// The launch pipeline's last outcome: the reports it produced and every visible failure.
+///
+/// A failed import or sweep does not stop the scan: the library still opens with whatever songs
+/// are readable. The sidebar turns a non-empty [`failure`](launch::failure) into a callout with
+/// Retry, and a retry is safe because the import skips documents already on disk.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LaunchHealth {
+    /// The one-time SwiftData import report from the last launch attempt.
+    pub migration: Option<MigrationReport>,
+    /// Why the import failed. The source and backup are left untouched, so Retry is safe.
+    pub migration_error: Option<String>,
+    /// The launch sweep's result, including any housekeeping problems.
+    pub sweep: Option<SweepReport>,
+    /// Documents the scan could not read (corrupt, or written by a newer schema).
+    pub skipped: Vec<ScanProblem>,
+    /// A store failure that stopped the scan.
+    pub error: Option<String>,
 }
 
 /// What the sidebar renders from.
@@ -111,6 +150,8 @@ pub struct Library {
     pub scanning: bool,
     /// Generation fence for the in-flight scan (engineering standard 14).
     pub generation: u64,
+    /// Import, sweep and scan reports from the last launch attempt, plus any failure to show.
+    pub launch: LaunchHealth,
 }
 
 impl Default for Library {
@@ -128,6 +169,7 @@ impl Default for Library {
             loaded: false,
             scanning: false,
             generation: 0,
+            launch: LaunchHealth::default(),
         }
     }
 }
@@ -143,23 +185,25 @@ impl Library {
     /// The shell's sidebar body. The free [`view`] is the same entry point.
     pub fn view(&self, s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
         let scale = cx.env().scale;
+        let failure = launch::failure(&self.launch);
 
-        // No songs at all: the shared empty state (search has nothing to filter).
+        // No songs at all: the shared empty state (search has nothing to filter). A failed launch
+        // keeps its callout above the empty state so the failure is never silent.
         if self.songs.is_empty() {
-            return col()
-                .key("library")
-                .w_full()
-                .h_full()
-                .child(chrome::empty_state(
-                    k,
-                    chrome::EmptyState {
-                        key: "library-empty",
-                        icon: Some(&chrome::icons::SONG),
-                        title: copy::EMPTY_LIBRARY_TITLE,
-                        hint: copy::EMPTY_LIBRARY_HINT,
-                        action: Some(new_song_button(k)),
-                    },
-                ));
+            let mut empty = col().key("library").w_full().h_full();
+            if let Some(detail) = &failure {
+                empty = empty.child(launch_callout(k, detail));
+            }
+            return empty.child(chrome::empty_state(
+                k,
+                chrome::EmptyState {
+                    key: "library-empty",
+                    icon: Some(&chrome::icons::SONG),
+                    title: copy::EMPTY_LIBRARY_TITLE,
+                    hint: copy::EMPTY_LIBRARY_HINT,
+                    action: Some(new_song_button(k)),
+                },
+            ));
         }
 
         let visible = self.filtered();
@@ -171,8 +215,11 @@ impl Library {
             .header_gap(space::S1)
             .header_padding(space::S2, space::S2)
             .row_gap(ROW_GAP)
-            .header(search_field(self, k))
-            .header(songs_header(k, visible.len()));
+            .header(search_field(self, k));
+        if let Some(detail) = &failure {
+            sidebar = sidebar.header(launch_callout(k, detail));
+        }
+        let mut sidebar = sidebar.header(songs_header(k, visible.len()));
 
         for summary in &visible {
             sidebar = sidebar.child(song_row(self, k, summary, selected));
@@ -234,16 +281,13 @@ pub fn layer(s: &AppState, k: &Kit) -> Vec<El> {
         return Vec::new();
     }
 
-    let trigger = el()
-        .key(format!("{}-trigger", menu.menu))
-        .absolute(menu.point.x, menu.point.y)
-        .size(0.0, 0.0)
-        .a11y_hidden();
-    let mut builder = rune_kit::context_menu(menu.menu, trigger, Some(menu.point)).on_close(
-        |s: &mut AppState| {
-            s.library.menu = None;
-        },
-    );
+    let key = row_menu_key(menu.menu, menu.target);
+    let mut builder = Menu::new(key).open(true).on_close(|s: &mut AppState| {
+        s.library.menu = None;
+    });
+    if let RowMenuAnchor::Point(point) = menu.anchor {
+        builder = builder.at(point.x, point.y);
+    }
     match menu.target {
         RowTarget::Song(id) => {
             builder = builder
@@ -320,86 +364,14 @@ fn selected_song(s: &AppState) -> Option<SongId> {
 ///
 /// Call it from `AppSpec::poll`; it returns whether it started a scan (so `poll` can report a
 /// visible change). No handle (tests, scenes) is a cheap no-op.
-pub fn ensure_loaded(s: &mut AppState, _tx: &mut Tx) -> bool {
-    if s.library.loaded || s.library.scanning {
-        return false;
-    }
-    let Some(handle) = s.handle.clone() else {
-        return false;
-    };
+pub fn ensure_loaded(s: &mut AppState, tx: &mut Tx) -> bool {
+    launch::ensure_loaded(s, tx)
+}
 
-    s.library.scanning = true;
-    s.library.generation = s.library.generation.wrapping_add(1);
-    let generation = s.library.generation;
-
-    let spawned = rune::task::spawn("library-scan", move || {
-        // Launch housekeeping runs before the scan, on this worker: the one-time SwiftData
-        // import, then the `.part`/orphan/archive sweep, then the list. A crash mid-recording
-        // leaves no `.part` after the next launch, and the scan cannot run ahead of the
-        // documents the import writes.
-        let prefs = crate::store::Prefs::open();
-        let last_song = prefs.last_song();
-        let last_section = prefs.last_section();
-        let restore_focus = prefs.focus_mode();
-        let result = Store::open().and_then(|store| {
-            let _ = store.migrate();
-            let _ = store.sweep();
-            store.scan()
-        });
-        handle.update_if(move |s: &mut AppState, tx: &mut Tx| {
-            // A later scan superseded this one: never clobber newer projection state.
-            if s.library.generation != generation || !s.library.scanning {
-                return false;
-            }
-            s.library.scanning = false;
-            s.library.loaded = true;
-            match result {
-                Ok(rows) => {
-                    s.library.archived = rows.iter().filter(|row| row.is_archived()).count();
-                    s.library.songs = rows
-                        .into_iter()
-                        .filter(|row| row.archived_at.is_none())
-                        .collect();
-                    s.library.now = OffsetDateTime::now_utc();
-                    // Relaunch restores the song (and section) selected at quit.
-                    if s.selection == Selection::None
-                        && !capture_blocks_navigation(s)
-                        && let Some(id) = last_song
-                        && s.library.songs.iter().any(|row| row.id == id)
-                    {
-                        s.selection = match last_section {
-                            Some(section) => Selection::Section { song: id, section },
-                            None => Selection::Song(id),
-                        };
-                        sheet::load(s, tx, id);
-                    }
-                    if restore_focus {
-                        let _ = crate::ui::shell::set_focus_mode(s, true);
-                    }
-                    if s.library.songs.is_empty() {
-                        tx.announce(
-                            crate::copy::ANNOUNCE_LIBRARY_EMPTY,
-                            rune::LiveRegion::Polite,
-                        );
-                    }
-                }
-                Err(err) => {
-                    s.error = Some(AppError {
-                        kind: ErrorKind::Store,
-                        detail: err.to_string(),
-                    });
-                }
-            }
-            true
-        });
-    });
-
-    if spawned.is_err() {
-        // The thread pool refused the job; retry on a later poll rather than hanging "loading".
-        s.library.scanning = false;
-        return false;
-    }
-    true
+/// Re-runs the launch pipeline after a visible failure. The import skips documents already on
+/// disk, so a retry never rewrites an existing `song.json`.
+pub fn retry_launch(s: &mut AppState, tx: &mut Tx) {
+    launch::retry_launch(s, tx);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -534,7 +506,7 @@ fn select_section(s: &mut AppState, song: SongId, section: SectionId) {
 
 /// Finder-like: a secondary press selects the row it targets before its menu opens, so the menu
 /// always acts on the row under the pointer.
-fn open_song_menu(s: &mut AppState, tx: &mut Tx, id: SongId, point: PointerPress) {
+fn open_song_menu(s: &mut AppState, tx: &mut Tx, id: SongId, point: Option<PointerPress>) {
     if !select_song(s, tx, id) {
         return;
     }
@@ -544,7 +516,7 @@ fn open_song_menu(s: &mut AppState, tx: &mut Tx, id: SongId, point: PointerPress
     s.library.menu = Some(RowMenu {
         menu: SONG_MENU,
         target: RowTarget::Song(id),
-        point,
+        anchor: point.map_or(RowMenuAnchor::Trigger, RowMenuAnchor::Point),
     });
 }
 
@@ -554,7 +526,7 @@ fn open_section_menu(s: &mut AppState, song: SongId, section: SectionId, point: 
     s.library.menu = Some(RowMenu {
         menu: SECTION_MENU,
         target: RowTarget::Section { song, section },
-        point,
+        anchor: RowMenuAnchor::Point(point),
     });
 }
 
@@ -663,6 +635,32 @@ fn new_song_button(k: &Kit) -> El {
         .key("library-new-song")
 }
 
+/// The launch failure callout: the full detail from the worker plus a Retry that clears the
+/// health state and re-runs import → sweep → scan. It sits in the sidebar so a failed launch is
+/// visible even when the scan produced no rows.
+fn launch_callout(k: &Kit, detail: &str) -> El {
+    row()
+        .key("library-launch-callout")
+        .w_full()
+        .px(space::S1)
+        .py(space::S1)
+        .child(
+            Callout::danger()
+                .title(copy::LIBRARY_LOAD_FAILED)
+                .description(detail)
+                .role("alert")
+                .action(
+                    Button::new(copy::RETRY)
+                        .control_size(ControlSize::Small)
+                        .on_press_tx(retry_launch)
+                        .build(k)
+                        .key("library-retry"),
+                )
+                .build(k)
+                .w_full(),
+        )
+}
+
 fn search_field(library: &Library, k: &Kit) -> El {
     let mut field = TextInput::new(&library.search)
         .height(metrics::SEARCH_H)
@@ -758,7 +756,7 @@ fn song_row(library: &Library, k: &Kit, summary: &SongSummary, selected: Option<
             select_song(s, tx, id);
         })
         .on_double_click(move |s: &mut AppState, tx: &mut Tx| begin_rename(s, tx, id))
-        .trailing(row_menu_button(k, id, &summary.name));
+        .trailing(row_menu_button(library, k, id, &summary.name));
     if library.renaming == Some(id) {
         builder = builder.renaming(
             &library.rename,
@@ -771,7 +769,7 @@ fn song_row(library: &Library, k: &Kit, summary: &SongSummary, selected: Option<
         .build(k)
         .key(format!("song-{id}"))
         .on_secondary_press(move |s: &mut AppState, point, tx| {
-            open_song_menu(s, tx, id, point);
+            open_song_menu(s, tx, id, Some(point));
         })
 }
 
@@ -827,28 +825,28 @@ fn first_section(s: &AppState, song: SongId) -> Option<SectionId> {
 ///
 /// It used to archive on press, which read as a one-click destructive action in a list where the
 /// button means "more". The menu is the same one a secondary press raises, so the row has one
-/// set of commands however it is opened.
-fn row_menu_button(k: &Kit, id: SongId, name: &str) -> El {
-    IconButton::new(&chrome::icons::MORE)
+/// set of commands however it is opened. The trigger is keyed by the menu's element key, so a
+/// keyboard or VoiceOver press lands on the button and Escape hands focus back to it.
+fn row_menu_button(library: &Library, k: &Kit, id: SongId, name: &str) -> El {
+    let open = library
+        .menu
+        .is_some_and(|menu| menu.target == RowTarget::Song(id));
+    let trigger = IconButton::new(&chrome::icons::MORE)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         .label(format!("More actions for “{name}”"))
         .help("More actions")
+        .expanded(open)
         .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
-            if let Some(point) = tx.press_point() {
-                open_song_menu(
-                    s,
-                    tx,
-                    id,
-                    PointerPress {
-                        x: point.window_x,
-                        y: point.window_y,
-                    },
-                );
-            }
+            open_song_menu(s, tx, id, None);
         })
         .build(k)
         .key(format!("song-{id}-menu"))
+        .press_on_return();
+    Menu::new(row_menu_key(SONG_MENU, RowTarget::Song(id)))
+        .open(open)
+        .trigger(trigger)
+        .build_trigger(k)
 }
 
 fn add_section(k: &Kit) -> El {
@@ -928,6 +926,18 @@ pub fn scene_library(s: &mut AppState) {
 pub fn scene_library_archived(s: &mut AppState) {
     scene_library(s);
     s.library.archived = 2;
+}
+
+/// `--scene library-launch-error`: a failed launch with its sidebar callout and Retry action.
+pub fn scene_library_launch_error(s: &mut AppState) {
+    scene_library(s);
+    s.library.launch = LaunchHealth {
+        sweep: Some(SweepReport {
+            problems: vec!["quarantine CE7715B4: permission denied".to_owned()],
+            ..SweepReport::default()
+        }),
+        ..LaunchHealth::default()
+    };
 }
 
 fn scene_now() -> OffsetDateTime {
@@ -1294,6 +1304,16 @@ mod tests {
             "the overflow button opens the row's menu"
         );
         assert!(
+            matches!(
+                rt.state.library.menu,
+                Some(RowMenu {
+                    anchor: RowMenuAnchor::Trigger,
+                    ..
+                })
+            ),
+            "the overflow button anchors the menu to itself, not a pointer point"
+        );
+        assert!(
             rt.find("song-context-archive").is_some(),
             "the menu is mounted"
         );
@@ -1334,6 +1354,16 @@ mod tests {
             rt.state.library.menu.map(|menu| menu.target),
             Some(RowTarget::Song(target)),
             "the menu state names the row"
+        );
+        assert!(
+            matches!(
+                rt.state.library.menu,
+                Some(RowMenu {
+                    anchor: RowMenuAnchor::Point(_),
+                    ..
+                })
+            ),
+            "a secondary press keeps the press point as its fallback anchor"
         );
         for key in ["song-context-rename", "song-context-archive"] {
             assert!(rt.find(key).is_some(), "{key} is mounted");
@@ -1389,7 +1419,7 @@ mod tests {
         s.library.menu = Some(RowMenu {
             menu: SONG_MENU,
             target: RowTarget::Song(target),
-            point: PointerPress { x: 40.0, y: 120.0 },
+            anchor: RowMenuAnchor::Point(PointerPress { x: 40.0, y: 120.0 }),
         });
         let mut rt = shell_runtime(s);
         rt.click("song-context-rename");
@@ -1406,7 +1436,7 @@ mod tests {
         s.library.menu = Some(RowMenu {
             menu: SONG_MENU,
             target: RowTarget::Song(target),
-            point: PointerPress { x: 40.0, y: 120.0 },
+            anchor: RowMenuAnchor::Point(PointerPress { x: 40.0, y: 120.0 }),
         });
         let mut rt = shell_runtime(s);
         rt.click("song-context-archive");
@@ -1432,7 +1462,7 @@ mod tests {
                 song: song.id,
                 section,
             },
-            point: PointerPress { x: 40.0, y: 200.0 },
+            anchor: RowMenuAnchor::Point(PointerPress { x: 40.0, y: 200.0 }),
         });
         let mut rt = shell_runtime(s);
         rt.click("section-context-edit");
@@ -1451,7 +1481,7 @@ mod tests {
                 song: song.id,
                 section,
             },
-            point: PointerPress { x: 40.0, y: 200.0 },
+            anchor: RowMenuAnchor::Point(PointerPress { x: 40.0, y: 200.0 }),
         });
         let mut rt = shell_runtime(s);
         rt.click("section-context-delete");
@@ -1475,7 +1505,7 @@ mod tests {
         s.library.menu = Some(RowMenu {
             menu: SONG_MENU,
             target: RowTarget::Song(Uuid::from_u128(0xdead)),
-            point: PointerPress { x: 40.0, y: 120.0 },
+            anchor: RowMenuAnchor::Point(PointerPress { x: 40.0, y: 120.0 }),
         });
         let rt = shell_runtime(s);
         assert!(rt.find("song-context-rename").is_none());
