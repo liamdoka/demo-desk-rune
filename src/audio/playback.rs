@@ -520,7 +520,14 @@ mod tests {
         assert_eq!(player.effective_playable_range(), 2_000..4_000);
         assert_eq!(player.total_frames(), 8_000);
         assert!((playback.duration() - 0.25).abs() < 1e-9);
-        assert!((playback.elapsed() - 0.0).abs() < 1e-9);
+        // `silent()` still opens the real output, so the audio thread can have advanced a buffer
+        // between `audition` and this read. The assertion is that playback starts at the trim
+        // start, not that no frame has played yet.
+        assert!(
+            playback.elapsed() < 0.1,
+            "playback starts at the trim start: {}",
+            playback.elapsed()
+        );
         assert_eq!(playback.state(), PlaybackState::Playing);
         Ok(())
     }
