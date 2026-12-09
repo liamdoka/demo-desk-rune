@@ -138,6 +138,9 @@ impl Default for Console {
 
 impl Console {
     /// The store a take path resolves under.
+    ///
+    /// `Store::open` is unavailable under `cfg(test)`, so a test must inject its own temp store and
+    /// can never read the developer's real song library.
     pub fn store(&self) -> Option<Store> {
         self.store.clone().or_else(|| Store::open().ok())
     }

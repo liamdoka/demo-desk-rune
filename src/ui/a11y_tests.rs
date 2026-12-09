@@ -6,11 +6,14 @@
 
 #[cfg(test)]
 mod tests {
-    use rune::{Env, Runtime};
+    use rune::{Env, FakeMicrophone, Runtime};
     use serde_json::Value;
 
     use crate::app::AppState;
+    use crate::audio::capture::RecorderBackend;
     use crate::domain::fixtures;
+    use crate::store::Store;
+    use crate::testsupport::TempRoot;
     use crate::ui::{console, library, sheet};
 
     fn tree(state: AppState) -> Value {
@@ -239,8 +242,15 @@ mod tests {
     /// Live regions: the record key tells VoiceOver what started or stopped, without moving focus.
     #[test]
     fn recording_start_and_stop_are_announced() {
+        let root = TempRoot::new("u15-a11y-record");
+        FakeMicrophone::silence().install();
         let mut s = AppState::default();
         console::scene_armed(&mut s);
+        s.audio
+            .capture
+            .set_backend(Box::new(RecorderBackend::new(Store::with_root(
+                root.path().join("Songs"),
+            ))));
         let mut rt = Runtime::new(
             s,
             crate::ui::shell::view,

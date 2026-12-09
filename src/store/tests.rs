@@ -42,6 +42,14 @@ fn store_for(temp: &TempRoot) -> Store {
     Store::with_root(temp.path().join("Songs"))
 }
 
+#[test]
+fn open_is_unavailable_in_tests() {
+    assert!(
+        matches!(Store::open(), Err(StoreError::NoDataDir)),
+        "tests must inject a TempRoot store; opening the real container is unavailable"
+    );
+}
+
 fn write_file(path: &Path, bytes: &[u8]) {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)

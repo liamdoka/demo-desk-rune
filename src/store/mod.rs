@@ -134,10 +134,21 @@ impl Store {
     ///
     /// Resolves through `RUNE_DIRS_ROOT`, so a headless run or a test script is isolated without
     /// any global state.
+    ///
+    /// Under `cfg(test)` it is deliberately unavailable: every test must inject a [`Store`]
+    /// rooted in its own temp directory, so a forgotten injection can never fall through to the
+    /// developer's real song library. Test builds therefore report [`StoreError::NoDataDir`].
     pub fn open() -> Result<Self, StoreError> {
-        Ok(Self {
-            root: paths::songs_root()?,
-        })
+        #[cfg(test)]
+        {
+            Err(StoreError::NoDataDir)
+        }
+        #[cfg(not(test))]
+        {
+            Ok(Self {
+                root: paths::songs_root()?,
+            })
+        }
     }
 
     /// A store at `root` (the songs folder, not its parent) for tests and scenes.

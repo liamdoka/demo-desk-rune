@@ -63,7 +63,8 @@ pub struct SheetDoc {
     pub anchors: Vec<SectionAnchor>,
     /// The text [`Self::song`] was last synchronised with (the diff's left side).
     pub text: String,
-    /// Where the document came from. `None` resolves `Store::open()`; tests and scenes set it.
+    /// Where the document came from. In production `None` resolves `Store::open()`; tests and
+    /// scenes must set it (`Store::open` is unavailable in test builds).
     pub store: Option<Store>,
     /// Completed writes (diagnostics and tests).
     pub writes: u64,
@@ -126,6 +127,9 @@ impl SheetDoc {
 }
 
 /// The store a document writes through: the injected one (tests, scenes) or the production store.
+///
+/// `Store::open` is deliberately unavailable under `cfg(test)`, so a test that forgets to inject a
+/// [`TempRoot`](crate::testsupport::TempRoot) store gets `None` instead of the real library.
 pub(crate) fn store(s: &AppState) -> Option<Store> {
     s.doc.store.clone().or_else(|| Store::open().ok())
 }
@@ -933,6 +937,28 @@ mod tests {
     }
 
     // --- acceptance ---------------------------------------------------------
+
+    #[test]
+    fn the_test_store_fallback_is_inert() {
+        // A default state has no injected store. Under `cfg(test)` that must stay `None`; the
+        // production `Store::open()` fallback would write these fixtures into the real library.
+        let s = AppState::default();
+        assert_eq!(
+            store(&s),
+            None,
+            "a test without a TempRoot store must not reach the real container"
+        );
+
+        let root = TempRoot::new("sheet-store-injected");
+        let injected = Store::with_root(root.path().join("Songs"));
+        let mut s = AppState::default();
+        s.doc.store = Some(injected.clone());
+        assert_eq!(
+            store(&s),
+            Some(injected),
+            "the store a test injects is the one it writes through"
+        );
+    }
 
     #[test]
     fn loads_and_persists() {

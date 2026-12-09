@@ -1155,6 +1155,16 @@ fn take_menu_offers_the_four_row_actions() {
 
 // --- helpers ----------------------------------------------------------------
 
+#[test]
+fn console_store_fallback_is_inert_in_tests() {
+    let state = AppState::default();
+    assert_eq!(
+        state.console.store(),
+        None,
+        "a test without a TempRoot store must not reach the real container"
+    );
+}
+
 /// Mono 16-bit WAV; `AudioClip` decodes it without a codec feature.
 fn write_wav(path: &Path, seconds: f64) -> std::io::Result<()> {
     const RATE: u32 = 8_000;
