@@ -81,6 +81,10 @@ const SCENES: &[Scene] = &[
         crate::ui::settings::open(s);
         s.settings_tab = crate::app::SettingsTab::Recording;
     }),
+    ("settings-shortcuts", |s| {
+        crate::ui::settings::open(s);
+        s.settings_tab = crate::app::SettingsTab::Shortcuts;
+    }),
     ("settings-about", |s| {
         crate::ui::settings::open(s);
         s.settings_tab = crate::app::SettingsTab::About;

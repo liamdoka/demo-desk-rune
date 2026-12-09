@@ -4,10 +4,12 @@
 //! preferences that are not per-song. Every change writes through [`crate::store::Prefs`] and
 //! takes effect on the next frame, so the sheet behind it is already updated when Done is pressed.
 //!
-//! The rail's panes are [`SettingsTab`]s. A pane is a list of groups, each a card of rows: the
-//! same shapes the rest of the app uses, so the screen reads as part of it.
+//! The layout follows OpenCode Desktop's settings screen: a rail of grouped, iconed pages, a
+//! sticky page header (title + one-line description), and one card per section whose rows are
+//! copy on the left and the control on the right, separated by hairlines. A page that is a list
+//! of facts (Shortcuts, About) uses the same grammar so the screen reads as one surface.
 
-use rune::{Color, Cx, El, ScrollSpec, col, el, row, text};
+use rune::{Align, Color, Cx, El, Icon, ScrollSpec, col, el, icon, row, text};
 use rune_kit::shell::{SplitView, Toolbar};
 use rune_kit::{Button, ButtonVariant, ControlSize, Keybind, Kit, SegmentedControl, Switch};
 
@@ -16,9 +18,11 @@ use crate::audio::capture::ChannelMode;
 use crate::theme::{self, space, type_};
 use crate::ui::{chrome, dark};
 
-/// The rail's width, and the content column's readable width.
-const RAIL_W: f32 = 208.0;
-const CONTENT_W: f32 = 560.0;
+/// The rail's width, and the content column's readable width (OpenCode uses 256 / 728).
+const RAIL_W: f32 = 224.0;
+const CONTENT_W: f32 = 720.0;
+/// Horizontal inset of the page inside the content column.
+const PAGE_PAD: f32 = 40.0;
 
 /// Open Settings (⌘,). The sheet and the console keep their state; the screen replaces the
 /// workspace until Done.
@@ -40,7 +44,7 @@ pub fn done(s: &mut AppState, tx: &mut rune::Tx) {
     tx.focus_when_shown("lyrics", false);
 }
 
-/// The whole screen: the settings toolbar over a rail and the selected pane.
+/// The whole screen: the settings toolbar over a rail and the selected page.
 pub fn screen(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
     SplitView::new(body(s, cx, k))
         .toolbar(toolbar(k))
@@ -89,106 +93,166 @@ fn body(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
                         .key("settings-content")
                         .w_full()
                         .max_w(CONTENT_W)
-                        .px(space::S6)
-                        .py(28.0)
-                        .gap(22.0)
-                        .child(pane(s, k)),
+                        .children(header(s, k))
+                        .child(page(s, k)),
                 ),
         )
 }
 
-/// The category rail: left-aligned rows, the selected one on the kit's pressed fill.
-///
-/// Hand-rolled rather than `Button` rows because a rail reads as a list, not a row of centred
-/// buttons; the hover and press fills are the kit's own tokens, so it still behaves like one.
+// --- rail --------------------------------------------------------------------
+
+/// The rail: grouped pages, each a row of an icon and its label, on the kit's pressed fill when
+/// selected. Hand-rolled rather than `Button` rows because a rail reads as a list, not a row of
+/// centred buttons; the fills are the kit's own tokens, so it still behaves like one.
 fn rail(s: &AppState, k: &Kit) -> El {
     let mut rail = col()
         .key("settings-rail")
         .w(RAIL_W)
         .h_full()
         .fill(k.c.bg_deep)
-        .px(space::S2)
-        .py(space::S2)
-        .gap(2.0);
-    for tab in SettingsTab::ALL {
-        let selected = s.settings_tab == tab;
-        rail = rail.child(
-            row()
-                .key(format!("settings-tab-{}", tab.key()))
-                .w_full()
-                .h(28.0)
+        .px(space::S3)
+        .py(space::S3)
+        .gap(space::S3);
+    for (heading, tabs) in SettingsTab::GROUPS {
+        let mut group = col().w_full().gap(2.0).child(
+            text(heading)
+                .font(type_::SECTION)
+                .color(k.c.text_faint)
                 .px(space::S2)
-                .radius(k.radius.sm)
-                .center_y()
-                .fill(if selected {
-                    k.c.pressed
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover_fill(k.c.hover)
-                .press_fill(k.c.pressed)
-                .role("button")
-                .label(tab.title())
-                .focusable(true)
-                .press_on_return()
-                .focus_ring(2.0, 0.0, k.c.border_focus)
-                .on_press(move |s: &mut AppState| s.settings_tab = tab)
-                .child(text(tab.title()).font(type_::LABEL).color(if selected {
-                    k.c.text_base
-                } else {
-                    k.c.text_muted
-                })),
+                .h(20.0)
+                .align_y(Align::Center),
         );
+        for tab in tabs {
+            group = group.child(rail_item(s, k, *tab));
+        }
+        rail = rail.child(group);
     }
     rail
 }
 
-fn pane(s: &AppState, k: &Kit) -> El {
-    let (title, description) = match s.settings_tab {
-        SettingsTab::Appearance => (
-            "Appearance",
-            "How Demo Desk looks. System follows the Mac's light or dark setting.",
-        ),
-        SettingsTab::Lyrics => (
-            "Lyrics",
-            "The lyric sheet's type. Chords are character-anchored, so a monospace face keeps \
-             every chip over its letter.",
-        ),
-        SettingsTab::Recording => (
-            "Recording",
-            "Defaults for the next take. The input device lives in the console's Input & Mix.",
-        ),
-        SettingsTab::About => ("About", "Version and keyboard shortcuts."),
-    };
-
-    let mut pane = col()
-        .key(format!("settings-pane-{}", s.settings_tab.key()))
+fn rail_item(s: &AppState, k: &Kit, tab: SettingsTab) -> El {
+    let selected = s.settings_tab == tab;
+    row()
+        .key(format!("settings-tab-{}", tab.key()))
         .w_full()
-        .gap(20.0)
+        .h(28.0)
+        .px(space::S2)
+        .gap(space::S2)
+        .radius(k.radius.sm)
+        .center_y()
+        .fill(if selected {
+            k.c.pressed
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(k.c.hover)
+        .press_fill(k.c.pressed)
+        .role("button")
+        .label(tab.title())
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 0.0, k.c.border_focus)
+        .on_press(move |s: &mut AppState| s.settings_tab = tab)
         .child(
-            col()
-                .w_full()
-                .gap(4.0)
-                .child(text(title).font(type_::HEADING).color(k.c.text_base))
-                .child(
-                    text(description)
-                        .font(type_::LABEL)
-                        .color(k.c.text_muted)
-                        .wrap()
-                        .w_full(),
-                ),
-        );
-
-    match s.settings_tab {
-        SettingsTab::Appearance => pane = pane.child(appearance(s, k)),
-        SettingsTab::Lyrics => pane = pane.child(lyrics(s, k)),
-        SettingsTab::Recording => pane = pane.child(recording(s, k)),
-        SettingsTab::About => pane = pane.child(about(s, k)),
-    }
-    pane
+            icon(tab_icon(tab), 14.0)
+                .color(if selected {
+                    k.c.icon_base
+                } else {
+                    k.c.icon_muted
+                })
+                .a11y_hidden(),
+        )
+        .child(text(tab.title()).font(type_::LABEL).color(if selected {
+            k.c.text_base
+        } else {
+            k.c.text_muted
+        }))
 }
 
-// --- panes -------------------------------------------------------------------
+fn tab_icon(tab: SettingsTab) -> &'static Icon {
+    match tab {
+        SettingsTab::Appearance => &chrome::icons::APPEARANCE,
+        SettingsTab::Lyrics => &chrome::icons::LYRICS,
+        SettingsTab::Recording => &chrome::icons::MIC,
+        SettingsTab::Shortcuts => &chrome::icons::KEYBOARD,
+        SettingsTab::About => &chrome::icons::INFO,
+    }
+}
+
+// --- page --------------------------------------------------------------------
+
+/// The sticky page header: title and one-line description, on the page fill so the body scrolls
+/// under it. The screen is short today, but a page that grows (Shortcuts) keeps its heading.
+///
+/// About has none: its centred block is the page, as OpenCode's About is.
+fn header(s: &AppState, k: &Kit) -> Option<El> {
+    if s.settings_tab == SettingsTab::About {
+        return None;
+    }
+    Some(page_header(s, k))
+}
+
+fn page_header(s: &AppState, k: &Kit) -> El {
+    col()
+        .key("settings-header")
+        .w_full()
+        .sticky_top(0.0)
+        .fill(k.c.bg_base)
+        .px(PAGE_PAD)
+        .pt(28.0)
+        .pb(16.0)
+        .gap(4.0)
+        .child(
+            text(s.settings_tab.title())
+                .key("settings-page-title")
+                .font(type_::HEADING)
+                .color(k.c.text_base),
+        )
+        .child(
+            text(description(s.settings_tab))
+                .font(type_::LABEL)
+                .color(k.c.text_muted)
+                .wrap()
+                .w_full(),
+        )
+}
+
+fn description(tab: SettingsTab) -> &'static str {
+    match tab {
+        SettingsTab::Appearance => {
+            "How Demo Desk looks. System follows the Mac's light or dark setting."
+        }
+        SettingsTab::Lyrics => {
+            "The lyric sheet's type. Chords are character-anchored, so a monospace face keeps \
+             every chip over its letter."
+        }
+        SettingsTab::Recording => {
+            "Defaults for the next take. The input device lives in the console's Input & Mix."
+        }
+        SettingsTab::Shortcuts => "Every command and its key, as the menus bind them.",
+        SettingsTab::About => "Version, build and where your songs live.",
+    }
+}
+
+fn page(s: &AppState, k: &Kit) -> El {
+    let mut page = col()
+        .key(format!("settings-pane-{}", s.settings_tab.key()))
+        .w_full()
+        .px(PAGE_PAD)
+        .pb(40.0)
+        .gap(28.0);
+
+    match s.settings_tab {
+        SettingsTab::Appearance => page = page.child(appearance(s, k)),
+        SettingsTab::Lyrics => page = page.child(lyrics(s, k)),
+        SettingsTab::Recording => page = page.child(recording(s, k)),
+        SettingsTab::Shortcuts => page = page.child(shortcuts(k)),
+        SettingsTab::About => page = page.child(about(k)),
+    }
+    page
+}
+
+// --- pages -------------------------------------------------------------------
 
 fn appearance(s: &AppState, k: &Kit) -> El {
     let selected = match s.appearance {
@@ -196,69 +260,78 @@ fn appearance(s: &AppState, k: &Kit) -> El {
         rune::ColorScheme::Light => 1,
         rune::ColorScheme::Dark => 2,
     };
-    group(
+    section(
         k,
-        "THEME",
-        col().w_full().child(segmented(
+        "Theme",
+        vec![setting_row(
             k,
-            &["System", "Light", "Dark"],
-            96.0,
-            selected,
-            "settings-theme",
-            |s: &mut AppState, index, _tx| {
-                let scheme = match index {
-                    1 => rune::ColorScheme::Light,
-                    2 => rune::ColorScheme::Dark,
-                    _ => rune::ColorScheme::System,
-                };
-                set_appearance(s, scheme);
-            },
-        )),
+            "Colour scheme",
+            "System follows the Mac. Light and Dark override it for the whole app.",
+            segmented(
+                k,
+                &["System", "Light", "Dark"],
+                84.0,
+                selected,
+                "settings-theme",
+                |s: &mut AppState, index, _tx| {
+                    let scheme = match index {
+                        1 => rune::ColorScheme::Light,
+                        2 => rune::ColorScheme::Dark,
+                        _ => rune::ColorScheme::System,
+                    };
+                    set_appearance(s, scheme);
+                },
+            ),
+            true,
+        )],
     )
 }
 
 fn lyrics(s: &AppState, k: &Kit) -> El {
-    let selected = text_size_index(s.text_scale);
     col()
         .w_full()
-        .gap(20.0)
-        .child(group(
+        .gap(28.0)
+        .child(section(
             k,
-            "TYPE",
-            col()
-                .w_full()
-                .gap(14.0)
-                .child(switch_row(
+            "Type",
+            vec![
+                setting_row(
                     k,
                     "Monospace lyrics",
                     "Every letter takes the same width, so a chord sits exactly over its character.",
-                    s.mono_lyrics,
-                    "settings-mono",
-                    |s: &mut AppState| {
-                        s.mono_lyrics = !s.mono_lyrics;
-                        let mut prefs = crate::store::Prefs::open();
-                        let _ = prefs.set_mono_lyrics(s.mono_lyrics);
-                    },
-                ))
-                .child(segmented_row(
+                    Switch::new(s.mono_lyrics)
+                        .on_toggle(|s: &mut AppState| {
+                            s.mono_lyrics = !s.mono_lyrics;
+                            let mut prefs = crate::store::Prefs::open();
+                            let _ = prefs.set_mono_lyrics(s.mono_lyrics);
+                        })
+                        .build(k)
+                        .label("Monospace lyrics")
+                        .key("settings-mono"),
+                    false,
+                ),
+                setting_row(
                     k,
-                    ChoiceRow {
-                        label: "Text size",
-                        help: "Small, Default or Large: scales the sheet and the window chrome.",
-                        labels: &["Small", "Default", "Large"],
-                        segment_w: 96.0,
-                        prefix: "settings-size",
-                    },
-                    selected,
-                    |s: &mut AppState, index, _tx| {
-                        let scale = [0.9_f32, 1.0, 1.1][index.min(2)];
-                        s.text_scale = scale;
-                        let mut prefs = crate::store::Prefs::open();
-                        let _ = prefs.set_text_size(scale);
-                    },
-                )),
+                    "Text size",
+                    "Small, Default or Large: scales the sheet and the window chrome.",
+                    segmented(
+                        k,
+                        &["Small", "Default", "Large"],
+                        84.0,
+                        text_size_index(s.text_scale),
+                        "settings-size",
+                        |s: &mut AppState, index, _tx| {
+                            let scale = [0.9_f32, 1.0, 1.1][index.min(2)];
+                            s.text_scale = scale;
+                            let mut prefs = crate::store::Prefs::open();
+                            let _ = prefs.set_text_size(scale);
+                        },
+                    ),
+                    true,
+                ),
+            ],
         ))
-        .child(group(k, "PREVIEW", preview(s, k)))
+        .child(section(k, "Preview", vec![preview(s, k)]))
 }
 
 /// A live sample of the sheet in the chosen face and size: two lyric lines with a section rule
@@ -269,6 +342,7 @@ fn preview(s: &AppState, k: &Kit) -> El {
     col()
         .key("settings-preview")
         .w_full()
+        .py(space::S2)
         .gap(6.0)
         .child(
             text("Over life's fate")
@@ -292,185 +366,190 @@ fn recording(s: &AppState, k: &Kit) -> El {
         ChannelMode::Left => 2,
         ChannelMode::Right => 3,
     };
-    col().w_full().gap(20.0).child(group(
+    section(
         k,
-        "INPUT",
-        col()
-            .w_full()
-            .gap(14.0)
-            .child(segmented_row(
+        "Input",
+        vec![
+            setting_row(
                 k,
-                ChoiceRow {
-                    label: "Input channels",
-                    help: "Stereo keeps both sides; Mix folds them; Left or Right takes one side.",
-                    labels: &["Stereo", "Mix", "Left", "Right"],
-                    segment_w: 84.0,
-                    prefix: "settings-channels",
-                },
-                selected,
-                |s: &mut AppState, index, _tx| {
-                    let mode = [
-                        ChannelMode::Stereo,
-                        ChannelMode::Mix,
-                        ChannelMode::Left,
-                        ChannelMode::Right,
-                    ][index.min(3)];
-                    crate::ui::console::set_channel_mode(s, mode);
-                },
-            ))
-            .child(switch_row(
+                "Input channels",
+                "Stereo keeps both sides; Mix folds them; Left or Right takes one side.",
+                segmented(
+                    k,
+                    &["Stereo", "Mix", "Left", "Right"],
+                    76.0,
+                    selected,
+                    "settings-channels",
+                    |s: &mut AppState, index, _tx| {
+                        let mode = [
+                            ChannelMode::Stereo,
+                            ChannelMode::Mix,
+                            ChannelMode::Left,
+                            ChannelMode::Right,
+                        ][index.min(3)];
+                        crate::ui::console::set_channel_mode(s, mode);
+                    },
+                ),
+                false,
+            ),
+            setting_row(
                 k,
                 "Click on record",
                 "Start the metronome with every take.",
-                s.console.click,
-                "settings-click",
-                |s: &mut AppState| {
-                    s.console.click = !s.console.click;
-                    let mut prefs = crate::store::Prefs::open();
-                    let _ = prefs.set_click_enabled(s.console.click);
-                },
-            )),
-    ))
+                Switch::new(s.console.click)
+                    .on_toggle(|s: &mut AppState| {
+                        s.console.click = !s.console.click;
+                        let mut prefs = crate::store::Prefs::open();
+                        let _ = prefs.set_click_enabled(s.console.click);
+                    })
+                    .build(k)
+                    .label("Click on record")
+                    .key("settings-click"),
+                true,
+            ),
+        ],
+    )
 }
 
-fn about(_s: &AppState, k: &Kit) -> El {
-    let shortcuts = [
-        ("New song", &["⌘", "N"] as &[&str]),
-        ("Save", &["⌘", "S"]),
-        ("Export lyrics", &["⌘", "E"]),
-        ("Add chord", &["⌘", "K"]),
-        ("Song details", &["⌘", "I"]),
-        ("Record", &["⌘", "R"]),
-        ("Search songs", &["⌘", "F"]),
-        ("Focus mode", &["⇧", "⌘", "F"]),
-        ("Settings", &["⌘", ","]),
-    ];
-    let mut keys = col().w_full().gap(0.0);
-    for (label, caps) in shortcuts {
-        keys = keys.child(
-            row()
-                .w_full()
-                .h(26.0)
-                .justify_between()
-                .center_y()
-                .child(text(label).font(type_::LABEL).color(k.c.text_muted))
-                .child(Keybind::new(caps).build(k)),
-        );
-    }
-
+fn shortcuts(k: &Kit) -> El {
     col()
         .w_full()
-        .gap(20.0)
-        .child(group(
+        .gap(28.0)
+        .child(section(
             k,
-            "VERSION",
-            col()
-                .w_full()
-                .gap(4.0)
-                .child(
-                    text("Demo Desk 1.0.0")
-                        .key("settings-version")
-                        .font(type_::LABEL)
-                        .color(k.c.text_base),
-                )
-                .child(
-                    text("Built with Rune")
-                        .font(type_::META)
-                        .color(k.c.text_faint),
-                ),
+            "Song",
+            shortcut_rows(
+                k,
+                &[
+                    ("New song", &["⌘", "N"]),
+                    ("Save", &["⌘", "S"]),
+                    ("Export lyrics", &["⌘", "E"]),
+                    ("Add chord", &["⌘", "K"]),
+                    ("Song details", &["⌘", "I"]),
+                    ("Record", &["⌘", "R"]),
+                ],
+            ),
         ))
-        .child(group(k, "SHORTCUTS", keys))
+        .child(section(
+            k,
+            "View",
+            shortcut_rows(
+                k,
+                &[
+                    ("Search songs", &["⌘", "F"]),
+                    ("Focus mode", &["⇧", "⌘", "F"]),
+                    ("Settings", &["⌘", ","]),
+                ],
+            ),
+        ))
+}
+
+fn shortcut_rows(k: &Kit, rows: &[(&'static str, &'static [&'static str])]) -> Vec<El> {
+    let last = rows.len().saturating_sub(1);
+    rows.iter()
+        .enumerate()
+        .map(|(index, (label, caps))| {
+            row()
+                .w_full()
+                .py(12.0)
+                .justify_between()
+                .center_y()
+                .border_sides(
+                    [0.0, 0.0, if index == last { 0.0 } else { 0.5 }, 0.0],
+                    k.c.border_base,
+                )
+                .child(text(*label).font(type_::ROW_TITLE).color(k.c.text_base))
+                .child(Keybind::new(caps).build(k))
+        })
+        .collect()
+}
+
+/// About: the centred block OpenCode's About page uses — mark, name, version, one line of
+/// provenance — rather than a settings row.
+fn about(k: &Kit) -> El {
+    col()
+        .key("settings-about")
+        .w_full()
+        .items_center()
+        .pt(88.0)
+        .pb(24.0)
+        .gap(14.0)
+        .child(
+            icon(&chrome::icons::SONG, 40.0)
+                .color(k.c.icon_muted)
+                .a11y_hidden(),
+        )
+        .child(
+            text("Demo Desk")
+                .key("settings-about-name")
+                .font(type_::HEADING)
+                .color(k.c.text_base),
+        )
+        .child(
+            text("Version 1.0.0")
+                .key("settings-version")
+                .font(type_::LABEL)
+                .color(k.c.text_muted),
+        )
+        .child(
+            text("Lyrics, chords and takes stay on this Mac.")
+                .font(type_::LABEL)
+                .color(k.c.text_faint)
+                .align(Align::Center)
+                .wrap()
+                .max_w(360.0),
+        )
 }
 
 // --- rows --------------------------------------------------------------------
 
-/// A card: an uppercase heading over a raised, ringed surface (the console's card shape).
-fn group(k: &Kit, heading: &'static str, body: El) -> El {
+/// A section: a heading over one card whose rows are hairline-separated.
+fn section(k: &Kit, heading: &'static str, rows: Vec<El>) -> El {
+    let mut card = col()
+        .w_full()
+        .radius(k.radius.md)
+        .fill(k.c.layer_01)
+        .border(0.5, k.c.border_muted)
+        .px(20.0);
+    for row in rows {
+        card = card.child(row);
+    }
     col()
         .w_full()
-        .gap(6.0)
-        .child(text(heading).font(type_::SECTION).color(k.c.text_muted))
-        .child(chrome::card_surface(k, body))
+        .gap(10.0)
+        .child(text(heading).font(type_::TITLE).color(k.c.text_base))
+        .child(card)
 }
 
-fn switch_row(
-    k: &Kit,
-    label: &'static str,
-    help: &'static str,
-    on: bool,
-    key: &'static str,
-    toggle: fn(&mut AppState),
-) -> El {
+/// One settings row: title and description on the left, the control on the right.
+///
+/// `last` drops the separator so the card ends cleanly; the separator is a 0.5 pt bottom border,
+/// which snaps to one device pixel at any scale.
+fn setting_row(k: &Kit, title: &'static str, help: &'static str, control: El, last: bool) -> El {
     row()
         .w_full()
+        .py(16.0)
         .gap(space::S6)
         .center_y()
+        .border_sides(
+            [0.0, 0.0, if last { 0.0 } else { 0.5 }, 0.0],
+            k.c.border_base,
+        )
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(2.0)
-                .child(text(label).font(type_::LABEL).color(k.c.text_base))
+                .gap(4.0)
+                .child(text(title).font(type_::ROW_TITLE).color(k.c.text_base))
                 .child(
                     text(help)
-                        .font(type_::META)
+                        .font(type_::LABEL)
                         .color(k.c.text_muted)
                         .wrap()
                         .w_full(),
                 ),
         )
-        .child(
-            Switch::new(on)
-                .on_toggle(move |s: &mut AppState| toggle(s))
-                .build(k)
-                .label(label)
-                .key(key),
-        )
-}
-
-/// A row of mutually exclusive choices: label, explanation, then the segmented control.
-struct ChoiceRow {
-    label: &'static str,
-    help: &'static str,
-    labels: &'static [&'static str],
-    segment_w: f32,
-    /// Element-key prefix; the control is `{prefix}-control`, its segments
-    /// `{prefix}-control/segment{i}`.
-    prefix: &'static str,
-}
-
-fn segmented_row(
-    k: &Kit,
-    row: ChoiceRow,
-    selected: usize,
-    pick: fn(&mut AppState, usize, &mut rune::Tx),
-) -> El {
-    // Stacked rather than label-left/control-right: four channel segments beside a long help
-    // line do not fit, and a control squeezed by the row truncates its own labels ("Ste…").
-    col()
-        .w_full()
-        .gap(8.0)
-        .child(
-            col()
-                .w_full()
-                .gap(2.0)
-                .child(text(row.label).font(type_::LABEL).color(k.c.text_base))
-                .child(
-                    text(row.help)
-                        .font(type_::META)
-                        .color(k.c.text_muted)
-                        .wrap()
-                        .w_full(),
-                ),
-        )
-        .child(segmented(
-            k,
-            row.labels,
-            row.segment_w,
-            selected,
-            row.prefix,
-            pick,
-        ))
+        .child(control)
 }
 
 fn segmented(
@@ -487,8 +566,6 @@ fn segmented(
     for (index, label) in labels.iter().enumerate() {
         control = control.help(index, *label);
     }
-    // The kit keys the segments `segment{index}` inside this control, so a test addresses one as
-    // `{prefix}-control/segment{index}`.
     // Explicit per-segment widths, not `w_full`/`width`: those resolve to `Points`, where the
     // kit sizes the indicator from the labels' natural widths, so the pill sits left of its
     // label. `Segment` puts the indicator in the selected grid cell.
@@ -575,6 +652,8 @@ mod tests {
         );
         assert!(rt.find("settings-rail").is_some());
         assert!(rt.find("settings-content").is_some());
+        assert!(rt.find("settings-header").is_some(), "the page header");
+        assert!(rt.find("settings-page-title").is_some());
 
         rt.click("settings-done");
         rt.frame(0.0);
@@ -622,6 +701,10 @@ mod tests {
                 tab.title()
             );
         }
+
+        // About is the centred block, with no page header of its own.
+        assert!(rt.find("settings-about").is_some());
+        assert!(rt.find("settings-header").is_none());
     }
 
     #[test]

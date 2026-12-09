@@ -30,9 +30,24 @@ SplitView::new(sheet_area)
 
 `⌘,` (application menu) switches `AppState::screen` to `Screen::Settings`; `shell::view` builds
 `settings::screen` instead of the workspace. It is a screen, not a dialog: the sheet's text, the
-console's selection and the pane widths are untouched and return with Done or Escape. The screen
-has its own toolbar (title + Done) over a category rail (Appearance, Lyrics, Recording, About) and
-a scrolling content column capped at 560 pt. Preferences persist through `Prefs`.
+console's selection and the pane widths are untouched and return with Done or Escape. Commands that
+act on the workspace (New Song, Export, Record, Add Chord, Song Details, Search) leave the screen
+first, so their popovers have anchors and the console is visible.
+
+The layout follows OpenCode Desktop's settings screen (packages/app/src/settings):
+
+- **Rail** (224): grouped pages with a small tracked heading ("Preferences", "About"), each page a
+  28 pt row of a 14 pt icon and its label; the selected row takes the kit's pressed fill.
+- **Page header**: title (20 semibold) and a one-line description, sticky at the top of the
+  scrolling content column (720 max width, 40 pt page inset).
+- **Sections**: a 13/600 heading over one card (`layer_01`, 8 pt radius, 0.5 pt ring, 20 pt inline
+  padding). Rows are copy on the left (13/500 title, 12 muted description) and the control on the
+  right, separated by 0.5 pt bottom borders that snap to one device pixel. A control is a `Switch`
+  or a `SegmentedControl` sized per segment (`segment_size`, never `w_full`: the kit places a
+  fixed-width indicator from the labels' natural widths).
+- **Pages**: Appearance (colour scheme), Lyrics (monospace, text size, live preview), Recording
+  (channels, click), Shortcuts (the shipped map as rows of action + keycaps, grouped Song/View),
+  About (a centred mark, name, version and provenance, with no page header).
 
 Appearance resolves through `ui::dark(s, cx)` (System / Light / Dark), which every view uses in
 place of `cx.system_dark()`; `settings::set_appearance` also applies `AppHandle::set_color_scheme`

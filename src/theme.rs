@@ -133,6 +133,8 @@ pub mod type_ {
     pub const TITLE: TextStyle = TextStyle::new(13.0, 600.0).lh(18.0);
     /// A screen's own title (Settings): 20 semibold.
     pub const HEADING: TextStyle = TextStyle::new(20.0, 600.0).lh(26.0);
+    /// A settings row's title: 13 medium.
+    pub const ROW_TITLE: TextStyle = TextStyle::new(13.0, 500.0).lh(18.0);
     /// Form labels and control text: 12.
     pub const LABEL: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0);
     /// The sidebar's tracked uppercase header: 9 semibold, tracking 1.2.

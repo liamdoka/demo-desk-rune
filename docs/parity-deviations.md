@@ -14,8 +14,9 @@ Visible differences from the shipped SwiftUI app (M9 + M10), and why. Every entr
 5. **Missing audio files are surfaced.** The Swift M9 build had no badge and no pre-play check. (U06)
 6. **Paste is plain text only.** Rich paste could inject fonts and colours into the sheet. (U10)
 7. **Settings is a screen, not a modal.** The shipped app had no app-wide settings surface; ⌘, now
-   opens a full screen with a category rail, so the sheet and console keep their state behind it.
-   (U08)
+   opens a full screen laid out like OpenCode Desktop's settings (grouped, iconed rail; sticky page
+   header; hairline rows with the control on the right; a centred About), so the sheet and console
+   keep their state behind it. (U08)
 8. **The toolbar is grouped by function.** The song title opens Song Details (title + chevron);
    Export moved from beside Add Chord into the More overflow, because one is a File command and the
    other is the sheet's primary editing verb. (U08/U14)

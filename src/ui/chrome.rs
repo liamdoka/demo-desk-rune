@@ -269,6 +269,36 @@ pub mod icons {
         view: 16.0,
         body: r#"<path d="M2.75 5.5V2.75H5.5M10.5 2.75H13.25V5.5M13.25 10.5V13.25H10.5M5.5 13.25H2.75V10.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
     };
+    /// A half-filled disc, for Appearance (the theme).
+    pub static APPEARANCE: Icon = Icon {
+        name: "demo-desk-appearance",
+        view: 16.0,
+        body: r#"<circle cx="8" cy="8" r="5.25" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M8 2.75a5.25 5.25 0 0 1 0 10.5z" fill="currentColor"/>"#,
+    };
+    /// Three lyric lines, for the sheet's type.
+    pub static LYRICS: Icon = Icon {
+        name: "demo-desk-lyrics",
+        view: 16.0,
+        body: r#"<path d="M2.75 4.25h10.5M2.75 8h8M2.75 11.75h10.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/>"#,
+    };
+    /// A microphone, for Recording.
+    pub static MIC: Icon = Icon {
+        name: "demo-desk-mic",
+        view: 16.0,
+        body: r#"<rect x="6" y="2.25" width="4" height="7.25" rx="2" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M4 7.75a4 4 0 0 0 8 0M8 11.75v2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/>"#,
+    };
+    /// A keyboard, for the shortcut reference.
+    pub static KEYBOARD: Icon = Icon {
+        name: "demo-desk-keyboard",
+        view: 16.0,
+        body: r#"<rect x="1.75" y="4.25" width="12.5" height="7.5" rx="1.5" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M4.4 6.9h.01M6.7 6.9h.01M9 6.9h.01M11.3 6.9h.01M4.4 9.4h.01M11.3 9.4h.01M6.5 9.4h3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/>"#,
+    };
+    /// An information circle, for About.
+    pub static INFO: Icon = Icon {
+        name: "demo-desk-info",
+        view: 16.0,
+        body: r#"<circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M8 7.4v3.3M8 5.3h.01" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/>"#,
+    };
 }
 
 /// One **physical** pixel in layout points at the window's `scale`.

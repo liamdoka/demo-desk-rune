@@ -40,15 +40,32 @@ pub enum SettingsTab {
     Appearance,
     Lyrics,
     Recording,
+    Shortcuts,
     About,
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 4] = [
+    pub const ALL: [SettingsTab; 5] = [
         SettingsTab::Appearance,
         SettingsTab::Lyrics,
         SettingsTab::Recording,
+        SettingsTab::Shortcuts,
         SettingsTab::About,
+    ];
+
+    /// The rail's groups, in order: a heading and its pages, as OpenCode's settings rail
+    /// separates "Preferences" from "About".
+    pub const GROUPS: [(&'static str, &'static [SettingsTab]); 2] = [
+        (
+            "Preferences",
+            &[
+                SettingsTab::Appearance,
+                SettingsTab::Lyrics,
+                SettingsTab::Recording,
+                SettingsTab::Shortcuts,
+            ],
+        ),
+        ("About", &[SettingsTab::About]),
     ];
 
     pub fn title(self) -> &'static str {
@@ -56,6 +73,7 @@ impl SettingsTab {
             SettingsTab::Appearance => "Appearance",
             SettingsTab::Lyrics => "Lyrics",
             SettingsTab::Recording => "Recording",
+            SettingsTab::Shortcuts => "Shortcuts",
             SettingsTab::About => "About",
         }
     }
@@ -66,6 +84,7 @@ impl SettingsTab {
             SettingsTab::Appearance => "appearance",
             SettingsTab::Lyrics => "lyrics",
             SettingsTab::Recording => "recording",
+            SettingsTab::Shortcuts => "shortcuts",
             SettingsTab::About => "about",
         }
     }
