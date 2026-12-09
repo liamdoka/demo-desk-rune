@@ -759,7 +759,7 @@ fn song_row(library: &Library, k: &Kit, summary: &SongSummary, selected: Option<
         .selected(selected == Some(id))
         .on_select(move |s: &mut AppState, tx: &mut Tx| select_song(s, tx, id))
         .on_double_click(move |s: &mut AppState, tx: &mut Tx| begin_rename(s, tx, id))
-        .trailing(archive_button(k, id, &summary.name));
+        .trailing(row_menu_button(k, id, &summary.name));
     if library.renaming == Some(id) {
         builder = builder.renaming(
             &library.rename,
@@ -824,15 +824,32 @@ fn first_section(s: &AppState, song: SongId) -> Option<SectionId> {
         .map(|first| first.id)
 }
 
-fn archive_button(k: &Kit, id: SongId, name: &str) -> El {
+/// The row's overflow control: it opens the row's context menu, anchored at the button.
+///
+/// It used to archive on press, which read as a one-click destructive action in a list where the
+/// button means "more". The menu is the same one a secondary press raises, so the row has one
+/// set of commands however it is opened.
+fn row_menu_button(k: &Kit, id: SongId, name: &str) -> El {
     IconButton::new(&chrome::icons::MORE)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
-        .label(format!("{ARCHIVE_SONG} “{name}”"))
-        .help(ARCHIVE_SONG)
-        .on_press(move |s: &mut AppState| request_archive(s, id))
+        .label(format!("More actions for “{name}”"))
+        .help("More actions")
+        .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+            if let Some(point) = tx.press_point() {
+                open_song_menu(
+                    s,
+                    tx,
+                    id,
+                    PointerPress {
+                        x: point.window_x,
+                        y: point.window_y,
+                    },
+                );
+            }
+        })
         .build(k)
-        .key(format!("song-{id}-archive"))
+        .key(format!("song-{id}-menu"))
 }
 
 fn add_section(k: &Kit) -> El {
@@ -1250,6 +1267,42 @@ mod tests {
 
     /// The end-to-end right-click: a secondary click on a song row selects it and mounts the
     /// song menu in the root overlay layer with both items.
+    /// The row's overflow button is "more", not "archive": it raises the same menu as a
+    /// secondary press and stages nothing until an item is chosen.
+    #[test]
+    fn the_row_overflow_button_opens_the_song_menu_instead_of_archiving() {
+        let mut s = AppState::default();
+        scene_library(&mut s);
+        let target = s.library.songs[0].id;
+        let mut rt = shell_runtime(s);
+
+        rt.click(&format!("song-{target}-menu"));
+        rt.frame(0.0);
+        rt.frame(0.0);
+
+        assert_eq!(
+            rt.state.library.menu.map(|menu| menu.target),
+            Some(RowTarget::Song(target)),
+            "the overflow button opens the row's menu"
+        );
+        assert!(
+            rt.find("song-context-archive").is_some(),
+            "the menu is mounted"
+        );
+        assert!(
+            rt.state.library.pending_archive.is_none(),
+            "opening the menu stages no archive"
+        );
+        assert!(
+            !rt.state.overlays.is_open(OverlayKey::ConfirmArchive),
+            "no confirm before an item is chosen"
+        );
+        assert!(
+            rt.state.library.songs.iter().any(|row| row.id == target),
+            "the row is still in the list"
+        );
+    }
+
     #[test]
     fn right_click_on_a_song_selects_it_and_opens_the_song_menu() {
         let mut s = AppState::default();

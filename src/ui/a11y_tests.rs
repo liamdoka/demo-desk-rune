@@ -81,10 +81,10 @@ mod tests {
         );
         assert!(states(row).contains(&"selected"), "selection is a state");
 
-        let archive = node(&tree, &format!("song-{song}-archive"))
-            .unwrap_or_else(|| panic!("the row's archive control is in the tree"));
-        assert_eq!(archive["role"], "button");
-        assert_eq!(name(archive), "Archive song “Half Light”");
+        let more = node(&tree, &format!("song-{song}-menu"))
+            .unwrap_or_else(|| panic!("the row's overflow control is in the tree"));
+        assert_eq!(more["role"], "button");
+        assert_eq!(name(more), "More actions for “Half Light”");
 
         let search = nodes(&tree)
             .into_iter()

@@ -242,8 +242,15 @@ mod tests {
             "the file is exactly the plain-text projection"
         );
 
-        // 8. Archive the song: the row leaves the library, stays on disk with `archived_at`.
-        rt.click(&format!("song-{id}-archive"));
+        // 8. Archive the song through the row's overflow menu: the row leaves the library, stays
+        // on disk with `archived_at`.
+        rt.click(&format!("song-{id}-menu"));
+        rt.frame(0.0);
+        assert!(
+            rt.find("song-context-archive").is_some(),
+            "the overflow button opens the row menu"
+        );
+        rt.click("song-context-archive");
         rt.frame(0.0);
         assert!(rt.find("confirm-archive-dialog").is_some());
         rt.click("confirm-archive-accept");
