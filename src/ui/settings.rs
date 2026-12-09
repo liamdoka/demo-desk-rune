@@ -51,7 +51,7 @@ pub fn open(s: &mut AppState, tx: &mut rune::Tx) -> bool {
 /// instead of pressing Done (#48).
 fn clear_workspace_transients(s: &mut AppState) {
     s.overlays.close();
-    s.overlays.more = None;
+    s.overlays.more = false;
     s.library.menu = None;
     s.console.input_open = false;
     s.console.menu_take = None;

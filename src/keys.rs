@@ -133,7 +133,8 @@ fn escape(s: &mut AppState, tx: &mut Tx) {
         return;
     }
     // The toolbar's More menu is a kit menu, not `overlays.open`; its open flag is ours.
-    if s.overlays.more.take().is_some() {
+    if s.overlays.more {
+        s.overlays.more = false;
         return;
     }
     // The overlay layer (`rune_kit::root`) is above every pane: a popover, a confirm dialog.
@@ -792,11 +793,11 @@ mod settings_screen_keys {
 
         rt.click("toolbar-more");
         rt.frame(0.0);
-        assert!(rt.state.overlays.more.is_some(), "the More menu opened");
+        assert!(rt.state.overlays.more, "the More menu opened");
 
         rt.key(escape());
         rt.frame(0.0);
-        assert!(rt.state.overlays.more.is_none(), "Esc closed the menu");
+        assert!(!rt.state.overlays.more, "Esc closed the menu");
         assert_eq!(
             rt.state.screen,
             Screen::Workspace,

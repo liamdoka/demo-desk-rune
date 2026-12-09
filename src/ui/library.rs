@@ -19,8 +19,8 @@ use std::sync::atomic::AtomicBool;
 use rune::{Cx, El, Icon, Key, PointerPress, TextEdit, Tx, col, el, row, text};
 use rune_kit::shell::{Sidebar, SidebarRow};
 use rune_kit::{
-    Button, ButtonVariant, Callout, ControlSize, IconButton, IconButtonVariant, Kit, MenuItem,
-    TextInput,
+    Button, ButtonVariant, Callout, ControlSize, IconButton, IconButtonVariant, Kit, Menu,
+    MenuItem, TextInput,
 };
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -79,13 +79,30 @@ pub enum RowTarget {
     Section { song: SongId, section: SectionId },
 }
 
-/// A context menu opened by a secondary press on a sidebar row: which menu, which row, and the
-/// window point the press landed on. Exactly one is open at a time (the field holds one value).
+/// How a row menu is anchored. The overflow button opens from its element key so keyboard and
+/// assistive-technology activation land on the button; a secondary press may fall back to the
+/// window point it landed on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RowMenuAnchor {
+    Trigger,
+    Point(PointerPress),
+}
+
+/// A context menu opened from a sidebar row: which menu, which row, and where it is anchored.
+/// Exactly one is open at a time (the field holds one value).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RowMenu {
     pub menu: &'static str,
     pub target: RowTarget,
-    pub point: PointerPress,
+    pub anchor: RowMenuAnchor,
+}
+
+/// The menu's own key. It also names the overflow button's trigger anchor (`{key}-trigger`).
+fn row_menu_key(menu: &'static str, target: RowTarget) -> String {
+    match target {
+        RowTarget::Song(id) => format!("{menu}-{id}"),
+        RowTarget::Section { section, .. } => format!("{menu}-{section}"),
+    }
 }
 
 /// The launch pipeline's last outcome: the reports it produced and every visible failure.
@@ -264,16 +281,13 @@ pub fn layer(s: &AppState, k: &Kit) -> Vec<El> {
         return Vec::new();
     }
 
-    let trigger = el()
-        .key(format!("{}-trigger", menu.menu))
-        .absolute(menu.point.x, menu.point.y)
-        .size(0.0, 0.0)
-        .a11y_hidden();
-    let mut builder = rune_kit::context_menu(menu.menu, trigger, Some(menu.point)).on_close(
-        |s: &mut AppState| {
-            s.library.menu = None;
-        },
-    );
+    let key = row_menu_key(menu.menu, menu.target);
+    let mut builder = Menu::new(key).open(true).on_close(|s: &mut AppState| {
+        s.library.menu = None;
+    });
+    if let RowMenuAnchor::Point(point) = menu.anchor {
+        builder = builder.at(point.x, point.y);
+    }
     match menu.target {
         RowTarget::Song(id) => {
             builder = builder
@@ -492,7 +506,7 @@ fn select_section(s: &mut AppState, song: SongId, section: SectionId) {
 
 /// Finder-like: a secondary press selects the row it targets before its menu opens, so the menu
 /// always acts on the row under the pointer.
-fn open_song_menu(s: &mut AppState, tx: &mut Tx, id: SongId, point: PointerPress) {
+fn open_song_menu(s: &mut AppState, tx: &mut Tx, id: SongId, point: Option<PointerPress>) {
     if !select_song(s, tx, id) {
         return;
     }
@@ -502,7 +516,7 @@ fn open_song_menu(s: &mut AppState, tx: &mut Tx, id: SongId, point: PointerPress
     s.library.menu = Some(RowMenu {
         menu: SONG_MENU,
         target: RowTarget::Song(id),
-        point,
+        anchor: point.map_or(RowMenuAnchor::Trigger, RowMenuAnchor::Point),
     });
 }
 
@@ -512,7 +526,7 @@ fn open_section_menu(s: &mut AppState, song: SongId, section: SectionId, point: 
     s.library.menu = Some(RowMenu {
         menu: SECTION_MENU,
         target: RowTarget::Section { song, section },
-        point,
+        anchor: RowMenuAnchor::Point(point),
     });
 }
 
@@ -742,7 +756,7 @@ fn song_row(library: &Library, k: &Kit, summary: &SongSummary, selected: Option<
             select_song(s, tx, id);
         })
         .on_double_click(move |s: &mut AppState, tx: &mut Tx| begin_rename(s, tx, id))
-        .trailing(row_menu_button(k, id, &summary.name));
+        .trailing(row_menu_button(library, k, id, &summary.name));
     if library.renaming == Some(id) {
         builder = builder.renaming(
             &library.rename,
@@ -755,7 +769,7 @@ fn song_row(library: &Library, k: &Kit, summary: &SongSummary, selected: Option<
         .build(k)
         .key(format!("song-{id}"))
         .on_secondary_press(move |s: &mut AppState, point, tx| {
-            open_song_menu(s, tx, id, point);
+            open_song_menu(s, tx, id, Some(point));
         })
 }
 
@@ -811,28 +825,28 @@ fn first_section(s: &AppState, song: SongId) -> Option<SectionId> {
 ///
 /// It used to archive on press, which read as a one-click destructive action in a list where the
 /// button means "more". The menu is the same one a secondary press raises, so the row has one
-/// set of commands however it is opened.
-fn row_menu_button(k: &Kit, id: SongId, name: &str) -> El {
-    IconButton::new(&chrome::icons::MORE)
+/// set of commands however it is opened. The trigger is keyed by the menu's element key, so a
+/// keyboard or VoiceOver press lands on the button and Escape hands focus back to it.
+fn row_menu_button(library: &Library, k: &Kit, id: SongId, name: &str) -> El {
+    let open = library
+        .menu
+        .is_some_and(|menu| menu.target == RowTarget::Song(id));
+    let trigger = IconButton::new(&chrome::icons::MORE)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         .label(format!("More actions for “{name}”"))
         .help("More actions")
+        .expanded(open)
         .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
-            if let Some(point) = tx.press_point() {
-                open_song_menu(
-                    s,
-                    tx,
-                    id,
-                    PointerPress {
-                        x: point.window_x,
-                        y: point.window_y,
-                    },
-                );
-            }
+            open_song_menu(s, tx, id, None);
         })
         .build(k)
         .key(format!("song-{id}-menu"))
+        .press_on_return();
+    Menu::new(row_menu_key(SONG_MENU, RowTarget::Song(id)))
+        .open(open)
+        .trigger(trigger)
+        .build_trigger(k)
 }
 
 fn add_section(k: &Kit) -> El {
@@ -1290,6 +1304,16 @@ mod tests {
             "the overflow button opens the row's menu"
         );
         assert!(
+            matches!(
+                rt.state.library.menu,
+                Some(RowMenu {
+                    anchor: RowMenuAnchor::Trigger,
+                    ..
+                })
+            ),
+            "the overflow button anchors the menu to itself, not a pointer point"
+        );
+        assert!(
             rt.find("song-context-archive").is_some(),
             "the menu is mounted"
         );
@@ -1330,6 +1354,16 @@ mod tests {
             rt.state.library.menu.map(|menu| menu.target),
             Some(RowTarget::Song(target)),
             "the menu state names the row"
+        );
+        assert!(
+            matches!(
+                rt.state.library.menu,
+                Some(RowMenu {
+                    anchor: RowMenuAnchor::Point(_),
+                    ..
+                })
+            ),
+            "a secondary press keeps the press point as its fallback anchor"
         );
         for key in ["song-context-rename", "song-context-archive"] {
             assert!(rt.find(key).is_some(), "{key} is mounted");
@@ -1385,7 +1419,7 @@ mod tests {
         s.library.menu = Some(RowMenu {
             menu: SONG_MENU,
             target: RowTarget::Song(target),
-            point: PointerPress { x: 40.0, y: 120.0 },
+            anchor: RowMenuAnchor::Point(PointerPress { x: 40.0, y: 120.0 }),
         });
         let mut rt = shell_runtime(s);
         rt.click("song-context-rename");
@@ -1402,7 +1436,7 @@ mod tests {
         s.library.menu = Some(RowMenu {
             menu: SONG_MENU,
             target: RowTarget::Song(target),
-            point: PointerPress { x: 40.0, y: 120.0 },
+            anchor: RowMenuAnchor::Point(PointerPress { x: 40.0, y: 120.0 }),
         });
         let mut rt = shell_runtime(s);
         rt.click("song-context-archive");
@@ -1428,7 +1462,7 @@ mod tests {
                 song: song.id,
                 section,
             },
-            point: PointerPress { x: 40.0, y: 200.0 },
+            anchor: RowMenuAnchor::Point(PointerPress { x: 40.0, y: 200.0 }),
         });
         let mut rt = shell_runtime(s);
         rt.click("section-context-edit");
@@ -1447,7 +1481,7 @@ mod tests {
                 song: song.id,
                 section,
             },
-            point: PointerPress { x: 40.0, y: 200.0 },
+            anchor: RowMenuAnchor::Point(PointerPress { x: 40.0, y: 200.0 }),
         });
         let mut rt = shell_runtime(s);
         rt.click("section-context-delete");
@@ -1471,7 +1505,7 @@ mod tests {
         s.library.menu = Some(RowMenu {
             menu: SONG_MENU,
             target: RowTarget::Song(Uuid::from_u128(0xdead)),
-            point: PointerPress { x: 40.0, y: 120.0 },
+            anchor: RowMenuAnchor::Point(PointerPress { x: 40.0, y: 120.0 }),
         });
         let rt = shell_runtime(s);
         assert!(rt.find("song-context-rename").is_none());

@@ -96,7 +96,7 @@ const SCENES: &[Scene] = &[
     }),
     ("more-menu", |s| {
         ui::sheet::scene_sheet(s);
-        s.overlays.more = Some(rune::PointerPress { x: 1128.0, y: 27.0 });
+        s.overlays.more = true;
     }),
     ("settings", |s| {
         let _ = crate::ui::settings::open(s, &mut rune::Tx::default());
