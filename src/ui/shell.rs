@@ -357,9 +357,22 @@ mod tests {
         );
         let fill = rt
             .presented("strip-progress-fill")
-            .map(|([_, _, width, _], _)| width)
-            .unwrap_or(0.0);
-        assert!(fill > 1.0, "the strip progress fill is {fill} pt wide");
+            .map(|([x, _, width, _], _)| (x, width))
+            .unwrap_or((0.0, 0.0));
+        assert!(
+            fill.1 > 1.0,
+            "the strip progress fill is {} pt wide",
+            fill.1
+        );
+        let track_x = rt
+            .presented("strip-progress")
+            .map(|([x, _, _, _], _)| x)
+            .unwrap_or(-1.0);
+        assert!(
+            (fill.0 - track_x).abs() < 1.0,
+            "the fill grows from the track's left edge (fill x {}, track x {track_x})",
+            fill.0
+        );
 
         // Pausing swaps the glyph back without losing the strip.
         rt.click("strip-play");

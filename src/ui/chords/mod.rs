@@ -176,8 +176,9 @@ fn fingerprint(text: &str) -> u64 {
 /// Rebase a chord offset to a scalar boundary inside `line`. `line.len()` is kept: it is the
 /// append slot past the last character, which a drop to the right of the line targets.
 fn clamp_rel(line: &str, at: u32) -> Option<usize> {
+    // An empty paragraph still has one slot: offset 0, where the first typed character lands.
     if line.is_empty() {
-        return None;
+        return Some(0);
     }
     let mut at = (at as usize).min(line.len());
     while at > 0 && !line.is_char_boundary(at) {
@@ -539,7 +540,9 @@ pub fn set_near(s: &mut AppState, caret: usize, name: &str) -> Option<usize> {
     let slot = lane::slot_for(s, line)?;
     let lyrics = lane::line_text(&text, &slot).to_string();
     if lyrics.is_empty() {
-        return None;
+        // A fresh section has no text yet; a chord at offset 0 is still meaningful and keeps
+        // ⌘K / Add Chord working right after "Add section".
+        return set_chord(s, line, 0, name).then_some(slot.lyrics_start);
     }
     let mut rel = caret
         .saturating_sub(slot.lyrics_start)

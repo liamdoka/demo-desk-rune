@@ -346,6 +346,10 @@ pub fn save_section(s: &mut AppState, tx: &mut Tx) -> bool {
         song: song_id,
         section: section_id,
     };
+    // A new section is a structural change: rebuild the sheet so its paragraph appears in the
+    // lyric area immediately, then persist through the normal debounce.
+    crate::ui::sheet::refresh_structure(s);
+    crate::ui::save::mark_dirty(s, tx);
     s.details.section = SectionDraft::default();
     s.overlays.close();
     true
@@ -369,6 +373,8 @@ pub fn delete_pending_section(s: &mut AppState) -> bool {
     let Some(id) = s.details.pending_delete.take() else {
         return false;
     };
+    // Structure-only refresh follows, so pending text edits must land in the song first.
+    crate::ui::save::flush_blocking(s);
     let Some(song) = s.doc.song.as_mut() else {
         return false;
     };
@@ -378,6 +384,10 @@ pub fn delete_pending_section(s: &mut AppState) -> bool {
             s.selection = Selection::Song(song.id);
         }
         s.details.section = SectionDraft::default();
+        // Same structural rule as add: the paragraph has to leave the sheet now. The confirm
+        // runs without a `Tx`, so write through the blocking path (deletes are rare).
+        crate::ui::sheet::refresh_structure(s);
+        crate::ui::save::flush_blocking(s);
     }
     deleted
 }
@@ -1018,6 +1028,35 @@ mod tests {
         s.details.section.title_edited = true;
         choose_section_kind(&mut s, SectionKind::Bridge);
         assert_eq!(s.details.section.title.text, "Hook");
+    }
+
+    #[test]
+    fn adding_a_section_inserts_a_paragraph_in_the_sheet() {
+        let mut s = state_with_song();
+        s.doc.open(fixtures::small_song());
+        let mut rt = runtime(s);
+        rt.update(|s, tx| {
+            let before_anchors = s.doc.anchors.len();
+            let before_newlines = s.doc.edit.text.matches('\n').count();
+            open_section_editor(s);
+            s.details.section.title = TextEdit::new("Bridge 1");
+            s.details.section.title_edited = true;
+            assert!(save_section(s, tx), "the section saves");
+
+            // Section titles live in anchors, not in the lyric text; the new section shows up as
+            // one more paragraph plus one more anchor.
+            assert_eq!(s.doc.anchors.len(), before_anchors + 1, "one more anchor");
+            assert_eq!(
+                s.doc.edit.text.matches('\n').count(),
+                before_newlines + 1,
+                "one more paragraph in the sheet"
+            );
+            let song = s.doc.song.as_ref().expect("song");
+            assert_eq!(
+                song.sections.last().map(|x| x.title.as_str()),
+                Some("Bridge 1")
+            );
+        });
     }
 
     #[test]

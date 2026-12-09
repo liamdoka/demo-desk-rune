@@ -204,6 +204,15 @@ pub fn refresh(s: &mut AppState) -> bool {
     text_changed || structure_changed
 }
 
+/// Rebuild the editor after a **structural** change (a section added or deleted).
+///
+/// Structure-only on purpose: [`refresh`] syncs text *into* the song first, which would overwrite
+/// a just-added section with the old editor text. Callers must flush pending edits before mutating
+/// the structure, then call this.
+pub fn refresh_structure(s: &mut AppState) -> bool {
+    sync_structure(s)
+}
+
 /// The text → document direction: rebase the changed lines into the song.
 fn sync_text(s: &mut AppState) -> bool {
     let SheetDoc {

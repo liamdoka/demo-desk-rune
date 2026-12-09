@@ -152,7 +152,15 @@ mod tests {
                     .sum::<usize>()
             })
             .unwrap_or_default();
-        assert_eq!(chords, 1, "one chip was set");
+        assert_eq!(
+            chords,
+            1,
+            "one chip was set (focus={}, selected={:?}, popover={}, text={:?})",
+            rt.state.doc.edit.focus,
+            rt.state.chords.selected,
+            rt.state.chords.popover.is_some(),
+            rt.state.doc.edit.text
+        );
 
         // 5. Record ~2 s from the fake microphone, then stop into review.
         rt.click("record-key");

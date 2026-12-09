@@ -275,6 +275,13 @@ pub(super) fn nearest_free(
     let slot = slot_for(s, line)?;
     let pointer = chip_x(lyrics, pointer_rel);
     let mut best: Option<(f32, usize)> = None;
+    if lyrics.is_empty() {
+        // The only slot on an empty paragraph is its start.
+        if is_placement_free(s, line, 0, name, exclude, field_width) {
+            best = Some((0.0, 0));
+        }
+        return best.map(|(_, rel)| slot.lyrics_start + rel);
+    }
     let consider = |rel: usize, best: &mut Option<(f32, usize)>| {
         if !is_placement_free(s, line, rel as u32, name, exclude, field_width) {
             return;

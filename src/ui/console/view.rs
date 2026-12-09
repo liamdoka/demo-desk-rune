@@ -556,7 +556,9 @@ fn transport(s: &AppState, k: &Kit) -> El {
                 .radius(5.0)
                 .fill(k.c.border_muted)
                 .clip_rounded(5.0)
-                .center()
+                // Vertical centring only: `.center()` also centres horizontally, which makes a
+                // fraction-width fill grow out from the middle instead of from the left.
+                .center_y()
                 .on_drag(
                     move |s: &mut AppState, drag: &mut rune::Drag, tx: &mut Tx| {
                         if drag.w <= 0.0 || drag.phase == Phase::Up {
@@ -590,6 +592,9 @@ fn transport(s: &AppState, k: &Kit) -> El {
                         .w_full()
                         .radius(2.0)
                         .fill(k.c.text_accent)
+                        // `live_w_frac` anchors at the element's origin (default centre); a
+                        // progress bar must grow from its left edge.
+                        .origin(0.0, 0.5)
                         .live_w_frac(&progress)
                         .a11y_hidden(),
                 ),
