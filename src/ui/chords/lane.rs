@@ -133,14 +133,15 @@ pub(super) fn chord_abs(
     Some(slot.lyrics_start + rel)
 }
 
-/// Byte range of the chord's character in the sheet text.
+/// Byte range of the chord's character in the sheet text. `None` for the append slot past the
+/// last character, which has no glyph: its pill is placed from [`chip_x`] instead.
 pub(super) fn chord_range(
     text: &str,
     slot: &LineSlot,
     chord: &crate::domain::Chord,
 ) -> Option<std::ops::Range<usize>> {
     let line = line_text(text, slot);
-    if line.is_empty() {
+    if line.is_empty() || chord.at as usize >= line.len() {
         return None;
     }
     let mut rel = (chord.at as usize).min(line.len().saturating_sub(1));
@@ -216,10 +217,12 @@ pub(super) fn is_placement_free(
     let text = &s.doc.edit.text;
     let lyrics = line_text(text, &slot);
     let rel = at as usize;
-    if rel >= lyrics.len() || !lyrics.is_char_boundary(rel) {
+    // `rel == lyrics.len()` is the append slot past the last character: no glyph to sit on, but a
+    // measured x (the line's width) and the same collision rules.
+    if lyrics.is_empty() || rel > lyrics.len() || !lyrics.is_char_boundary(rel) {
         return false;
     }
-    if char_at(lyrics, rel).is_none() {
+    if rel < lyrics.len() && char_at(lyrics, rel).is_none() {
         return false;
     }
     let (x, right) = rect(chip_x(lyrics, rel), name);
@@ -241,10 +244,12 @@ pub(super) fn is_placement_free(
         if index as isize == exclude {
             continue;
         }
-        let Some(other_abs) = chord_range(text, &slot, other) else {
-            continue;
-        };
-        let other_rel = other_abs.start - slot.lyrics_start;
+        // Use the chord's own column, not its glyph range: an end-of-line chord has no glyph but
+        // still owns the append slot's x.
+        let mut other_rel = (other.at as usize).min(lyrics.len());
+        while other_rel > 0 && !lyrics.is_char_boundary(other_rel) {
+            other_rel -= 1;
+        }
         let (other_x, other_right) = rect(chip_x(lyrics, other_rel), &other.name);
         let other_left = other_x - COLLISION_PAD;
         let other_right = other_right + COLLISION_PAD;
@@ -255,7 +260,9 @@ pub(super) fn is_placement_free(
     true
 }
 
-/// The nearest free character by chip centre X inside `line`. Returns an absolute byte.
+/// The nearest free character by chip centre X inside `line`. Returns an absolute byte. A pointer
+/// past the last character also considers the append slot (`line.len()`), so a drop in the blank
+/// space to the right of the line goes after it instead of clamping back onto the last glyph.
 pub(super) fn nearest_free(
     s: &AppState,
     line: usize,
@@ -268,18 +275,53 @@ pub(super) fn nearest_free(
     let slot = slot_for(s, line)?;
     let pointer = chip_x(lyrics, pointer_rel);
     let mut best: Option<(f32, usize)> = None;
-    for (rel, _) in lyrics.char_indices() {
-        if rel >= lyrics.len()
-            || !is_placement_free(s, line, rel as u32, name, exclude, field_width)
-        {
-            continue;
+    let consider = |rel: usize, best: &mut Option<(f32, usize)>| {
+        if !is_placement_free(s, line, rel as u32, name, exclude, field_width) {
+            return;
         }
         let distance = (chip_x(lyrics, rel) - pointer).abs();
         if best.is_none_or(|(best_distance, _)| distance < best_distance) {
-            best = Some((distance, rel));
+            *best = Some((distance, rel));
         }
+    };
+    for (rel, _) in lyrics.char_indices() {
+        consider(rel, &mut best);
+    }
+    // The append slot only exists past the line end: dropping inside an occupied line must still
+    // reject rather than escape to the end.
+    if pointer_rel >= lyrics.len() && !lyrics.is_empty() {
+        consider(lyrics.len(), &mut best);
     }
     best.map(|(_, rel)| slot.lyrics_start + rel)
+}
+
+/// The byte of the character under a lane pointer, relative to `line`.
+///
+/// `Tx::text_offset_at` answers with the nearest caret *boundary*: in a glyph's trailing half that
+/// is the next character's start, so anchoring a chip on it lands every drop one column to the
+/// right, and past the last character `line.len()` is the only boundary left, which used to clamp
+/// back onto the previous character. The lane is a separate element from the field, so the handler
+/// converts its pointer into the field's own space (`window_x - field_x`, both as drawn, captured
+/// from the `lyrics` layout in [`decorate`]) and this compares it with the same [`chip_x`]
+/// arithmetic the chips paint with. The top lane sits a lane-height above the field and a
+/// `line_widget` lane lives inside the text flow, but both share the field's x, so one conversion
+/// covers every lane. Past the line end the result stays `line.len()`, the append slot.
+pub(super) fn column_at(line: &str, x: f32, caret: usize) -> usize {
+    if line.is_empty() {
+        return 0;
+    }
+    let mut at = caret.min(line.len());
+    while at > 0 && !line.is_char_boundary(at) {
+        at -= 1;
+    }
+    // A pointer left of the nearest boundary's own x is over the character before that boundary.
+    if at > 0 && x < chip_x(line, at) {
+        line.get(..at)
+            .and_then(|head| head.char_indices().last())
+            .map_or(0, |(previous, _)| previous)
+    } else {
+        at
+    }
 }
 
 // --- painting ---------------------------------------------------------------
@@ -422,16 +464,20 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
                 continue;
             }
             let key = format!("chord-{}-{index}", paragraph);
-            let Some(rect) = cx.layout(&key) else {
+            let at = chord.at as usize;
+            let x = match cx.layout(&key) {
+                Some(rect) => rect[0] - field_x,
+                // A chord past the last character has no glyph to key a highlight to; its pill
+                // sits at the measured end of the line, the x the drop and collision rules use.
+                None if at >= lyrics.len() && !lyrics.is_empty() => chip_x(lyrics, at),
                 // The first frame has no highlight layout yet; the next sees it.
-                continue;
+                None => continue,
             };
-            let x = rect[0] - field_x;
             let y = (metrics::LANE_OFFSET - metrics::CHIP_H) * 0.5;
             let selected = s.chords.selected == Some((paragraph, index));
             let hidden = hide_dragged(s, paragraph, index);
             let paint = ChipPaint { selected, hidden };
-            strip = strip.child(pill(paragraph, index, chord, x, y, paint, dark));
+            strip = strip.child(pill(paragraph, index, chord, [x, y], field_x, paint, dark));
         }
         if !composing
             && let Some((marker_line, abs)) = s.chords.hover_marker
@@ -442,20 +488,24 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
         }
         strip = strip
             .on_pointer_move_local(move |_s: &mut AppState, p, tx| {
+                // The lane is its own element (an absolute overlay for line 0, a `line_widget`
+                // below it), so convert the pointer from window points into the field's space
+                // before resolving the column. `text_offset_at` itself still takes window points.
+                let x = p.window_x - field_x;
                 tx.text_offset_at("lyrics", p.window_x, p.window_y, move |s, offset, _| {
-                    hover_lane(s, paragraph, offset);
+                    hover_lane(s, paragraph, offset, x);
                 });
             })
             .on_press_tx(move |_s: &mut AppState, tx| {
                 let Some(point) = tx.press_point() else {
                     return;
                 };
-                let local_x = point.x;
+                let x = point.window_x - field_x;
                 tx.text_offset_at(
                     "lyrics",
                     point.window_x,
                     point.window_y,
-                    move |s, offset, tx| press_lane(s, paragraph, offset, local_x, tx),
+                    move |s, offset, tx| press_lane(s, paragraph, offset, x, tx),
                 );
             })
             .on_hover_change(move |s: &mut AppState, inside: bool, _tx| {
@@ -558,9 +608,9 @@ fn hide_dragged(s: &AppState, line: usize, index: usize) -> bool {
 /// The shipped 6 pt pad around the 8 pt insertion marker.
 const MARKER_HIT_PAD: f32 = 6.0;
 
-/// The insertion marker's absolute byte for a pointer at `offset`, or `None` when the slot is
-/// not on `paragraph` or has no free character.
-fn marker_at(s: &AppState, paragraph: usize, offset: usize) -> Option<u32> {
+/// The insertion marker's absolute byte for a pointer at `offset` whose field-space x is `x`, or
+/// `None` when the slot is not on `paragraph` or has no free character.
+fn marker_at(s: &AppState, paragraph: usize, offset: usize, x: f32) -> Option<u32> {
     let text = &s.doc.edit.text;
     if paragraph_of_byte(text, offset) != paragraph {
         return None;
@@ -570,18 +620,21 @@ fn marker_at(s: &AppState, paragraph: usize, offset: usize) -> Option<u32> {
     if lyrics.is_empty() {
         return None;
     }
-    let mut rel = offset
-        .saturating_sub(slot.lyrics_start)
-        .min(lyrics.len().saturating_sub(1));
+    let rel = column_at(&lyrics, x, offset.saturating_sub(slot.lyrics_start));
+    // The marker only offers character slots: a new chip needs a character to ride, so past the
+    // line end the marker stays on the last one. Dragging an existing chip may still target the
+    // append slot (see [`nearest_free`]).
+    let mut rel = rel.min(lyrics.len().saturating_sub(1));
     while rel > 0 && !lyrics.is_char_boundary(rel) {
         rel -= 1;
     }
     nearest_free(s, paragraph, &lyrics, rel, "C", -1, f32::INFINITY).map(|abs| abs as u32)
 }
 
-/// Track the pointer over a lane: move the hover rail and the insertion marker.
-fn hover_lane(s: &mut AppState, paragraph: usize, offset: Option<usize>) {
-    let marker = offset.and_then(|offset| marker_at(s, paragraph, offset));
+/// Track the pointer over a lane: move the hover rail and the insertion marker. `x` is the
+/// pointer in the field's own points (`window_x - field_x`).
+fn hover_lane(s: &mut AppState, paragraph: usize, offset: Option<usize>, x: f32) {
+    let marker = offset.and_then(|offset| marker_at(s, paragraph, offset, x));
     s.chords.hover_line = Some(paragraph);
     let next = marker.map(|abs| (paragraph, abs));
     if s.chords.hover_marker != next {
@@ -602,12 +655,14 @@ fn clear_lane_hover(s: &mut AppState, paragraph: usize) {
 }
 
 /// A press in a lane: only the insertion marker (plus its 6 pt pad) adds a chord, as the shipped
-/// `mouseDown` did. The editor opens empty; the chip is created on a non-empty commit.
+/// `mouseDown` did. The editor opens empty; the chip is created on a non-empty commit. `x` is the
+/// press point in the field's own points (`window_x - field_x`), which is also what the marker's
+/// paint geometry uses.
 fn press_lane(
     s: &mut AppState,
     paragraph: usize,
     offset: Option<usize>,
-    local_x: f32,
+    x: f32,
     tx: &mut rune::Tx,
 ) {
     if s.chords.editing.is_some() {
@@ -616,7 +671,7 @@ fn press_lane(
     let Some(offset) = offset else {
         return;
     };
-    let Some(abs) = marker_at(s, paragraph, offset) else {
+    let Some(abs) = marker_at(s, paragraph, offset, x) else {
         return;
     };
     let Some(slot) = slot_for(s, paragraph) else {
@@ -625,7 +680,7 @@ fn press_lane(
     let lyrics = line_text(&s.doc.edit.text, &slot).to_string();
     let rel = (abs as usize).saturating_sub(slot.lyrics_start);
     let centre = chip_x(&lyrics, rel) + metrics::HOVER_MARKER * 0.5;
-    if (local_x - centre).abs() > metrics::HOVER_MARKER * 0.5 + MARKER_HIT_PAD {
+    if (x - centre).abs() > metrics::HOVER_MARKER * 0.5 + MARKER_HIT_PAD {
         return;
     }
     super::begin_add(s, paragraph, abs as usize, tx);
@@ -654,12 +709,13 @@ fn pill(
     line: usize,
     index: usize,
     chord: &crate::domain::Chord,
-    x: f32,
-    y: f32,
+    at: [f32; 2],
+    field_x: f32,
     paint: ChipPaint,
     dark: bool,
 ) -> El {
     let ChipPaint { selected, hidden } = paint;
+    let [x, y] = at;
     let name = chord.name.clone();
     let width = chip_width(&name);
     let accent = theme::accent(dark);
@@ -698,7 +754,7 @@ fn pill(
         .on_drag({
             let drag_name = name.clone();
             move |s: &mut AppState, drag: &mut rune::Drag, tx: &mut rune::Tx| {
-                super::editor::drag_chip(s, line, index, &drag_name, drag, tx);
+                super::editor::drag_chip(s, line, index, &drag_name, field_x, drag, tx);
             }
         })
         .on_secondary_press(move |s: &mut AppState, point, _tx| {

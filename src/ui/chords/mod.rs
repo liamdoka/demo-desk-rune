@@ -69,7 +69,8 @@ pub struct DragState {
     pub name: String,
     pub start: [f32; 2],
     pub point: [f32; 2],
-    /// The snapped drop target: `(paragraph, absolute byte)`.
+    /// The snapped drop target: `(paragraph, byte relative to the line's lyrics)`, the same
+    /// space `Chord::at` and `move_chord` use.
     pub target: Option<(usize, u32)>,
     pub moved: bool,
 }
@@ -172,12 +173,13 @@ fn fingerprint(text: &str) -> u64 {
     hasher.finish()
 }
 
-/// Rebase a chord offset to a scalar boundary inside `line`, clamped to the last character.
+/// Rebase a chord offset to a scalar boundary inside `line`. `line.len()` is kept: it is the
+/// append slot past the last character, which a drop to the right of the line targets.
 fn clamp_rel(line: &str, at: u32) -> Option<usize> {
     if line.is_empty() {
         return None;
     }
-    let mut at = (at as usize).min(line.len().saturating_sub(1));
+    let mut at = (at as usize).min(line.len());
     while at > 0 && !line.is_char_boundary(at) {
         at -= 1;
     }
@@ -693,7 +695,7 @@ fn anchor_edit(s: &AppState, line: usize, at: u32, tx: &mut Tx) {
     if lyrics.is_empty() {
         return;
     }
-    let mut rel = (at as usize).min(lyrics.len().saturating_sub(1));
+    let mut rel = (at as usize).min(lyrics.len());
     while rel > 0 && !lyrics.is_char_boundary(rel) {
         rel -= 1;
     }

@@ -15,12 +15,15 @@ use crate::ui::chords::lane;
 use super::DragState;
 
 /// The drag gesture on a lane pill. Down arms, Move snaps to the nearest free character, Up
-/// commits. Escape/cancel leaves the chord where it was.
+/// commits. Escape/cancel leaves the chord where it was. `field_x` is the `lyrics` field's own
+/// origin captured in `decorate`: the pill lives in a lane element, so pointer x is converted into
+/// the field's space (`window_x - field_x`) before the column is resolved.
 pub(super) fn drag_chip(
     s: &mut AppState,
     line: usize,
     index: usize,
     name: &str,
+    field_x: f32,
     drag: &mut rune::Drag,
     tx: &mut rune::Tx,
 ) {
@@ -54,13 +57,14 @@ pub(super) fn drag_chip(
             if !state.moved {
                 return;
             }
+            let x = point[0] - field_x;
             tx.text_offset_at(
                 "lyrics",
                 point[0],
                 point[1],
-                |s: &mut AppState, offset, _| {
+                move |s: &mut AppState, offset, _| {
                     if let Some(offset) = offset {
-                        resolve_drag(s, offset);
+                        resolve_drag(s, offset, x);
                     }
                 },
             );
@@ -73,6 +77,8 @@ pub(super) fn drag_chip(
             if cancelled || !drag.moved {
                 return;
             }
+            // `drag.target` is stored the way `Chord::at` addresses a line — a byte relative to
+            // its lyrics — so it goes straight to `move_chord`; `from_at` is read the same way.
             let Some((to_line, to_at)) = drag.target else {
                 return;
             };
@@ -100,8 +106,10 @@ fn source_at(s: &AppState, line: usize, index: usize) -> Option<u32> {
         .map(|chord| chord.at)
 }
 
-/// Snap the drag to the nearest free column on the paragraph under the pointer.
-pub(super) fn resolve_drag(s: &mut AppState, offset: usize) {
+/// Snap the drag to the nearest free column on the paragraph under the pointer. `x` is the pointer
+/// in the `lyrics` field's own points (`window_x - field_x`): `text_offset_at` only identifies the
+/// paragraph, while the column comes from the character actually under the pointer.
+pub(super) fn resolve_drag(s: &mut AppState, offset: usize, x: f32) {
     let text = s.doc.edit.text.clone();
     let line = lane::paragraph_of_byte(&text, offset);
     let Some(slot) = lane::slot_for(s, line) else {
@@ -123,12 +131,7 @@ pub(super) fn resolve_drag(s: &mut AppState, offset: usize) {
     let name = drag.name.clone();
     let source = drag.line;
     let source_index = drag.index;
-    let mut rel = offset
-        .saturating_sub(slot.lyrics_start)
-        .min(lyrics.len().saturating_sub(1));
-    while rel > 0 && !lyrics.is_char_boundary(rel) {
-        rel -= 1;
-    }
+    let rel = lane::column_at(&lyrics, x, offset.saturating_sub(slot.lyrics_start));
     let exclude = if source == line {
         source_index as isize
     } else {
@@ -136,7 +139,11 @@ pub(super) fn resolve_drag(s: &mut AppState, offset: usize) {
     };
     let target = lane::nearest_free(s, line, &lyrics, rel, &name, exclude, f32::INFINITY);
     if let Some(drag) = s.chords.drag.as_mut() {
-        drag.target = target.map(|abs| (line, abs as u32));
+        // `nearest_free` answers in sheet bytes; store the target the way `Chord::at` and
+        // `move_chord` address a line (relative to its lyrics). Keeping absolute bytes here made
+        // every drop below the first line clamp to that line's length — the end — because the
+        // offset was re-read as a line column.
+        drag.target = target.map(|abs| (line, (abs - slot.lyrics_start) as u32));
     }
 }
 

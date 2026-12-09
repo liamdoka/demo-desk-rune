@@ -473,8 +473,8 @@ fn drag_to_occupied_column_is_rejected() {
         target: Some((1, 0)),
         moved: true,
     });
-    // Byte 1 is on the fully occupied first line.
-    chords::editor::resolve_drag(&mut s, 1);
+    // Byte 1 is on the fully occupied first line, at x 4 (inside its first character).
+    chords::editor::resolve_drag(&mut s, 1, 4.0);
     let drag = match s.chords.drag.as_ref() {
         Some(drag) => drag,
         None => panic!("the drag is armed"),
@@ -536,6 +536,215 @@ fn chips_hide_while_composing() {
     assert!(
         rt.text_line("lyrics", 0).is_some(),
         "the field still lays out; only the chips are omitted"
+    );
+}
+
+// --- Drag targeting (#26) ---------------------------------------------------
+
+/// The window point at the centre of character `rel` on a laid-out line, `dy` from the line top.
+/// Aiming at the centre keeps a drop unambiguous about which character it is over.
+fn char_centre(lyrics: &str, rect: [f32; 4], rel: usize, dy: f32) -> (f32, f32) {
+    let width = lyrics
+        .get(rel..)
+        .and_then(|tail| tail.chars().next())
+        .map(|ch| measure(&ch.to_string(), &[], theme::type_::BODY, None).0)
+        .unwrap_or(0.0);
+    (
+        rect[0] + lane::chip_x(lyrics, rel) + width * 0.5,
+        rect[1] + dy,
+    )
+}
+
+/// One lyric line with a single chip at `at`, so every other column is free and a drop's byte is
+/// the character it landed on.
+fn one_chip_song(lyrics: &str, at: usize) -> AppState {
+    let mut s = AppState::default();
+    let mut song = fixtures::empty_song();
+    song.sections[0].lines = vec![Line::new(lyrics), Line::new("second line")];
+    song.sections[0].lines[0].chords = vec![Chord::new(at as u32, "C")];
+    s.doc.open(song);
+    s
+}
+
+/// Pointer drag from `from` to `to` with a frame per step, as a real gesture arrives.
+fn drag(rt: &mut Runtime<AppState>, from: (f32, f32), to: (f32, f32)) {
+    rt.pointer_down(from.0, from.1);
+    rt.frame(0.0);
+    for step in 1..=6 {
+        let t = step as f32 / 6.0;
+        rt.pointer_move(from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+        rt.frame(0.0);
+    }
+    rt.pointer_up(to.0, to.1);
+    rt.frame(0.0);
+}
+
+fn offsets_of(s: &AppState, paragraph: usize) -> Vec<(String, u32)> {
+    chord_offsets(s, paragraph)
+        .into_iter()
+        .map(|(_, chord)| (chord.name, chord.at))
+        .collect()
+}
+
+#[test]
+fn drag_targets_the_character_under_the_pointer() {
+    let lyrics = "abcdefghijkl";
+    // Left, middle and right of one line: each drop lands on the byte under the pointer, not one
+    // column to its right as a raw caret boundary would.
+    for target in [2usize, 5, 9] {
+        let mut rt = runtime(one_chip_song(lyrics, 0));
+        let (line, rect) = line_at(&rt, 0);
+        assert_eq!(line, lyrics);
+        let from = match rt.find("chord-pill-0-0") {
+            Some(point) => point,
+            None => panic!("the C pill is mounted"),
+        };
+        drag(&mut rt, from, char_centre(lyrics, rect, target, -8.0));
+        assert_eq!(
+            offsets_of(&rt.state, 0),
+            vec![("C".to_string(), target as u32)],
+            "a drop on character {target} lands there"
+        );
+    }
+
+    // Past the last character: the append slot, not the previous character.
+    let mut rt = runtime(one_chip_song(lyrics, 0));
+    let (_, rect) = line_at(&rt, 0);
+    let from = match rt.find("chord-pill-0-0") {
+        Some(point) => point,
+        None => panic!("the C pill is mounted"),
+    };
+    let past = (
+        rect[0] + lane::chip_x(lyrics, lyrics.len()) + 12.0,
+        rect[1] - 8.0,
+    );
+    drag(&mut rt, from, past);
+    assert_eq!(
+        offsets_of(&rt.state, 0),
+        vec![("C".to_string(), lyrics.len() as u32)],
+        "a drop past the line end appends after the last character"
+    );
+}
+
+#[test]
+fn drag_back_from_the_end_to_the_start() {
+    let lyrics = "abcdefghij";
+    let mut rt = runtime(one_chip_song(lyrics, lyrics.len()));
+    let (_, rect) = line_at(&rt, 0);
+    assert_eq!(offsets_of(&rt.state, 0), vec![("C".to_string(), 10)]);
+    let from = match rt.find("chord-pill-0-0") {
+        Some(point) => point,
+        None => panic!("the end chip's pill is mounted"),
+    };
+
+    drag(&mut rt, from, char_centre(lyrics, rect, 0, -8.0));
+    assert_eq!(
+        offsets_of(&rt.state, 0),
+        vec![("C".to_string(), 0)],
+        "a chip in the append slot drags back to the start of the line"
+    );
+}
+
+#[test]
+fn drag_columns_are_field_relative_on_the_top_and_line_widget_lanes() {
+    // The fixture's field is inset from the window's left edge: paragraph 0's lane is the
+    // absolutely positioned top lane, later lines use `line_widget` lanes. Both resolve through
+    // the field's own origin.
+    let mut rt = runtime(fixture());
+    let (first, first_rect) = line_at(&rt, 0);
+    let (third, third_rect) = line_at(&rt, 2);
+    assert!(
+        first_rect[0] > 10.0 && third_rect[0] > 10.0,
+        "the field has a non-zero origin: {first_rect:?}"
+    );
+
+    // Top lane: the Amaj7 chip (byte 11) onto a free column of the same line.
+    let from = match rt.find("chord-pill-0-1") {
+        Some(point) => point,
+        None => panic!("the Amaj7 pill is mounted"),
+    };
+    drag(&mut rt, from, char_centre(&first, first_rect, 20, -8.0));
+    assert!(
+        offsets_of(&rt.state, 0)
+            .iter()
+            .any(|(name, at)| name == "Amaj7" && *at == 20),
+        "the top lane resolves the drop in field space: {:?}",
+        offsets_of(&rt.state, 0)
+    );
+
+    // `line_widget` lane: C#m7 (byte 0) on paragraph 2 to a free column.
+    let from = match rt.find("chord-pill-2-0") {
+        Some(point) => point,
+        None => panic!("the C#m7 pill is mounted"),
+    };
+    drag(&mut rt, from, char_centre(&third, third_rect, 18, -8.0));
+    assert!(
+        offsets_of(&rt.state, 2)
+            .iter()
+            .any(|(name, at)| name == "C#m7" && *at == 18),
+        "a line_widget lane resolves the drop in field space: {:?}",
+        offsets_of(&rt.state, 2)
+    );
+}
+
+#[test]
+fn column_at_converts_window_points_with_the_field_origin() {
+    let line = "Did you know";
+    let field_x = 36.0;
+    for rel in [0usize, 3, 6] {
+        let local = lane::chip_x(line, rel) + 1.0;
+        assert_eq!(
+            lane::column_at(line, local, rel),
+            rel,
+            "field-space x on character {rel}"
+        );
+        assert_eq!(
+            lane::column_at(line, field_x + local, rel),
+            rel,
+            "the same point in window space, converted with field_x = {field_x}"
+        );
+    }
+    // Past the last character the result is the text length in both spaces.
+    let past = lane::chip_x(line, line.len()) + 8.0;
+    assert_eq!(lane::column_at(line, past, line.len()), line.len());
+    assert_eq!(
+        lane::column_at(line, field_x + past, line.len()),
+        line.len()
+    );
+}
+
+#[test]
+fn click_marker_inserts_at_the_clicked_column_on_a_line_widget_lane() {
+    let mut rt = runtime(fixture());
+    let caret_before = rt.state.doc.edit.focus;
+    // Paragraph 2's lane is a `line_widget` inside the text flow, above its line.
+    let (lyrics, rect) = line_at(&rt, 2);
+    assert!(rect[0] > 10.0, "the field has a non-zero origin");
+    let target = 12;
+    let (x, y) = char_centre(&lyrics, rect, target, -8.0);
+
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    assert!(
+        rt.find("chord-marker-2").is_some(),
+        "hovering the lower lane shows its marker"
+    );
+
+    click(&mut rt, x, y);
+    assert!(rt.state.chords.editing.is_some(), "the empty editor opened");
+    assert_eq!(
+        rt.state.doc.edit.focus, caret_before,
+        "a press in the lane does not move the lyric caret"
+    );
+
+    key(&mut rt, Key::Text("G".to_string()));
+    key(&mut rt, Key::Enter);
+    assert!(
+        offsets_of(&rt.state, 2)
+            .iter()
+            .any(|(name, at)| name == "G" && *at == target as u32),
+        "the committed chip is at the clicked column {target}: {:?}",
+        offsets_of(&rt.state, 2)
     );
 }
 
