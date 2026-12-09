@@ -836,6 +836,26 @@ pub(super) fn cancel_edit(s: &mut AppState, tx: &mut Tx) {
     tx.focus("lyrics", false);
 }
 
+/// Dismiss the inline editor because the user left it (a press outside the field, or the field
+/// losing focus). A valid, non-empty draft commits; an empty or invalid draft is cancelled, so
+/// an empty slot adds no chip and an invalid name is discarded rather than left open. Unlike
+/// Enter, which keeps an invalid draft open for fixing. Idempotent: the focus change that
+/// `commit_edit`/`cancel_edit` cause re-enters here with `editing` already `None` and no-ops.
+pub(super) fn dismiss_edit(s: &mut AppState, tx: &mut Tx) {
+    let Some(edit) = s.chords.editing.as_ref() else {
+        return;
+    };
+    let name = edit.edit.text.trim().to_string();
+    let valid = !name.is_empty() && validate_edit(s);
+    let committed = valid && commit_edit(s, tx);
+    if !committed {
+        cancel_edit(s, tx);
+    }
+    // Clear hover after the commit/cancel: `set_chord` re-arms `hover_line` on a commit.
+    s.chords.hover_line = None;
+    s.chords.hover_marker = None;
+}
+
 /// Open (or close) the Add Chord popover. Wired to ⌘K by the menu unit.
 pub fn add_chord(s: &mut AppState, tx: &mut Tx) {
     if s.chords.popover.is_some() {

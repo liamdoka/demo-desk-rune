@@ -1218,3 +1218,215 @@ fn lyric_geometry_follows_the_mono_setting_and_the_text_size() {
         "the Settings text size scales the measurement too: {large} vs {prop}"
     );
 }
+
+// --- Inline editor dismissal (#74) -------------------------------------------
+
+/// Open the empty inline editor for a new chord on line 0 at a free column, through the same
+/// `begin_add` the lane marker calls. Returns the column (byte offset into the line's lyrics).
+fn open_new_chord_editor(rt: &mut Runtime<AppState>) -> usize {
+    let rel = 5;
+    let slot = match lane::slot_for(&rt.state, 0) {
+        Some(slot) => slot,
+        None => panic!("paragraph 0 exists"),
+    };
+    let abs = slot.lyrics_start + rel;
+    rt.update(|s, tx| chords::begin_add(s, 0, abs, tx));
+    rt.frame(0.0);
+    rt.frame(0.0);
+    rt.frame(0.0);
+    assert!(
+        rt.state.chords.editing.is_some(),
+        "setup: the empty editor opened"
+    );
+    assert!(
+        rt.find("inline-chord-field").is_some(),
+        "setup: the inline field is mounted"
+    );
+    rel
+}
+
+#[test]
+fn clicking_off_a_new_chord_closes_the_empty_editor() {
+    let mut rt = runtime(fixture());
+    open_new_chord_editor(&mut rt);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("inline-chord-field"),
+        "setup: the inline field holds focus"
+    );
+    let before = offsets_of(&rt.state, 0);
+
+    rt.click("lyrics");
+    rt.frame(0.0);
+    rt.frame(0.0);
+
+    assert!(
+        rt.state.chords.editing.is_none(),
+        "clicking the lyrics dismisses the empty editor"
+    );
+    assert!(
+        rt.find("inline-chord-field").is_none(),
+        "the inline field unmounted after clicking off"
+    );
+    assert_ne!(
+        rt.presented_focus_key(),
+        Some("inline-chord-field"),
+        "focus left the inline field"
+    );
+    assert_eq!(
+        offsets_of(&rt.state, 0),
+        before,
+        "an empty new slot adds no chip"
+    );
+}
+
+#[test]
+fn clicking_off_a_typed_new_chord_commits_it() {
+    let mut rt = runtime(fixture());
+    let rel = open_new_chord_editor(&mut rt);
+
+    key(&mut rt, Key::Text("G".to_string()));
+    assert_eq!(
+        rt.state
+            .chords
+            .editing
+            .as_ref()
+            .map(|edit| edit.edit.text.as_str()),
+        Some("G"),
+        "setup: the draft reached the field"
+    );
+    assert!(
+        rt.state
+            .chords
+            .editing
+            .as_ref()
+            .is_some_and(|edit| edit.valid),
+        "setup: G at byte {rel} is a free placement"
+    );
+
+    rt.click("lyrics");
+    rt.frame(0.0);
+    rt.frame(0.0);
+
+    assert!(rt.state.chords.editing.is_none(), "the editor closed");
+    assert!(
+        rt.find("inline-chord-field").is_none(),
+        "the inline field unmounted after clicking off"
+    );
+    assert!(
+        offsets_of(&rt.state, 0)
+            .iter()
+            .any(|(name, at)| name == "G" && *at == rel as u32),
+        "the typed chord was committed at byte {rel}: {:?}",
+        offsets_of(&rt.state, 0)
+    );
+}
+
+#[test]
+fn clicking_off_an_invalid_new_chord_discards_it() {
+    let mut rt = runtime(fixture());
+    open_new_chord_editor(&mut rt);
+
+    // A long name at byte 5 runs into the Amaj7 chip at byte 11, so it cannot be placed.
+    for ch in "Gmaj7xxxxxxxxxx".chars() {
+        key(&mut rt, Key::Text(ch.to_string()));
+    }
+    assert!(
+        rt.state
+            .chords
+            .editing
+            .as_ref()
+            .is_some_and(|edit| !edit.valid),
+        "setup: the long draft is invalid at its slot"
+    );
+    // Enter still keeps an invalid draft open; only leaving the field discards it.
+    key(&mut rt, Key::Enter);
+    assert!(
+        rt.state.chords.editing.is_some(),
+        "setup: Enter keeps an invalid draft open"
+    );
+    let before = offsets_of(&rt.state, 0);
+
+    rt.click("lyrics");
+    rt.frame(0.0);
+    rt.frame(0.0);
+
+    assert!(
+        rt.state.chords.editing.is_none(),
+        "clicking off dismisses an invalid draft instead of leaving it open"
+    );
+    assert!(
+        rt.find("inline-chord-field").is_none(),
+        "the inline field unmounted after clicking off"
+    );
+    assert_eq!(
+        offsets_of(&rt.state, 0),
+        before,
+        "the invalid name was discarded, not committed"
+    );
+}
+
+#[test]
+fn clicking_inside_the_inline_field_keeps_it_open() {
+    let mut rt = runtime(fixture());
+    open_new_chord_editor(&mut rt);
+    let (x, y) = match rt.find("inline-chord-field") {
+        Some(point) => point,
+        None => panic!("setup: the inline field is mounted"),
+    };
+
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    rt.frame(0.0);
+
+    assert!(
+        rt.state.chords.editing.is_some(),
+        "a press inside the field keeps the editor open"
+    );
+    assert!(
+        rt.find("inline-chord-field").is_some(),
+        "the inline field stays mounted"
+    );
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("inline-chord-field"),
+        "the inline field keeps focus"
+    );
+}
+
+#[test]
+fn losing_focus_commits_a_valid_new_chord_and_clears_hover() {
+    let mut rt = runtime(fixture());
+    let rel = open_new_chord_editor(&mut rt);
+    key(&mut rt, Key::Text("G".to_string()));
+    assert!(
+        rt.state.chords.hover_line.is_some(),
+        "setup: the lane hover is armed while editing"
+    );
+
+    // A focus move that is not a pointer press (Tab, programmatic focus): the field's
+    // focus-change observer must dismiss the editor the same way clicking off does.
+    rt.update(|_, tx| tx.focus("lyrics", false));
+    rt.frame(0.0);
+    rt.frame(0.0);
+    rt.frame(0.0);
+
+    assert!(rt.state.chords.editing.is_none(), "the editor closed");
+    assert!(
+        offsets_of(&rt.state, 0)
+            .iter()
+            .any(|(name, at)| name == "G" && *at == rel as u32),
+        "the valid draft was committed on focus loss: {:?}",
+        offsets_of(&rt.state, 0)
+    );
+    assert!(
+        rt.state.chords.hover_line.is_none() && rt.state.chords.hover_marker.is_none(),
+        "dismissal cleared the lane hover state"
+    );
+    assert_ne!(
+        rt.presented_focus_key(),
+        Some("inline-chord-field"),
+        "focus left the inline field"
+    );
+}
