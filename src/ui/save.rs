@@ -3,7 +3,7 @@
 //! Explicit states, a one-second debounce on the frame clock, latest-wins writes fenced by an
 //! attempt number, and the flush points the orchestrator wires. No filesystem work runs in a
 //! handler, `view` or `poll`: a dirty document is handed to a worker through
-//! [`rune::task::spawn`] and lands through [`rune::AppHandle::update_if`].
+//! the sheet's document queue and lands through [`rune::AppHandle::update_if`].
 //!
 //! ```text
 //! edit ──▶ Dirty { since, attempt } ──(poll: clock ≥ since + 1 s)──▶ Writing { attempt }
@@ -23,7 +23,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use rune::{CloseResponse, Tx, WakeKey, task};
+use rune::{CloseResponse, Tx, WakeKey};
 
 use crate::app::{AppError, AppState, ErrorKind, Selection};
 use crate::domain::Song;
@@ -227,11 +227,11 @@ fn start_write(s: &mut AppState, attempt: u64, tx: Option<&mut Tx>) {
 
     // A refused thread is not a lost write: fall back to the same work inline.
     let fallback = (store.clone(), song.clone(), lock.clone(), newest.clone());
-    let spawned = task::spawn("demo-desk-save", move || {
+    let queued = s.doc.enqueue(move || {
         let outcome = write(&store, &song, &lock, &newest, attempt);
         handle.update_if(move |s, tx| land(s, attempt, outcome, Some(tx)));
     });
-    if spawned.is_err() {
+    if !queued {
         let (store, song, lock, newest) = fallback;
         let outcome = write(&store, &song, &lock, &newest, attempt);
         land(s, attempt, outcome, tx);

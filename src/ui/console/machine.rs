@@ -338,15 +338,11 @@ pub fn step(state: &mut Capture, event: Event) -> Vec<Effect> {
             let duration = captured.duration.max(crate::domain::MIN_TRIM_DURATION);
             let review = Review::new(take_id, 0.0, duration, duration, captured.peaks.clone());
             *state = Capture::Review(review);
-            vec![
-                Effect::InsertTake {
-                    take_id,
-                    plan,
-                    captured,
-                },
-                Effect::SelectTake(Some(take_id)),
-                Effect::DocumentChanged,
-            ]
+            vec![Effect::InsertTake {
+                take_id,
+                plan,
+                captured,
+            }]
         }
 
         (
