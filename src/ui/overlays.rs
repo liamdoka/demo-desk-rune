@@ -321,9 +321,11 @@ fn more_menu(s: &AppState, k: &Kit) -> Vec<El> {
             rune_kit::MenuItem::new("Song Details…")
                 .key("more-details")
                 .shortcut("⌘I")
-                .on_select(|s: &mut AppState| {
+                // Same action as the toolbar title and ⌘I, so the fields are seeded on open
+                // (#30).
+                .on_select_tx(|s: &mut AppState, tx: &mut rune::Tx| {
                     s.overlays.more = None;
-                    s.overlays.open(OverlayKey::SongDetails);
+                    crate::actions::song_details(s, tx);
                 }),
         )
         .separator()
