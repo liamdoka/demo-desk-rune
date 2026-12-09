@@ -14,7 +14,8 @@ use rune_kit::shell::PaneState;
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Popover, Toast};
 
 use crate::app::AppState;
-use crate::ui::chrome;
+use crate::theme;
+use crate::ui::{chrome, details};
 
 /// The one open overlay. Popover keys and confirm keys share the enum so a unit opens either with
 /// [`Overlays::open`]; [`OverlayKey::is_confirm`] picks the component.
@@ -72,6 +73,20 @@ impl OverlayKey {
     /// True for the confirms, which render as a modal [`Dialog`] rather than a popover.
     pub fn is_confirm(self) -> bool {
         matches!(self, Self::ConfirmArchive | Self::ConfirmDeleteSection)
+    }
+
+    /// The popover surface's pinned `(width, padding)`, when the body is a fixed-width form.
+    ///
+    /// The kit clamps a content-sized surface to `220…320`, and a fixed `.w()` child can never
+    /// widen a `max_w` parent, so a popover that needs a width must pin it here — on the surface
+    /// — and keep its body `w_full` (#23). Content-sized popovers return `None` and keep the
+    /// kit's clamp with its default 12 pt inset.
+    pub fn pinned_surface(self) -> Option<(f32, f32)> {
+        match self {
+            Self::SongDetails => Some((details::DETAILS_W, details::POPOVER_PAD)),
+            Self::SectionEditor => Some((details::SECTION_W, details::POPOVER_PAD)),
+            _ => None,
+        }
     }
 
     /// The confirm's primary button label.
@@ -158,15 +173,23 @@ impl Overlays {
     }
 
     /// Pushes the open popover into `layer`: anchored at `anchor`, titled by `key`, with `body`.
+    ///
+    /// The fill is the opaque raised surface token, so a popover always covers the shell chrome
+    /// behind it (the `inspector-grip` must never read through it), and a body that owns a fixed
+    /// grid pins its size through [`OverlayKey::pinned_surface`].
     pub fn popover(&self, k: &Kit, layer: &mut Vec<El>, key: OverlayKey, anchor: &str, body: El) {
-        Popover::new(key.key())
+        let mut popover = Popover::new(key.key())
             .anchor_key(anchor)
             .title(key.title())
             .open(true)
             .min_width(220.0)
+            .surface_fill(theme::surface::raised(k.dark))
             .on_close(|s: &mut AppState| s.overlays.close())
-            .child(body)
-            .build_overlay(k, layer);
+            .child(body);
+        if let Some((width, padding)) = key.pinned_surface() {
+            popover = popover.width(width).padding(padding);
+        }
+        popover.build_overlay(k, layer);
     }
 
     /// Pushes a modal dialog into `layer`. Modal, so the window behind it does not take input.
@@ -383,5 +406,21 @@ mod tests {
         o.dismiss_toast(first);
         assert_eq!(o.toasts.len(), 1);
         assert_eq!(o.toasts[0].text, "Exported");
+    }
+
+    #[test]
+    fn fixed_form_popovers_pin_their_surface_size() {
+        // #23: the surface, not the body, carries the width; a content-sized popover keeps the
+        // kit's 220…320 clamp.
+        assert_eq!(
+            OverlayKey::SongDetails.pinned_surface(),
+            Some((details::DETAILS_W, details::POPOVER_PAD))
+        );
+        assert_eq!(
+            OverlayKey::SectionEditor.pinned_surface(),
+            Some((details::SECTION_W, details::POPOVER_PAD))
+        );
+        assert_eq!(OverlayKey::More.pinned_surface(), None);
+        assert_eq!(OverlayKey::InputMix.pinned_surface(), None);
     }
 }

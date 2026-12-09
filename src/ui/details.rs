@@ -38,10 +38,15 @@ pub const CAPO_MAX: u8 = 12;
 const NOTES_TYPE: TextStyle = TextStyle::new(11.0, 400.0).lh(15.0);
 /// `NotesTextEditor` frame height.
 const NOTES_H: f32 = 96.0;
-/// Popover content widths (Swift `.frame(width: 360 / 440)`, padding 20).
-const DETAILS_W: f32 = 360.0;
-const SECTION_W: f32 = 440.0;
-const POPOVER_PAD: f32 = 20.0;
+/// The popover surface widths (Swift `.frame(width: 360 / 440)`, padding 20).
+///
+/// The surface pins these, not the body: a fixed-width child can never widen a `max_w` parent,
+/// so a body that spelled out 360 inside the kit's 320 clamp overflowed its own border (#23).
+/// [`OverlayKey::pinned_surface`](crate::ui::overlays::OverlayKey::pinned_surface) hands them to
+/// `Popover::width`/`padding`; the bodies below stay `w_full`.
+pub const DETAILS_W: f32 = 360.0;
+pub const SECTION_W: f32 = 440.0;
+pub const POPOVER_PAD: f32 = 20.0;
 /// The facts grid's cell width (Swift `cell` `.frame(width: 150)`).
 const FACT_CELL_W: f32 = 150.0;
 
@@ -616,12 +621,11 @@ fn type_grid(s: &AppState, k: &Kit) -> El {
 }
 
 /// The Song Details popover body: name, the facts grid, notes, Done.
+///
+/// `w_full`: the surface pins [`DETAILS_W`] and [`POPOVER_PAD`], so the body fills the content box
+/// (320 pt) instead of overflowing it.
 pub fn details_body(s: &AppState, k: &Kit) -> El {
-    let mut body = col()
-        .key("song-details-body")
-        .w(DETAILS_W)
-        .padding(POPOVER_PAD)
-        .gap(14.0);
+    let mut body = col().key("song-details-body").w_full().gap(14.0);
 
     if let Some(error) = &s.details.export_error {
         body = body.child(
@@ -814,6 +818,9 @@ pub fn close(s: &mut AppState) {
 }
 
 /// The section editor body: title, type grid, Delete / Cancel / Add-Save.
+///
+/// `w_full` for the same reason as [`details_body`]: the surface pins [`SECTION_W`] and
+/// [`POPOVER_PAD`].
 pub fn section_body(s: &AppState, k: &Kit) -> El {
     let editing = s.details.section.section.is_some();
     let blank = !can_save_section(s);
@@ -873,8 +880,7 @@ pub fn section_body(s: &AppState, k: &Kit) -> El {
 
     col()
         .key("section-editor-body")
-        .w(SECTION_W)
-        .padding(POPOVER_PAD)
+        .w_full()
         .gap(14.0)
         .child(
             Field::new()
@@ -1220,5 +1226,189 @@ mod tests {
         assert_eq!(export_file_name(&song), "Untitled Song.txt");
         song.name = "A/B".to_string();
         assert_eq!(export_file_name(&song), "A-B.txt");
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Popover surface geometry (#23)
+    // -----------------------------------------------------------------------------------------
+
+    /// Float slop for rect comparisons; layout rounds to the pixel grid at scale 2.
+    const EPS: f32 = 0.05;
+
+    fn shell_runtime(s: AppState, size: (f32, f32)) -> Runtime<AppState> {
+        let env = Env {
+            system_dark: true,
+            scale: 2.0,
+        };
+        let mut rt = Runtime::new(s, crate::ui::shell::view, size, env);
+        rt.frame(0.0);
+        rt
+    }
+
+    /// The presented rect of `key`.
+    fn rect(rt: &Runtime<AppState>, key: &str) -> [f32; 4] {
+        rt.presented(key)
+            .map(|(rect, _)| rect)
+            .unwrap_or_else(|| panic!("{key} is not presented"))
+    }
+
+    /// The surface keyed `key` plus every descendant's `(path, rect)`, as painted.
+    fn surface_children(rt: &Runtime<AppState>, key: &str) -> ([f32; 4], Vec<(String, [f32; 4])>) {
+        let elements = rt.elements();
+        let surface = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("{key} is mounted"));
+        let prefix = format!("{}/", surface.path);
+        let children = elements
+            .iter()
+            .filter(|element| element.path.starts_with(&prefix))
+            .map(|element| (element.path.clone(), element.rect))
+            .collect();
+        (surface.rect, children)
+    }
+
+    /// No descendant draws past the surface's box — the bug drew a border through the fields.
+    fn assert_no_child_overflows(rt: &Runtime<AppState>, key: &str, width: f32) {
+        let (surface, children) = surface_children(rt, key);
+        assert_eq!(surface[2], width, "{key} is pinned to {width} pt");
+        assert!(!children.is_empty(), "{key} mounts a body");
+        let right = surface[0] + surface[2];
+        let bottom = surface[1] + surface[3];
+        for (path, rect) in children {
+            assert!(
+                rect[0] + rect[2] <= right + EPS,
+                "{path} overflows the surface: right {} > {right}",
+                rect[0] + rect[2]
+            );
+            assert!(
+                rect[1] + rect[3] <= bottom + EPS,
+                "{path} overflows the surface: bottom {} > {bottom}",
+                rect[1] + rect[3]
+            );
+        }
+    }
+
+    #[test]
+    fn details_popover_pins_a_360_surface_with_no_overflow() {
+        for size in [(1180.0, 760.0), (1140.0, 640.0)] {
+            let mut s = AppState::default();
+            scene_details(&mut s);
+            let rt = shell_runtime(s, size);
+            assert_no_child_overflows(&rt, "song-details-content", DETAILS_W);
+
+            let surface = rect(&rt, "song-details-content");
+            let content = surface[0] + POPOVER_PAD;
+            let content_right = surface[0] + surface[2] - POPOVER_PAD;
+
+            // The name field fills the content box, not the 360 pt body the surface used to clip.
+            let field = rect(&rt, "details-name-field");
+            assert_eq!(
+                field[0], content,
+                "the name field starts at the content box"
+            );
+            assert!(
+                (field[2] - (surface[2] - 2.0 * POPOVER_PAD)).abs() <= EPS,
+                "the name field spans the 320 pt content box, got {}",
+                field[2]
+            );
+
+            // The four fact cells share one two-column grid, 150 pt each with the 14 pt gap.
+            let left = [rect(&rt, "details-key"), rect(&rt, "details-capo-cell")];
+            let right = [rect(&rt, "details-tempo"), rect(&rt, "details-time")];
+            for cell in left.iter().chain(right.iter()) {
+                assert_eq!(cell[2], FACT_CELL_W, "each fact cell is 150 pt");
+            }
+            assert_eq!(left[0][0], left[1][0], "the left column shares one x");
+            assert_eq!(right[0][0], right[1][0], "the right column shares one x");
+            assert!(
+                (right[0][0] - (left[0][0] + FACT_CELL_W + 14.0)).abs() <= EPS,
+                "the columns sit 150 + 14 apart"
+            );
+            assert!(
+                right[0][0] >= left[0][0] + left[0][2],
+                "the columns never overlap"
+            );
+
+            // Notes keep their 96 pt box; Done closes the footer at the content edge.
+            assert_eq!(rect(&rt, "details-notes-box")[3], NOTES_H);
+            let done = rect(&rt, "details-done");
+            assert!(
+                done[0] + done[2] <= content_right + EPS,
+                "Done stays inside the content box"
+            );
+            assert!(
+                (done[0] + done[2] - content_right).abs() <= EPS,
+                "Done sits at the trailing edge of the footer band"
+            );
+            assert!(
+                done[1] + done[3] <= surface[1] + surface[3] - POPOVER_PAD + EPS,
+                "Done sits in the footer, above the bottom inset"
+            );
+        }
+    }
+
+    #[test]
+    fn section_editor_pins_a_440_surface_with_no_overflow() {
+        for size in [(1180.0, 760.0), (1140.0, 640.0)] {
+            // The editor anchors to the library's "+ Add section" button, so the library has to
+            // be populated before the overlay can resolve its anchor.
+            let mut s = AppState::default();
+            crate::ui::library::scene_library(&mut s);
+            open_section_editor(&mut s);
+            let rt = shell_runtime(s, size);
+            assert_no_child_overflows(&rt, "section-editor-content", SECTION_W);
+
+            let surface = rect(&rt, "section-editor-content");
+            let content = surface[0] + POPOVER_PAD;
+            let content_right = surface[0] + surface[2] - POPOVER_PAD;
+
+            let title = rect(&rt, "section-title-field");
+            assert_eq!(
+                title[0], content,
+                "the title field starts at the content box"
+            );
+            assert!(
+                (title[2] - (surface[2] - 2.0 * POPOVER_PAD)).abs() <= EPS,
+                "the title field spans the 400 pt content box, got {}",
+                title[2]
+            );
+
+            for key in ["section-cancel", "section-save"] {
+                let button = rect(&rt, key);
+                assert!(
+                    button[0] + button[2] <= content_right + EPS,
+                    "{key} stays inside the content box"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn details_popover_is_opaque_and_paints_above_the_inspector_grip() {
+        let mut s = AppState::default();
+        scene_details(&mut s);
+        let rt = shell_runtime(s, (1180.0, 760.0));
+
+        let (_, opacity) = rt.presented("song-details-content").expect("surface");
+        assert_eq!(opacity, 1.0, "the popover surface is fully opaque");
+
+        let elements = rt.elements();
+        let surface = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("song-details-content"))
+            .expect("the surface is mounted");
+        assert_eq!(surface.fill.a, 1.0, "the raised fill carries no alpha");
+
+        let index = |key: &str| {
+            elements
+                .iter()
+                .position(|element| element.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("{key} is mounted"))
+        };
+        assert!(
+            index("song-details-content") > index("inspector-grip"),
+            "the overlay layer paints above the shell's inspector grip"
+        );
     }
 }

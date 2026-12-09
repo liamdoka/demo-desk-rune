@@ -152,6 +152,54 @@ pub mod type_ {
     }
 }
 
+/// Elevated-surface tokens (#23, shared with the Add Chord fix, #24).
+///
+/// A popover is a different surface from the sheet. `Kit::neutral` maps `surface_raised` onto
+/// `bg_base` — the sheet's own fill — so a popover and the page behind it share a tone and the
+/// only separation is the kit's half-strength border. These tokens put raised surfaces on the
+/// elevation ramp instead:
+///
+/// - [`raised`] is the popover fill. Opaque by contract (the shell's `inspector-grip` must never
+///   read through a popover), never darker than `bg_base`, and a step lighter than the card in
+///   the dark appearance. In the light appearance the neutral card is already white — the top of
+///   the ramp — so there the md shadow and border carry the separation instead of a lighter fill.
+/// - [`elevation`] is `elevation.md`, the 4/8 soft drop popovers, menus and hover cards share.
+/// - [`popup_backdrop`] is the kit's tint hook for menus/selects/comboboxes, filled with
+///   [`raised`] and no blur: a backdrop blur behind an opaque fill would never paint.
+///
+/// Values only; surfaces opt in (`Popover::surface_fill`, `Kit::metrics.popup_backdrop`), so no
+/// component's behaviour changes here.
+pub mod surface {
+    use rune::{Color, Shadow};
+    use rune_kit::{Kit, PopupBackdrop};
+
+    /// How far the dark appearance's card climbs the OKLab lightness ramp for a raised popover.
+    pub const DARK_LIFT: f32 = 0.05;
+
+    /// The opaque, slightly lifted fill of an elevated popover surface.
+    pub fn raised(dark: bool) -> Color {
+        let base = super::kit(dark).c.surface_raised;
+        if dark {
+            // OKLab, so the step matches the eye's: one card's worth of lift, not a linear-light
+            // jump that would read as a grey panel instead of a raised one.
+            let [l, a, b, alpha] = base.to_oklab();
+            Color::from_oklab([l + DARK_LIFT, a, b, alpha])
+        } else {
+            base
+        }
+    }
+
+    /// The popover shadow: the kit's medium elevation (`elevation.md`).
+    pub fn elevation(k: &Kit) -> &[Shadow] {
+        &k.elevation.md
+    }
+
+    /// The kit's popup tint (`Metrics::popup_backdrop`) for raised overlays.
+    pub fn popup_backdrop(dark: bool) -> PopupBackdrop {
+        PopupBackdrop::tinted(0.0, raised(dark))
+    }
+}
+
 /// The system accent for this appearance (macOS `controlAccentColor`; headless runs report the
 /// platform default blue).
 pub fn accent(dark: bool) -> Color {
@@ -346,5 +394,66 @@ mod tests {
         let scaled = with_text_scale(base, 1.5);
         assert!(scaled.ty.body.size > base.ty.body.size);
         assert_eq!(scaled.radius.lg, base.radius.lg);
+    }
+
+    /// Rec. 709 relative luminance of a linear-light `Color`.
+    fn luminance(color: Color) -> f32 {
+        0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
+    }
+
+    #[test]
+    fn raised_surface_is_opaque_and_above_the_page_in_both_appearances() {
+        for dark in [false, true] {
+            let k = kit(dark);
+            let raised = surface::raised(dark);
+            assert_eq!(raised.a, 1.0, "a popover is opaque in dark={dark}");
+            assert!(
+                luminance(raised) > luminance(k.c.bg_deep),
+                "the raised surface sits above bg_deep in dark={dark}"
+            );
+            assert!(
+                luminance(raised) >= luminance(k.c.bg_base),
+                "the raised surface is never below bg_base in dark={dark}"
+            );
+            assert!(
+                !surface::elevation(k).is_empty(),
+                "a popover carries elevation.md in dark={dark}"
+            );
+        }
+        // The dark card can climb the ramp; the light card is already white, so there the md
+        // shadow and border are what separate a popover from the sheet.
+        assert!(
+            luminance(surface::raised(true)) > luminance(kit(true).c.bg_base),
+            "the dark raised surface is a step lighter than the card"
+        );
+        assert_ne!(
+            surface::raised(true).hex(),
+            kit(true).c.bg_deep.hex(),
+            "the dark raised surface is its own tone"
+        );
+    }
+
+    #[test]
+    fn popup_surface_tokens_are_the_medium_elevation_and_an_opaque_tint() {
+        let k = kit(true);
+        assert_eq!(surface::elevation(k).len(), k.elevation.md.len());
+        assert!(
+            !surface::elevation(k).is_empty(),
+            "popovers cast elevation.md"
+        );
+
+        for dark in [false, true] {
+            let backdrop = surface::popup_backdrop(dark);
+            assert_eq!(
+                backdrop.fill,
+                Some(surface::raised(dark)),
+                "the tint matches the raised fill"
+            );
+            assert_eq!(backdrop.fill_alpha, 1.0);
+            assert_eq!(
+                backdrop.sigma, 0.0,
+                "an opaque fill would never show a blur pass"
+            );
+        }
     }
 }
