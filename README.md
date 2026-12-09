@@ -10,7 +10,8 @@ SwiftUI + SwiftData + AVFoundation app of ~6.6k lines.
 > **Status: feature-complete for v1.0.0-rune.** Library, sheet, chord lane, console, details,
 > native capture, menus/keys, accessibility and performance are landed; release packaging is
 > implemented and dry-run clean, with signing/notarization pending credentials.
-> `cargo test`: 222 passed (plus 5 ignored: four release-only perf measurements and one existing). 19 scenes render.
+> `cargo test`: 320 passed (plus 5 ignored: four release-only perf measurements and the real-store
+> migration check). `--list-scenes` reports 33 scenes.
 > Tracker: [#3](https://github.com/liamdoka/demo-desk-rune/issues/3).
 >
 > Start with [`docs/running.md`](docs/running.md); the data contract is

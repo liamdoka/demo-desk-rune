@@ -6,24 +6,29 @@ Visible differences from the shipped SwiftUI app (M9 + M10), and why. Every entr
 
 1. **Take duration is measured from the finished file.** The Swift app used wall clock after
    finalisation, which includes AAC encode time and inflated mono takes. (U04)
-2. **Take paths persist the uniquified filename.** The Swift app stored the pre-collision name, so a
-   filename clash could point a row at another take's audio. (U04)
-3. **The metronome honours `timeSignature`.** The Swift click was hard-coded to four beats per bar. (U12)
-4. **Space works in Focus Mode.** The Swift app disabled it there although the console holds the only
+2. **The metronome honours `timeSignature`.** The Swift click was hard-coded to four beats per bar. (U12)
+3. **Space works in Focus Mode.** The Swift app disabled it there although the console holds the only
    player. (U14)
-5. **Missing audio files are surfaced.** The Swift M9 build had no badge and no pre-play check. (U06)
-6. **Paste is plain text only.** Rich paste could inject fonts and colours into the sheet. (U10)
-7. **Settings is a screen, not a modal.** The shipped app had no app-wide settings surface; ⌘, now
+4. **Missing audio files are surfaced.** The Swift M9 build had no badge and no pre-play check. (U06)
+5. **Paste is plain text only.** Rich paste could inject fonts and colours into the sheet. (U10)
+6. **Settings is a screen, not a modal.** The shipped app had no app-wide settings surface; ⌘, now
    opens a full screen laid out like OpenCode Desktop's settings (grouped, iconed rail; sticky page
    header; hairline rows with the control on the right; a centred About), so the sheet and console
    keep their state behind it. (U08)
-8. **The toolbar is grouped by function.** The song title opens Song Details (title + chevron);
+7. **The toolbar is grouped by function.** The song title opens Song Details (title + chevron);
    Export moved from beside Add Chord into the More overflow, because one is a File command and the
    other is the sheet's primary editing verb. (U08/U14)
-9. **A take keeps its song open until capture finishes.** Song selection and creation wait until
+8. **A take keeps its song open until capture finishes.** Song selection and creation wait until
    the take is stopped or cancelled, keeping the recording and take row together. (U09/U12, #31)
-10. **Lyrics export reports its result at the window level.** A successful export shows a toast;
-    a failure shows a dismissible callout even when Song Details is closed. (U08/U13, #37)
+9. **Lyrics export reports its result at the window level.** A successful export shows a toast;
+   a failure shows a dismissible callout even when Song Details is closed. (U08/U13, #37)
+
+## Pending deliberate fixes
+
+- **Take paths do not yet persist a uniquified filename.** The store derives
+  `Takes/Take_<number>_<timestamp>.m4a`; a same-number, same-second write can replace an earlier
+  file. Making the stored path the name actually written is deliberate fix 2 in
+  `docs/plan/00-charter.md` and is not shipped yet. (U04)
 
 ## Platform deviations
 

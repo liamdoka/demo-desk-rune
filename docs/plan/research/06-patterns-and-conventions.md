@@ -25,7 +25,8 @@ Purpose: the house style our port must follow mechanically.
   patched at `c.bg_accent`/`c.border_focus`; branded palettes use `Kit::from_palette(PaletteSeed{..})`.
 - Motion never runs through views: `El::motion`/`transition`/`frame_motion` + spring tokens. 60–120 Hz data
   goes through `Live<T>`/`LiveText` and `poll` returns `false` (`examples/live-values/src/main.rs:82-90`).
-- Perf is policed mechanically: `scripts/app-audit`, `RUNE_COMMIT_BUDGET_MS=8`, debug runtime warnings.
+- Perf is policed mechanically: `RUNE_COMMIT_BUDGET_MS=8`, debug runtime warnings, and the measured
+  budgets in `docs/perf.md`.
 - Headless is the primary loop: `AppSpec::scenes`, `--snap/--tree/--script/--trace`, and
   `Runtime::new(..).frame(dt).find(key).pointer_down/up`.
 - **Doc drift to ignore:** `.child_if(..)`, `cx.state`, `ListSource`, `Model` **do not exist**. Use
@@ -110,7 +111,7 @@ Purpose: the house style our port must follow mechanically.
 61. `Tx::live_only()` in scroll/zoom/drag/layout handlers that only move `Live` values.
 62. Bound every cache in entries and bytes; key image/waveform caches by path + size + mtime.
 63. Keep `poll` cheap: drain a channel, compare a generation, return true only on visible change.
-64. Run `scripts/app-audit` before review; `RUNE_COMMIT_BUDGET_MS=8` while developing.
+64. Run `scripts/screens.sh` with `RUNE_COMMIT_BUDGET_MS=8` before review.
 65. Measure with `--profile perf`, paired alternating runs, medians, outliers kept.
 
 ### Verification

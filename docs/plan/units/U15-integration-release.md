@@ -24,7 +24,7 @@ The unit that turns a set of green modules into a shippable app. Runs alone in t
 
 ## 3. Performance
 
-- `RUNE_COMMIT_BUDGET_MS=8` during development; `scripts/app-audit .` clean.
+- `RUNE_COMMIT_BUDGET_MS=8` during development; `cargo fmt --check` and clippy clean.
 - Budgets to record (not hard-fail until measured twice): typing latency on a 2 000-line sheet, live recording with
   meter + waveform (no view commits per audio frame), library with 500 songs, cold start to first frame with a
   50-song library.

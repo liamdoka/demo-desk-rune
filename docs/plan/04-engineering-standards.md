@@ -66,7 +66,8 @@ and an entry in `docs/parity-deviations.md` if it is user-visible.
 41. `Tx::live_only()` in scroll/zoom/drag/layout handlers that only move `Live` values.
 42. Read sizes with `Cx::layout_size`, not whole rects; `window_layout` re-runs on scroll.
 43. Caches are bounded in entries and bytes, keyed by path + size + mtime.
-44. Run `scripts/app-audit` before review; `RUNE_COMMIT_BUDGET_MS=8` during development.
+44. Check the perf budgets in [`perf.md`](../perf.md) before review;
+    `RUNE_COMMIT_BUDGET_MS=8` during development.
 
 ## Domain purity
 
@@ -95,7 +96,7 @@ and an entry in `docs/parity-deviations.md` if it is user-visible.
 
 56. Every unit registers at least one scene in `SCENES`, and the scene reproduces the real state, not a toy.
 57. Every unit ships a `--tree` assertion or headless interaction test for its primary flow.
-58. `cargo test`, `cargo clippy --all-targets -- -D warnings`, and `scripts/app-audit` must be clean.
+58. `cargo test`, `cargo clippy --all-targets -- -D warnings`, and `cargo fmt --check` must be clean.
 59. A unit that changes a metric updates the golden screenshot crop in the same PR.
 60. No `unwrap()`/`expect()` on user input or IO; return `Result<_, AppError>` and surface it as state.
 
