@@ -17,7 +17,6 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 
 use crate::app::{AppState, Screen};
 use crate::theme;
-use crate::ui::overlays::OverlayKey;
 use crate::ui::{chrome, console, dark, library, overlays, settings, sheet};
 
 /// The principal title's width band, from the Swift toolbar's principal item.
@@ -248,7 +247,9 @@ fn song_title_button(s: &AppState, k: &Kit) -> El {
         })
         .help(SONG_DETAILS_LABEL)
         .shortcut("⌘I")
-        .on_press(|s: &mut AppState| s.overlays.open(OverlayKey::SongDetails))
+        // Every entry point goes through the action so the fields are seeded from the document
+        // before the overlay appears (#30).
+        .on_press_tx(crate::actions::song_details)
         .build(k)
         .key("toolbar-details")
         // The band lives on the button, not the label: a minimum on the label would push the

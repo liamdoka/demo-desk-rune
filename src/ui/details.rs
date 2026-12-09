@@ -1183,6 +1183,100 @@ mod tests {
         );
     }
 
+    /// A loaded document in the real shell, as the toolbar and More menu see it.
+    fn shell_editor(song: Song) -> Runtime<AppState> {
+        let mut s = AppState::default();
+        s.doc.open(song);
+        let env = Env {
+            system_dark: true,
+            scale: 2.0,
+        };
+        let mut rt = Runtime::new(s, crate::ui::shell::view, (1180.0, 760.0), env);
+        rt.frame(0.0);
+        rt
+    }
+
+    /// #30: the toolbar title opened the overlay without seeding the fields, so Done wrote the
+    /// empty editor back as `Untitled Song`.
+    #[test]
+    fn toolbar_title_opens_details_synced_and_done_keeps_the_name() {
+        let mut rt = shell_editor(fixtures::small_song());
+        rt.click("toolbar-details");
+        rt.frame(0.0);
+
+        assert_eq!(rt.state.details.name.text, "Half Light", "fields seed on open");
+        assert_eq!(rt.state.details.selected_key.as_deref(), Some("E"));
+        assert_eq!(rt.state.details.bpm.text, "88");
+
+        rt.click("details-done");
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.doc.song.as_ref().map(|song| song.name.as_str()),
+            Some("Half Light"),
+            "Done never rewrites the name from an unseeded editor"
+        );
+    }
+
+    /// #30's second entry point: the toolbar's More menu opened the overlay directly too.
+    #[test]
+    fn more_menu_opens_details_synced_and_done_keeps_the_name() {
+        let mut rt = shell_editor(fixtures::small_song());
+        rt.click("toolbar-more");
+        rt.frame(0.0);
+        rt.click("more-details");
+        rt.frame(0.0);
+
+        assert_eq!(rt.state.details.name.text, "Half Light", "fields seed on open");
+        assert_eq!(rt.state.details.notes.text, "Capo 3. Let the last line hang.");
+
+        rt.click("details-done");
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.doc.song.as_ref().map(|song| song.name.as_str()),
+            Some("Half Light"),
+            "Done never rewrites the name from an unseeded editor"
+        );
+    }
+
+    /// #30: after A was open, opening B must show B's fields, not A's or the empty editor.
+    #[test]
+    fn opening_details_for_song_b_after_a_shows_bs_fields() {
+        let mut rt = shell_editor(fixtures::small_song());
+        rt.click("toolbar-details");
+        rt.frame(0.0);
+        rt.click("details-done");
+        rt.frame(0.0);
+
+        let mut second = fixtures::empty_song();
+        second.name = "Second Song".to_string();
+        second.key = Some("G".to_string());
+        second.capo = Some(2);
+        second.bpm = Some(120);
+        second.time_signature = Some("3/4".to_string());
+        second.notes = "Second notes".to_string();
+        rt.update(|s, _| s.doc.open(second));
+        rt.frame(0.0);
+
+        rt.click("toolbar-more");
+        rt.frame(0.0);
+        rt.click("more-details");
+        rt.frame(0.0);
+
+        assert_eq!(rt.state.details.name.text, "Second Song");
+        assert_eq!(rt.state.details.notes.text, "Second notes");
+        assert_eq!(rt.state.details.selected_key.as_deref(), Some("G"));
+        assert_eq!(rt.state.details.selected_meter.as_deref(), Some("3/4"));
+        assert_eq!(rt.state.details.bpm.text, "120");
+        assert_eq!(rt.state.details.capo.text, "2");
+
+        rt.click("details-done");
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.doc.song.as_ref().map(|song| song.name.as_str()),
+            Some("Second Song")
+        );
+    }
+
     #[test]
     fn choosing_a_key_and_meter_writes_the_document() {
         let mut rt = runtime(state_with_song());
