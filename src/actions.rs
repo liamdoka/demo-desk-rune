@@ -147,6 +147,9 @@ pub fn stop_playback(s: &mut AppState, _tx: &mut Tx) {
 }
 
 pub fn add_chord(s: &mut AppState, tx: &mut Tx) {
+    if s.library.archive_write.is_some() {
+        return;
+    }
     to_workspace(s);
     crate::ui::chords::add_chord(s, tx);
 }
@@ -156,6 +159,9 @@ pub fn open_settings(s: &mut AppState, _tx: &mut Tx) {
 }
 
 pub fn song_details(s: &mut AppState, _tx: &mut Tx) {
+    if s.library.archive_write.is_some() {
+        return;
+    }
     to_workspace(s);
     crate::ui::details::open(s);
 }

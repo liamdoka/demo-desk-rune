@@ -316,9 +316,7 @@ fn persist_detached_take(s: &mut AppState, id: SongId, take: Take) {
         report_detached_take_error(s, StoreError::NoDataDir);
         return;
     };
-    let lock = s.doc.write_lock.clone();
     let persist = move || {
-        let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut song = store.load(id)?;
         if song.takes.iter().any(|existing| existing.id == take.id) {
             return Ok(());
@@ -332,7 +330,7 @@ fn persist_detached_take(s: &mut AppState, id: SongId, take: Take) {
                 handle.update(move |s, _| report_detached_take_error(s, error));
             }
         });
-        if !queued {
+        if queued.is_err() {
             report_detached_take_error(s, "Could not start the document worker.");
         }
     } else if let Err(error) = persist() {

@@ -13,6 +13,9 @@
 //!
 //! Shell wiring (U08): `library::view(s, cx, k)` replaces the sidebar body.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
 use rune::{Cx, El, Icon, Key, PointerPress, TextEdit, Tx, col, el, row, text};
 use rune_kit::shell::{Sidebar, SidebarRow};
 use rune_kit::{
@@ -30,7 +33,11 @@ use crate::store::{SongSummary, Store, StoreError};
 use crate::theme::{self, metrics, space};
 use crate::ui::chrome;
 use crate::ui::overlays::OverlayKey;
-use crate::ui::sheet;
+use crate::ui::{save, sheet};
+
+#[path = "library/archive.rs"]
+mod archive;
+use archive::{ArchiveWrite, archive_song};
 
 // Copy not yet promoted to `copy.rs` (that file is shared; the shell keeps the same TODO shape).
 const SEARCH_PLACEHOLDER: &str = "Search songs";
@@ -93,6 +100,7 @@ pub struct Library {
     pub renaming: Option<SongId>,
     /// The song a confirm dialog will archive when accepted.
     pub pending_archive: Option<SongId>,
+    pub(crate) archive_write: Option<ArchiveWrite>,
     /// The song or section row whose context menu is open.
     pub menu: Option<RowMenu>,
     /// The scan's clock snapshot, so row meta ("Created 2 days ago") is deterministic per frame.
@@ -114,6 +122,7 @@ impl Default for Library {
             rename: TextEdit::default(),
             renaming: None,
             pending_archive: None,
+            archive_write: None,
             menu: None,
             now: OffsetDateTime::now_utc(),
             loaded: false,
@@ -124,6 +133,13 @@ impl Default for Library {
 }
 
 impl Library {
+    pub(crate) fn archive_receipt(&self, id: SongId) -> Option<Arc<AtomicBool>> {
+        self.archive_write
+            .as_ref()
+            .filter(|write| write.id == id)
+            .map(|write| write.committed.clone())
+    }
+
     /// The shell's sidebar body. The free [`view`] is the same entry point.
     pub fn view(&self, s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
         let scale = cx.env().scale;
@@ -428,7 +444,7 @@ pub fn begin_rename(s: &mut AppState, _tx: &mut Tx, id: SongId) {
 }
 
 /// Return in the rename field: trims and commits; a blank name keeps the old one (Finder-style).
-pub fn commit_rename(s: &mut AppState, _tx: &mut Tx) {
+pub fn commit_rename(s: &mut AppState, tx: &mut Tx) {
     let Some(id) = s.library.renaming.take() else {
         return;
     };
@@ -444,7 +460,17 @@ pub fn commit_rename(s: &mut AppState, _tx: &mut Tx) {
         return;
     }
     summary.name = name.clone();
-    rename_on_disk(s, id, name);
+    if let Some(song) = s.doc.song.as_mut().filter(|song| song.id == id) {
+        song.name = name;
+        save::mark_dirty(s, tx);
+        save::flush(s, tx);
+    } else {
+        rename_on_disk(s, id, name);
+        if s.doc.pending_song == Some(id) {
+            // Replace the read already in flight with one ordered after the rename.
+            sheet::load(s, tx, id);
+        }
+    }
 }
 
 /// Escape in the rename field: no change reaches the projection or the disk.
@@ -455,7 +481,7 @@ pub fn cancel_rename(s: &mut AppState, _tx: &mut Tx) {
 
 /// Records the row to archive and raises the shared confirmation dialog (U08's overlay layer).
 pub fn request_archive(s: &mut AppState, id: SongId) {
-    if !s.library.songs.iter().any(|row| row.id == id) {
+    if s.library.archive_write.is_some() || !s.library.songs.iter().any(|row| row.id == id) {
         return;
     }
     s.library.pending_archive = Some(id);
@@ -463,36 +489,21 @@ pub fn request_archive(s: &mut AppState, id: SongId) {
 }
 
 /// The confirm dialog's accepted arm (U08 wires `Overlays::accept` to this).
-pub fn archive_pending(s: &mut AppState) {
+pub fn archive_pending(s: &mut AppState, tx: &mut Tx) {
     let Some(id) = s.library.pending_archive.take() else {
         return;
     };
-    archive_song(s, id);
-}
-
-/// Hides a song from the list, bumps the footer, clears a selection on it, and stamps
-/// `archived_at` on a worker.
-pub fn archive_song(s: &mut AppState, id: SongId) {
-    let before = s.library.songs.len();
-    s.library.songs.retain(|row| row.id != id);
-    if s.library.songs.len() == before {
-        return;
-    }
-    s.library.archived += 1;
-    if s.library.renaming == Some(id) {
-        s.library.renaming = None;
-        s.library.rename.focused = false;
-    }
-    if selected_song(s) == Some(id) {
-        s.selection = Selection::None;
-    }
-    let at = format_timestamp(OffsetDateTime::now_utc());
-    with_store(s, move |store| store.archive(id, at));
+    archive_song(s, tx, id);
 }
 
 /// Selects a song, reloads the sheet, and clears any rename in progress.
 fn select_song(s: &mut AppState, tx: &mut Tx, id: SongId) -> bool {
-    if !can_open_song(s, tx) {
+    if s.library
+        .archive_write
+        .as_ref()
+        .is_some_and(|write| write.id == id)
+        || !can_open_song(s, tx)
+    {
         return false;
     }
     if s.library.renaming.is_some_and(|renaming| renaming != id) {
@@ -605,20 +616,19 @@ fn rename_on_disk(s: &mut AppState, id: SongId, name: String) {
     });
 }
 
-/// Runs `work` on the store worker, reporting a failure through `AppState::error`.
+/// Runs a document mutation in order with saves and loads.
 ///
 /// The store is the document's injected one when a test or scene supplied it (so a unit test can
 /// never reach the real container), else [`Store::open`]. With no worker queue — unit tests and
-/// scenes — the same work runs inline so a headless create still lands before the sheet loads.
+/// scenes — the same work runs inline.
 fn with_store(
     s: &mut AppState,
     work: impl FnOnce(&Store) -> Result<(), StoreError> + Send + 'static,
 ) {
-    let Some(store) = sheet::store(s) else {
-        return;
-    };
+    let store = sheet::store(s);
+    let work = move || work(&store.ok_or(StoreError::NoDataDir)?);
     let Some(handle) = s.handle.clone() else {
-        if let Some(err) = work(&store).err() {
+        if let Err(err) = work() {
             s.error = Some(AppError {
                 kind: ErrorKind::Store,
                 detail: err.to_string(),
@@ -626,9 +636,8 @@ fn with_store(
         }
         return;
     };
-    s.doc.enqueue(move || {
-        let failure = work(&store).err();
-        if let Some(err) = failure {
+    if let Err(work) = s.doc.enqueue(move || {
+        if let Err(err) = work() {
             handle.update_if(move |s: &mut AppState, _tx: &mut Tx| {
                 s.error = Some(AppError {
                     kind: ErrorKind::Store,
@@ -637,7 +646,9 @@ fn with_store(
                 true
             });
         }
-    });
+    }) {
+        work();
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -973,6 +984,10 @@ fn fixture_songs() -> Vec<SongSummary> {
 }
 
 #[cfg(test)]
+#[path = "library/document_tests.rs"]
+mod document_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use rune::{Env, Runtime};
@@ -1114,11 +1129,16 @@ mod tests {
         ]);
         let archived = s.library.songs[0].id;
         s.selection = Selection::Song(archived);
+        let root = crate::testsupport::TempRoot::new("library-archive");
+        let store = Store::with_root(root.path().join("Songs"));
+        let song = draft_song(archived, s.library.songs[0].created_at.clone());
+        store.create(&song).expect("seed archived song");
+        s.doc.store = Some(store);
 
         request_archive(&mut s, archived);
         assert_eq!(s.library.pending_archive, Some(archived));
         assert!(s.overlays.is_open(OverlayKey::ConfirmArchive));
-        archive_pending(&mut s);
+        archive_pending(&mut s, &mut Tx::default());
 
         assert_eq!(s.library.songs.len(), 1, "the row leaves the list");
         assert_eq!(s.library.archived, 1, "the footer counts it");

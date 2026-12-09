@@ -20,8 +20,6 @@
 //! delete), which is the one case where the text alone cannot say which section owns a line.
 
 use std::ops::ControlFlow;
-use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex};
 
 use rune::{Cx, El, ScrollSpec, TextEdit, Tx, col, el, task, text_input};
 use rune_kit::Kit;
@@ -75,18 +73,13 @@ pub struct SheetDoc {
     pub(crate) next_attempt: u64,
     /// The newest load request; a late answer with an older value is dropped.
     pub(crate) load_attempt: u64,
-    /// Whether the requested document has yet to replace the one on screen.
-    pub(crate) loading: bool,
+    /// The requested document that has yet to replace the one on screen.
+    pub(crate) pending_song: Option<SongId>,
     /// Orders a switch's save before any subsequent read or document mutation.
     pub(crate) worker: Option<task::Queue<DocumentWork>>,
-    /// Serialises writes so a blocking flush cannot be overtaken by an older in-flight one.
-    pub(crate) write_lock: Arc<Mutex<()>>,
-    /// The newest write generation that must reach the disk. A worker holding an older snapshot
-    /// skips its write, so a flush at quit is never overwritten by a queued one.
-    pub(crate) newest: Arc<AtomicU64>,
 }
 
-type DocumentWork = Box<dyn FnOnce() + Send>;
+pub(crate) type DocumentWork = Box<dyn FnOnce() + Send>;
 
 impl SheetDoc {
     /// Install `song` as the open document: normalise its paragraphs, build the text and the
@@ -119,14 +112,17 @@ impl SheetDoc {
         self.song.as_ref().map(|song| song.id)
     }
 
-    pub(crate) fn enqueue(&mut self, work: impl FnOnce() + Send + 'static) -> bool {
+    pub(crate) fn enqueue(
+        &mut self,
+        work: impl FnOnce() + Send + 'static,
+    ) -> Result<(), DocumentWork> {
         let worker = self.worker.get_or_insert_with(|| {
             task::queue("demo-desk-document", |work: DocumentWork| {
                 work();
                 ControlFlow::Continue(())
             })
         });
-        worker.send(Box::new(work)).is_ok()
+        worker.send(Box::new(work)).map_err(|error| error.0)
     }
 }
 
@@ -154,20 +150,30 @@ pub fn create(s: &mut AppState, tx: &mut Tx, song: Song) {
     });
 }
 
+/// Remove a document whose final snapshot has already been handed to the queue.
+pub(crate) fn clear(s: &mut AppState, tx: &mut Tx) {
+    tx.cancel_wake(save::WAKE);
+    s.doc.song = None;
+    s.doc.edit = TextEdit::default();
+    s.doc.text.clear();
+    s.doc.anchors.clear();
+    s.doc.revision = s.doc.revision.wrapping_add(1);
+    s.save = save::SaveMachine::Idle;
+}
+
 fn load_document(
     s: &mut AppState,
     tx: &mut Tx,
     id: SongId,
-    read: impl FnOnce(&Store) -> Result<Song, StoreError> + Send + Clone + 'static,
+    read: impl FnOnce(&Store) -> Result<Song, StoreError> + Send + 'static,
 ) {
-    // A take can have just stopped, before the console's next poll marks the document dirty.
-    crate::ui::console::flush_pending(s, tx);
     save::flush(s, tx);
 
     s.doc.load_attempt = s.doc.load_attempt.wrapping_add(1);
     let attempt = s.doc.load_attempt;
+    let edit_attempt = s.doc.next_attempt;
     let Some(store) = store(s) else {
-        s.doc.loading = false;
+        s.doc.pending_song = None;
         s.error = Some(AppError {
             kind: ErrorKind::Store,
             detail: "no application support folder".to_string(),
@@ -175,38 +181,45 @@ fn load_document(
         return;
     };
     s.doc.store = Some(store.clone());
-    s.doc.loading = true;
+    s.doc.pending_song = Some(id);
 
     let Some(handle) = s.handle.clone() else {
         // No worker queue (unit tests and scenes): the same read, inline.
-        land_load(s, attempt, id, read(&store));
+        land_load(s, tx, attempt, id, edit_attempt, read(&store));
         return;
     };
-    let fallback = (store.clone(), read.clone());
-    let queued = s.doc.enqueue(move || {
+    if let Err(work) = s.doc.enqueue(move || {
         let outcome = read(&store);
-        handle.update_if(move |s, _tx| land_load(s, attempt, id, outcome));
-    });
-    if !queued {
-        let (store, read) = fallback;
-        land_load(s, attempt, id, read(&store));
+        handle.update_if(move |s, tx| land_load(s, tx, attempt, id, edit_attempt, outcome));
+    }) {
+        work();
     }
 }
 
 /// Applies a finished load. A newer load request makes this answer stale.
 fn land_load(
     s: &mut AppState,
+    tx: &mut Tx,
     attempt: u64,
     id: SongId,
+    edit_attempt: u64,
     outcome: Result<Song, StoreError>,
 ) -> bool {
-    if s.doc.load_attempt != attempt {
+    if s.doc.load_attempt != attempt || s.doc.pending_song != Some(id) {
         return false;
     }
-    s.doc.loading = false;
+    s.doc.pending_song = None;
     match outcome {
         Ok(song) if song.id == id => {
+            // The outgoing editor stayed live while the read was queued. Save anything added
+            // since the switch began before replacing it, and keep the live document on a reload
+            // if that read might predate one of its edits.
+            save::flush(s, tx);
+            if s.doc.song_id() == Some(id) && s.doc.next_attempt != edit_attempt {
+                return true;
+            }
             s.doc.open(song);
+            s.save = save::SaveMachine::Idle;
             true
         }
         Ok(song) => {
@@ -690,6 +703,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
     let mut field = text_input(&s.doc.edit, theme::body_style(s.text_scale, s.mono_lyrics))
         .key("lyrics")
         .label("Lyrics")
+        .disabled(s.library.archive_write.is_some())
         .w_full()
         .color(k.c.text_base)
         .reveal_caret_on_focus(true)
