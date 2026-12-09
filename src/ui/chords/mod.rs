@@ -1082,14 +1082,13 @@ pub fn scene_chords_inline(s: &mut AppState) {
     });
 }
 
-/// `chords-popover`: Add Chord open over the selected chip.
+/// `chords-popover`: Add Chord open over the selected chip, through the product path so the
+/// field is focused (and ringed) exactly as ⌘K leaves it.
 pub fn scene_chords_popover(s: &mut AppState) {
     scene_open(s, crate::domain::fixtures::small_song());
     s.chords.selected = Some((0, 1));
-    s.chords.popover = Some(PopoverState {
-        edit: TextEdit::new(""),
-        target: Some((0, 1)),
-    });
+    add_chord(s, &mut Tx::default());
+    rune::scene_focus("add-chord-field", true);
 }
 
 /// `chords-take-flags`: the fixture with both takes and the main take in the margin.

@@ -26,14 +26,33 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 }
 
 fn runtime(state: AppState) -> Runtime<AppState> {
+    runtime_in(state, true)
+}
+
+fn runtime_in(state: AppState, dark: bool) -> Runtime<AppState> {
     let env = Env {
-        system_dark: true,
+        system_dark: dark,
         scale: 1.0,
     };
     let mut rt = Runtime::new(state, view, (760.0, 900.0), env);
     for _ in 0..4 {
         rt.frame(0.0);
     }
+    rt
+}
+
+/// The product path into the popover, as ⌘K leaves it.
+fn popover_state() -> AppState {
+    let mut s = AppState::default();
+    chords::scene_chords_popover(&mut s);
+    s
+}
+
+fn popover_runtime() -> Runtime<AppState> {
+    let mut rt = runtime(popover_state());
+    rt.update(|_, tx| tx.focus("add-chord-field", true));
+    rt.frame(0.0);
+    rt.frame(0.0);
     rt
 }
 
@@ -518,4 +537,255 @@ fn chips_hide_while_composing() {
         rt.text_line("lyrics", 0).is_some(),
         "the field still lays out; only the chips are omitted"
     );
+}
+
+// --- Add Chord popover (#24) -------------------------------------------------
+
+fn rect(rt: &Runtime<AppState>, key: &str) -> [f32; 4] {
+    match rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+    {
+        Some(element) => element.rect,
+        None => panic!("{key} is laid out"),
+    }
+}
+
+#[test]
+fn add_chord_popover_is_300_wide_with_16pt_padding() {
+    let rt = runtime(popover_state());
+    let surface = rect(&rt, "add-chord-content");
+    assert!(
+        (surface[2] - 300.0).abs() <= 0.5,
+        "the surface is 300 pt wide: {surface:?}"
+    );
+
+    // The body root sits inside the 16 pt inset, so it is the content box.
+    let body = rect(&rt, "add-chord-body");
+    assert!(
+        (body[0] - (surface[0] + 16.0)).abs() <= 0.5
+            && (body[2] - (surface[2] - 32.0)).abs() <= 0.5,
+        "16 pt padding on both sides: body {body:?}, surface {surface:?}"
+    );
+    let body_right = body[0] + body[2];
+
+    let field = rect(&rt, "add-chord-field");
+    assert!(
+        field[0] >= body[0] && field[0] + field[2] <= body_right,
+        "the field stays inside the content box: {field:?}"
+    );
+    assert!(
+        field[3] >= 24.0,
+        "the field is a box, not a bare 14 pt line"
+    );
+
+    let set = rect(&rt, "add-chord-set");
+    let clear = rect(&rt, "add-chord-clear");
+    assert!(
+        set[0] >= field[0] + field[2] - 0.5,
+        "Set sits to the right of the field: field right {}, Set x {}",
+        field[0] + field[2],
+        set[0]
+    );
+    assert!(
+        (clear[0] + clear[2] - body_right).abs() <= 0.5,
+        "Set / Clear are aligned to the content box's right edge: {clear:?} vs {body_right}"
+    );
+
+    // One headline only: the Popover's own title row is gone, and the body carries the single
+    // "Add a chord" label.
+    let elements = rt.elements();
+    assert_eq!(
+        elements
+            .iter()
+            .filter(|e| e.key.as_deref() == Some("add-chord-title"))
+            .count(),
+        1,
+        "exactly one headline"
+    );
+    assert!(
+        elements
+            .iter()
+            .all(|e| !e.path.starts_with("kit-root/add-chord-content/header")),
+        "the duplicated popover title header is gone"
+    );
+
+    for index in 0..chords::chord_names(&rt.state).len() {
+        let row = rect(&rt, &format!("add-chord-chip-{index}"));
+        assert!(
+            row[0] >= body[0] && row[0] + row[2] <= body_right,
+            "palette row {index} stays inside the content box: {row:?}"
+        );
+    }
+}
+
+#[test]
+fn add_chord_palette_rows_are_left_aligned_at_24pt_pitch() {
+    let rt = runtime(popover_state());
+    let names = chords::chord_names(&rt.state);
+    assert!(names.len() >= 7, "the fixture exercises the palette");
+    let body = rect(&rt, "add-chord-body");
+    let mut label_left: Option<f32> = None;
+    let mut previous_y: Option<f32> = None;
+
+    for index in 0..names.len() {
+        let row = rect(&rt, &format!("add-chord-chip-{index}"));
+        let label = rect(&rt, &format!("add-chord-chip-label-{index}"));
+        if let Some(previous_y) = previous_y {
+            let pitch = row[1] - previous_y;
+            assert!(
+                (pitch - 24.0).abs() <= 0.5,
+                "row {index} is on a 24 pt pitch: {pitch}"
+            );
+        }
+        previous_y = Some(row[1]);
+
+        assert!(
+            label[0] - row[0] <= 16.0,
+            "row {index}'s label starts at the row's left edge, not centred: row {row:?}, label {label:?}"
+        );
+        assert!(
+            label[0] < row[0] + row[2] * 0.5,
+            "row {index}'s label is left of the row's centre"
+        );
+        assert!(
+            label[0] >= body[0],
+            "row {index}'s label stays inside the content box"
+        );
+        match label_left {
+            Some(left) => assert!(
+                (label[0] - left).abs() <= 0.5,
+                "every palette label shares one left edge: {left} vs {}",
+                label[0]
+            ),
+            None => label_left = Some(label[0]),
+        }
+        assert!(
+            rt.find(&format!("add-chord-chip-{index}/icon")).is_none(),
+            "palette rows have no chevron"
+        );
+    }
+}
+
+#[test]
+fn add_chord_popover_fill_is_the_raised_surface_token() {
+    for dark in [true, false] {
+        let rt = runtime_in(popover_state(), dark);
+        let surface = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("add-chord-content") && e.role == "dialog")
+            .unwrap_or_else(|| panic!("the popover surface is drawn (dark={dark})"));
+        let raised = theme::surface::raised(dark);
+        assert_eq!(
+            surface.fill.hex(),
+            raised.hex(),
+            "the popover paints the raised-surface token (dark={dark})"
+        );
+
+        let k = theme::kit(dark);
+        assert!(
+            !theme::surface::elevation(k).is_empty(),
+            "the popover carries elevation.md (dark={dark})"
+        );
+        if dark {
+            assert_ne!(
+                raised.hex(),
+                k.c.bg_base.hex(),
+                "dark: the raised fill is a step above the sheet"
+            );
+        } else {
+            // The light card is already white (the top of the ramp), so the md shadow and the
+            // surface border carry the separation instead of a lighter fill.
+            assert_eq!(raised.hex(), k.c.surface_raised.hex());
+            assert!(
+                surface.border_color.is_some(),
+                "light: the surface border separates the popover from the sheet"
+            );
+        }
+    }
+}
+
+#[test]
+fn add_chord_popover_reports_an_empty_song() {
+    let mut s = AppState::default();
+    s.doc.open(fixtures::empty_song());
+    chords::add_chord(&mut s, &mut rune::Tx::default());
+    let rt = runtime(s);
+    assert!(chords::chord_names(&rt.state).is_empty());
+    assert!(
+        rt.find("add-chord-empty").is_some(),
+        "an empty song gets a quiet empty state"
+    );
+    assert!(
+        rt.find("add-chord-chip-0").is_none() && rt.find("add-chord-chip-list").is_none(),
+        "no palette rows are drawn"
+    );
+}
+
+#[test]
+fn popover_set_commits_at_the_selected_chip() {
+    let mut rt = popover_runtime();
+    key(&mut rt, Key::Text("G".to_string()));
+    assert_eq!(
+        rt.state
+            .chords
+            .popover
+            .as_ref()
+            .map(|popover| popover.edit.text.as_str()),
+        Some("G")
+    );
+
+    let (x, y) = match rt.find("add-chord-set") {
+        Some(point) => point,
+        None => panic!("Set is mounted"),
+    };
+    click(&mut rt, x, y);
+
+    assert!(rt.state.chords.popover.is_none(), "the popover closed");
+    assert!(
+        chord_offsets(&rt.state, 0)
+            .iter()
+            .any(|(_, chord)| chord.name == "G" && chord.at == 11),
+        "the selected chip was renamed in place: {:?}",
+        chord_offsets(&rt.state, 0)
+    );
+}
+
+#[test]
+fn popover_clear_clears_the_selected_chip() {
+    let mut rt = popover_runtime();
+    let (x, y) = match rt.find("add-chord-clear") {
+        Some(point) => point,
+        None => panic!("Clear is mounted"),
+    };
+    click(&mut rt, x, y);
+
+    assert!(rt.state.chords.popover.is_none(), "the popover closed");
+    assert!(
+        !chord_offsets(&rt.state, 0)
+            .iter()
+            .any(|(_, chord)| chord.at == 11),
+        "the selected chip was cleared: {:?}",
+        chord_offsets(&rt.state, 0)
+    );
+}
+
+#[test]
+fn popover_escape_closes_without_committing() {
+    let mut rt = popover_runtime();
+    let before = chord_offsets(&rt.state, 0);
+    key(&mut rt, Key::Escape);
+    rt.frame(0.0);
+
+    assert!(
+        rt.state.chords.popover.is_none(),
+        "Escape closed the popover"
+    );
+    assert!(
+        rt.find("add-chord-content").is_none(),
+        "the popover surface unmounted"
+    );
+    assert_eq!(chord_offsets(&rt.state, 0), before, "no chord changed");
 }

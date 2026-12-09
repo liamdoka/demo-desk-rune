@@ -239,16 +239,35 @@ fn add_chord_popover(s: &AppState, cx: &mut Cx<AppState>, dark: bool, layer: &mu
         })
         .unwrap_or((120.0, 120.0));
 
-    let mut body = col().key("add-chord-content").w(300.0).gap(10.0).child(
-        text("Add a chord")
-            .font(theme::type_::TITLE)
-            .color(kit.c.text_base),
-    );
+    let mut body = col()
+        .key("add-chord-body")
+        .w_full()
+        .min_w(0.0)
+        .gap(12.0)
+        .child(
+            text("Add a chord")
+                .key("add-chord-title")
+                .font(theme::type_::TITLE)
+                .color(kit.c.text_base),
+        );
 
+    // A boxed field: the sheet's own card tone inside the raised surface, a hairline border and
+    // the system focus ring. The placeholder names the field before anything is typed.
     let field = text_input(&popover.edit, theme::type_::MONO_CHIP)
         .key("add-chord-field")
         .label("Chord name")
-        .w(110.0)
+        .single_line()
+        .grow(1.0)
+        .min_w(0.0)
+        .h(26.0)
+        .px(8.0)
+        .fill(kit.c.surface_raised_base)
+        .color(kit.c.text_base)
+        .caret(kit.c.text_base, kit.selection())
+        .placeholder("Chord name", kit.c.text_faint)
+        .radius(kit.radius.sm)
+        .border(1.0, kit.c.border_muted)
+        .focus_ring(2.0, 2.0, kit.c.border_focus)
         .autofocus()
         .on_edit(|s: &mut AppState| match s.chords.popover.as_mut() {
             Some(popover) => &mut popover.edit,
@@ -263,16 +282,20 @@ fn add_chord_popover(s: &AppState, cx: &mut Cx<AppState>, dark: bool, layer: &mu
         .on_press_tx(|s: &mut AppState, tx| {
             super::apply_popover(s, tx);
         })
-        .build(kit);
+        .build(kit)
+        .key("add-chord-set");
     let clear = Button::new("Clear")
         .variant(ButtonVariant::Ghost)
         .control_size(ControlSize::Small)
         .on_press_tx(|s: &mut AppState, tx| {
             super::clear_popover(s, tx);
         })
-        .build(kit);
+        .build(kit)
+        .key("add-chord-clear");
     body = body.child(
         row()
+            .key("add-chord-field-row")
+            .w_full()
             .gap(6.0)
             .items_center()
             .child(field)
@@ -280,34 +303,56 @@ fn add_chord_popover(s: &AppState, cx: &mut Cx<AppState>, dark: bool, layer: &mu
             .child(clear),
     );
 
+    // A quiet palette: a tracked caption over left-aligned 24 pt rows, not a stack of buttons.
+    let mut section = col().key("add-chord-chips").w_full().gap(6.0).child(
+        text("CHIPS IN THIS SONG")
+            .key("add-chord-chips-title")
+            .font(theme::type_::SECTION)
+            .color(kit.c.text_muted),
+    );
     let names = super::chord_names(s);
-    if !names.is_empty() {
-        body = body.child(
-            text("CHIPS IN THIS SONG")
-                .font(theme::type_::SECTION)
-                .color(kit.c.text_muted),
+    if names.is_empty() {
+        section = section.child(
+            text("No chords yet")
+                .key("add-chord-empty")
+                .font(theme::type_::LABEL)
+                .color(kit.c.text_faint),
         );
-        let mut rows = col().gap(6.0).w_full();
-        for name in names {
+    } else {
+        let mut rows = col().key("add-chord-chip-list").w_full().gap(0.0);
+        for (index, name) in names.into_iter().enumerate() {
             let label = name.clone();
+            let ink = name.clone();
             rows = rows.child(
                 Button::new(name)
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
+                    .label_with(move |font, color| {
+                        row()
+                            .key(format!("add-chord-chip-label-{index}"))
+                            .w_full()
+                            .child(text(ink.clone()).font(font).color(color))
+                    })
                     .on_press_tx(move |s: &mut AppState, tx| {
                         super::apply_popover_name(s, &label, tx);
                     })
-                    .build(kit),
+                    .build(kit)
+                    .key(format!("add-chord-chip-{index}"))
+                    .w_full()
+                    .h(24.0),
             );
         }
-        body = body.child(rows);
+        section = section.child(rows);
     }
+    body = body.child(section);
 
     Popover::new("add-chord")
         .at(anchor.0, anchor.1)
-        .title("Add Chord")
+        .label("Add a chord")
         .open(true)
-        .min_width(300.0)
+        .width(300.0)
+        .padding(16.0)
+        .surface_fill(theme::surface::raised(dark))
         .on_close_tx(|s: &mut AppState, tx| {
             s.chords.popover = None;
             tx.focus("lyrics", false);
