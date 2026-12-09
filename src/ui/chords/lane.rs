@@ -158,8 +158,18 @@ pub(super) fn chip_width(name: &str) -> f32 {
     measure(name, &[], theme::type_::MONO_CHIP, None).0 + metrics::CHIP_INSET * 2.0
 }
 
-/// X of a chip whose character starts at byte `rel` of `line`, in field points.
-pub(super) fn chip_x(line: &str, rel: usize) -> f32 {
+/// The style the sheet's lyrics actually paint in.
+///
+/// Geometry that measures a line must use this, never [`theme::type_::BODY`]: the mono setting
+/// and the Settings text size both change the character advance. Measuring mono lyrics with the
+/// proportional 15 pt body put the hover marker and the click target short of the caret (about
+/// three-quarters of the way along a 28-character line).
+pub(super) fn lyric_style(s: &AppState) -> TextStyle {
+    theme::body_style(s.text_scale, s.mono_lyrics)
+}
+
+/// X of a chip whose character starts at byte `rel` of `line`, in field points, in `style`.
+pub(super) fn chip_x(line: &str, rel: usize, style: TextStyle) -> f32 {
     let at = rel.min(line.len());
     let at = if line.is_char_boundary(at) {
         at
@@ -175,7 +185,7 @@ pub(super) fn chip_x(line: &str, rel: usize) -> f32 {
         // Rune's measurer reports a minimum run for the empty string; a line start is x 0.
         0.0
     } else {
-        measure(prefix, &[], theme::type_::BODY, None).0
+        measure(prefix, &[], style, None).0
     }
 }
 
@@ -186,14 +196,14 @@ fn rect(chip_x: f32, name: &str) -> (f32, f32) {
 
 /// The left edge and full width of the chips on one line: the hover rail spans the chip run, not
 /// the whole sheet.
-fn chip_run(chords: &[crate::domain::Chord], lyrics: &str) -> Option<(f32, f32)> {
+fn chip_run(chords: &[crate::domain::Chord], lyrics: &str, style: TextStyle) -> Option<(f32, f32)> {
     if lyrics.is_empty() {
         return None;
     }
     let mut left = f32::INFINITY;
     let mut right = f32::NEG_INFINITY;
     for chord in chords {
-        let (x, x_right) = rect(chip_x(lyrics, chord.at as usize), &chord.name);
+        let (x, x_right) = rect(chip_x(lyrics, chord.at as usize, style), &chord.name);
         left = left.min(x);
         right = right.max(x_right);
     }
@@ -225,7 +235,8 @@ pub(super) fn is_placement_free(
     if rel < lyrics.len() && char_at(lyrics, rel).is_none() {
         return false;
     }
-    let (x, right) = rect(chip_x(lyrics, rel), name);
+    let style = lyric_style(s);
+    let (x, right) = rect(chip_x(lyrics, rel, style), name);
     if field_width.is_finite() && right > field_width {
         return false;
     }
@@ -250,7 +261,7 @@ pub(super) fn is_placement_free(
         while other_rel > 0 && !lyrics.is_char_boundary(other_rel) {
             other_rel -= 1;
         }
-        let (other_x, other_right) = rect(chip_x(lyrics, other_rel), &other.name);
+        let (other_x, other_right) = rect(chip_x(lyrics, other_rel, style), &other.name);
         let other_left = other_x - COLLISION_PAD;
         let other_right = other_right + COLLISION_PAD;
         if x < other_right && other_left < right {
@@ -273,7 +284,8 @@ pub(super) fn nearest_free(
     field_width: f32,
 ) -> Option<usize> {
     let slot = slot_for(s, line)?;
-    let pointer = chip_x(lyrics, pointer_rel);
+    let style = lyric_style(s);
+    let pointer = chip_x(lyrics, pointer_rel, style);
     let mut best: Option<(f32, usize)> = None;
     if lyrics.is_empty() {
         // The only slot on an empty paragraph is its start.
@@ -286,7 +298,7 @@ pub(super) fn nearest_free(
         if !is_placement_free(s, line, rel as u32, name, exclude, field_width) {
             return;
         }
-        let distance = (chip_x(lyrics, rel) - pointer).abs();
+        let distance = (chip_x(lyrics, rel, style) - pointer).abs();
         if best.is_none_or(|(best_distance, _)| distance < best_distance) {
             *best = Some((distance, rel));
         }
@@ -313,7 +325,7 @@ pub(super) fn nearest_free(
 /// arithmetic the chips paint with. The top lane sits a lane-height above the field and a
 /// `line_widget` lane lives inside the text flow, but both share the field's x, so one conversion
 /// covers every lane. Past the line end the result stays `line.len()`, the append slot.
-pub(super) fn column_at(line: &str, x: f32, caret: usize) -> usize {
+pub(super) fn column_at(line: &str, x: f32, caret: usize, style: TextStyle) -> usize {
     if line.is_empty() {
         return 0;
     }
@@ -322,7 +334,7 @@ pub(super) fn column_at(line: &str, x: f32, caret: usize) -> usize {
         at -= 1;
     }
     // A pointer left of the nearest boundary's own x is over the character before that boundary.
-    if at > 0 && x < chip_x(line, at) {
+    if at > 0 && x < chip_x(line, at, style) {
         line.get(..at)
             .and_then(|head| head.char_indices().last())
             .map_or(0, |(previous, _)| previous)
@@ -345,6 +357,7 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
     let field_width = field_rect.map(|rect| rect[2]).unwrap_or(0.0);
     let slots = line_slots(s);
     let text = s.doc.edit.text.as_str();
+    let style = lyric_style(s);
 
     // A press in the text clears the chip selection. Selection changes cover clicks and caret
     // moves without overriding the field's own press handling.
@@ -475,7 +488,7 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
             .key(format!("chord-strip-{paragraph}"))
             .w_full()
             .h(metrics::LANE_OFFSET);
-        if active && let Some((run_x, run_w)) = chip_run(&line.chords, lyrics) {
+        if active && let Some((run_x, run_w)) = chip_run(&line.chords, lyrics, style) {
             let rail_y = (metrics::CHIP_H - 1.0) * 0.5;
             strip = strip.child(
                 el().absolute(run_x, rail_y)
@@ -495,7 +508,7 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
                 Some(rect) => rect[0] - field_x,
                 // A chord past the last character has no glyph to key a highlight to; its pill
                 // sits at the measured end of the line, the x the drop and collision rules use.
-                None if at >= lyrics.len() && !lyrics.is_empty() => chip_x(lyrics, at),
+                None if at >= lyrics.len() && !lyrics.is_empty() => chip_x(lyrics, at, style),
                 // The first frame has no highlight layout yet; the next sees it.
                 None => continue,
             };
@@ -513,13 +526,19 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
             && marker_line == paragraph
         {
             let rel = (abs as usize).saturating_sub(slot.lyrics_start);
-            strip = strip.child(marker(paragraph, lyrics, rel, color));
+            strip = strip.child(marker(paragraph, lyrics, rel, color, style));
         }
         if let Some(drag) = &s.chords.drag
             && let Some((target_line, target_rel)) = drag.target
             && target_line == paragraph
         {
-            strip = strip.child(drop_target(paragraph, lyrics, target_rel as usize, color));
+            strip = strip.child(drop_target(
+                paragraph,
+                lyrics,
+                target_rel as usize,
+                color,
+                style,
+            ));
         }
         strip = strip
             .on_pointer_move_local(move |_s: &mut AppState, p, tx| {
@@ -648,7 +667,12 @@ fn marker_at(s: &AppState, paragraph: usize, offset: usize, x: f32) -> Option<u3
     if lyrics.is_empty() {
         return None;
     }
-    let rel = column_at(&lyrics, x, offset.saturating_sub(slot.lyrics_start));
+    let rel = column_at(
+        &lyrics,
+        x,
+        offset.saturating_sub(slot.lyrics_start),
+        lyric_style(s),
+    );
     // The marker only offers character slots: a new chip needs a character to ride, so past the
     // line end the marker stays on the last one. Dragging an existing chip may still target the
     // append slot (see [`nearest_free`]).
@@ -707,7 +731,7 @@ fn press_lane(
     };
     let lyrics = line_text(&s.doc.edit.text, &slot).to_string();
     let rel = (abs as usize).saturating_sub(slot.lyrics_start);
-    let centre = chip_x(&lyrics, rel) + metrics::HOVER_MARKER * 0.5;
+    let centre = chip_x(&lyrics, rel, lyric_style(s)) + metrics::HOVER_MARKER * 0.5;
     if (x - centre).abs() > metrics::HOVER_MARKER * 0.5 + MARKER_HIT_PAD {
         return;
     }
@@ -716,8 +740,8 @@ fn press_lane(
 
 /// The hover insertion marker: an 8 pt outline in the section colour at the slot the chip would
 /// occupy.
-fn marker(paragraph: usize, lyrics: &str, rel: usize, color: Color) -> El {
-    let x = chip_x(lyrics, rel);
+fn marker(paragraph: usize, lyrics: &str, rel: usize, color: Color, style: TextStyle) -> El {
+    let x = chip_x(lyrics, rel, style);
     el().key(format!("chord-marker-{paragraph}"))
         .absolute(x, (metrics::LANE_OFFSET - metrics::HOVER_MARKER) * 0.5)
         .size(metrics::HOVER_MARKER, metrics::HOVER_MARKER)
@@ -727,8 +751,8 @@ fn marker(paragraph: usize, lyrics: &str, rel: usize, color: Color) -> El {
 }
 
 /// A short underline in the rail at the drag's snapped target character.
-fn drop_target(paragraph: usize, lyrics: &str, rel: usize, color: Color) -> El {
-    let x = chip_x(lyrics, rel);
+fn drop_target(paragraph: usize, lyrics: &str, rel: usize, color: Color, style: TextStyle) -> El {
+    let x = chip_x(lyrics, rel, style);
     el().key(format!("chord-drop-target-{paragraph}"))
         .absolute(x, metrics::CHIP_H - 3.0)
         .w(12.0)

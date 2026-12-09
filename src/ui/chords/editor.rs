@@ -131,7 +131,12 @@ pub(super) fn resolve_drag(s: &mut AppState, offset: usize, x: f32) {
     let name = drag.name.clone();
     let source = drag.line;
     let source_index = drag.index;
-    let rel = lane::column_at(&lyrics, x, offset.saturating_sub(slot.lyrics_start));
+    let rel = lane::column_at(
+        &lyrics,
+        x,
+        offset.saturating_sub(slot.lyrics_start),
+        lane::lyric_style(s),
+    );
     let exclude = if source == line {
         source_index as isize
     } else {

@@ -10,7 +10,7 @@ The hardest unit and the one that carries the product's feel. Do not start witho
 |---|---|
 | Chord chip above a lyric character | keyed `TextHighlight` over the char (bg, ring, radius 3, pad) + a pill `El` in the lane, positioned at `Cx::layout("chord-{row}-{i}")[0]` |
 | Lane strip | `El::line_widget(anchor_byte, LANE_H, row_of_pills)` anchored at the **last byte of the previous line**; line 0 uses field top padding |
-| Section rule | `LineFill` at the section's start offset: 1 px hairline + 28×2 coloured segment 1 px lower, colour from `theme::section_color` |
+| Section rule | One full-width 1 px rule at the section's start offset, colour from `theme::section_color` at 55% (the shipped 28 pt stub read as a stray mark) |
 | Rail through chips | 1 px `Shape` at chip centre when the line is hovered or a chip is selected; opacity 0 at rest, 0.45 active |
 | Hover insertion marker | 8 pt circle, 1.5 stroke, section colour |
 | Drag ghost | absolute chip following the pointer; invalid target gets a 1 px red outline |
@@ -77,6 +77,12 @@ otherwise to the field. Document the ordering rule; test both directions.
 
 ## Notes
 
+- **Measure in the lyric style, not `type_::BODY`.** `chip_x`/`column_at` take a `TextStyle` and callers
+  pass `lane::lyric_style(s)` (`theme::body_style(s.text_scale, s.mono_lyrics)`). With a hard-coded
+  proportional 15 pt measure, the hover marker and the click target stopped about three-quarters of the way
+  along a mono line. A standalone `Runtime` builds an isolated text system (`system_fonts: false`), so
+  `Family::Mono` falls back to sans there: chord tests run with `mono_lyrics = false` and cover the mono
+  arithmetic through `lyric_geometry_follows_the_mono_setting_and_the_text_size`.
 - If U01 returned **C**, replace chip x with `measure_lines`/`ascii_metrics` column arithmetic and constrain the lane
   to a monospace column space. Keep the interaction and state identical.
 - If U01 returned **D**, do not improvise: stop and escalate. Inline `Mark::Pill` chips are the documented fallback

@@ -702,7 +702,7 @@ fn anchor_edit(s: &AppState, line: usize, at: u32, tx: &mut Tx) {
     while rel > 0 && !lyrics.is_char_boundary(rel) {
         rel -= 1;
     }
-    let x = lane::chip_x(lyrics, rel);
+    let x = lane::chip_x(lyrics, rel, lane::lyric_style(s));
     let abs = slot.lyrics_start + rel;
     let y_in_lane = (metrics::LANE_OFFSET - metrics::CHIP_H) * 0.5;
     tx.text_line("lyrics", abs, move |s: &mut AppState, line_rect, _| {

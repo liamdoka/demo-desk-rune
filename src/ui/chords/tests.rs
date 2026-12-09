@@ -29,7 +29,12 @@ fn runtime(state: AppState) -> Runtime<AppState> {
     runtime_in(state, true)
 }
 
-fn runtime_in(state: AppState, dark: bool) -> Runtime<AppState> {
+fn runtime_in(mut state: AppState, dark: bool) -> Runtime<AppState> {
+    // A standalone `Runtime` builds an isolated text system (`system_fonts: false`), so
+    // `Family::Mono` falls back to the sans slot: mono lyrics cannot be laid out here. Every
+    // chord test therefore runs the proportional body, which is the other shipped setting.
+    // `chip_x` is still style-driven — see `mono_lyrics_measure_wider`.
+    state.mono_lyrics = false;
     let env = Env {
         system_dark: dark,
         scale: 1.0,
@@ -96,7 +101,15 @@ fn line_at(rt: &Runtime<AppState>, paragraph: usize) -> (String, [f32; 4]) {
 
 /// Window point at character `rel` of the paragraph's lane. `dy` 0 is the line's top.
 fn lane_point(lyrics: &str, rect: [f32; 4], rel: usize, dy: f32) -> (f32, f32) {
-    (rect[0] + lane::chip_x(lyrics, rel) + 2.0, rect[1] + dy)
+    (
+        rect[0] + lane::chip_x(lyrics, rel, lyric_style()) + 2.0,
+        rect[1] + dy,
+    )
+}
+
+/// The style the test runtime lays its lyrics out in (see `runtime_in`).
+fn lyric_style() -> rune::TextStyle {
+    crate::theme::body_style(1.0, false)
 }
 
 fn click(rt: &mut Runtime<AppState>, x: f32, y: f32) {
@@ -371,7 +384,7 @@ fn chip_x_matches_the_character() {
             let prefix_width = if prefix.is_empty() {
                 0.0
             } else {
-                measure(prefix, &[], theme::type_::BODY, None).0
+                measure(prefix, &[], lyric_style(), None).0
             };
             let predicted = text_line.rect[0] + prefix_width;
             let key = format!("chord-{}-{index}", slot.paragraph);
@@ -382,7 +395,7 @@ fn chip_x_matches_the_character() {
             let width = text
                 .get(abs..)
                 .and_then(|tail| tail.chars().next())
-                .map(|ch| measure(&ch.to_string(), &[], theme::type_::BODY, None).0)
+                .map(|ch| measure(&ch.to_string(), &[], lyric_style(), None).0)
                 .unwrap_or(0.0);
             let predicted_centre = predicted + width * 0.5;
             let delta = (centre - predicted_centre).abs();
@@ -559,10 +572,10 @@ fn char_centre(lyrics: &str, rect: [f32; 4], rel: usize, dy: f32) -> (f32, f32) 
     let width = lyrics
         .get(rel..)
         .and_then(|tail| tail.chars().next())
-        .map(|ch| measure(&ch.to_string(), &[], theme::type_::BODY, None).0)
+        .map(|ch| measure(&ch.to_string(), &[], lyric_style(), None).0)
         .unwrap_or(0.0);
     (
-        rect[0] + lane::chip_x(lyrics, rel) + width * 0.5,
+        rect[0] + lane::chip_x(lyrics, rel, lyric_style()) + width * 0.5,
         rect[1] + dy,
     )
 }
@@ -627,7 +640,7 @@ fn drag_targets_the_character_under_the_pointer() {
         None => panic!("the C pill is mounted"),
     };
     let past = (
-        rect[0] + lane::chip_x(lyrics, lyrics.len()) + 12.0,
+        rect[0] + lane::chip_x(lyrics, lyrics.len(), lyric_style()) + 12.0,
         rect[1] - 8.0,
     );
     drag(&mut rt, from, past);
@@ -704,23 +717,26 @@ fn column_at_converts_window_points_with_the_field_origin() {
     let line = "Did you know";
     let field_x = 36.0;
     for rel in [0usize, 3, 6] {
-        let local = lane::chip_x(line, rel) + 1.0;
+        let local = lane::chip_x(line, rel, lyric_style()) + 1.0;
         assert_eq!(
-            lane::column_at(line, local, rel),
+            lane::column_at(line, local, rel, lyric_style()),
             rel,
             "field-space x on character {rel}"
         );
         assert_eq!(
-            lane::column_at(line, field_x + local, rel),
+            lane::column_at(line, field_x + local, rel, lyric_style()),
             rel,
             "the same point in window space, converted with field_x = {field_x}"
         );
     }
     // Past the last character the result is the text length in both spaces.
-    let past = lane::chip_x(line, line.len()) + 8.0;
-    assert_eq!(lane::column_at(line, past, line.len()), line.len());
+    let past = lane::chip_x(line, line.len(), lyric_style()) + 8.0;
     assert_eq!(
-        lane::column_at(line, field_x + past, line.len()),
+        lane::column_at(line, past, line.len(), lyric_style()),
+        line.len()
+    );
+    assert_eq!(
+        lane::column_at(line, field_x + past, line.len(), lyric_style()),
         line.len()
     );
 }
@@ -1009,4 +1025,35 @@ fn popover_escape_closes_without_committing() {
         "the popover surface unmounted"
     );
     assert_eq!(chord_offsets(&rt.state, 0), before, "no chord changed");
+}
+
+#[test]
+fn lyric_geometry_follows_the_mono_setting_and_the_text_size() {
+    // Regression: the lane measured every line with the hard-coded proportional `type_::BODY`, so
+    // with monospace lyrics on (the default) the hover marker and the click target sat at the
+    // proportional width — about three-quarters of the way along a long line — while the glyphs
+    // ran to the real end.
+    let mut s = AppState::default();
+    s.doc.open(fixtures::small_song());
+    assert_eq!(
+        lane::lyric_style(&s),
+        theme::body_style(1.0, true),
+        "the default state measures in the mono style"
+    );
+
+    let line = "I know we never had much time";
+    let mono = lane::chip_x(line, line.len(), lane::lyric_style(&s));
+    s.mono_lyrics = false;
+    let prop = lane::chip_x(line, line.len(), lane::lyric_style(&s));
+    assert!(
+        mono > prop + 10.0,
+        "mono advances further than the proportional body: {mono} vs {prop}"
+    );
+
+    s.text_scale = 1.1;
+    let large = lane::chip_x(line, line.len(), lane::lyric_style(&s));
+    assert!(
+        large > prop + 10.0,
+        "the Settings text size scales the measurement too: {large} vs {prop}"
+    );
 }
