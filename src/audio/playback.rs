@@ -404,7 +404,16 @@ impl Playback {
         let opened = if self.silent {
             AudioClipPlayer::open_silent(clip)
         } else {
-            AudioClipPlayer::open(clip)
+            // Issue #27: Rune's macOS sink is silent at its default 10 ms pull latency (160-frame
+            // AudioQueue buffers). 20 ms selects 320-frame buffers, which are audible. Remove
+            // once rune-media floors the buffer size in `audio/macos.rs`.
+            let spec = rune::AudioOutputSpec::new(
+                rune::SampleFormat::F32,
+                clip.sample_rate(),
+                clip.channels(),
+            )
+            .target_latency(Duration::from_millis(20));
+            AudioClipPlayer::open_with_spec(clip, spec)
         };
         opened.map_err(|err| PlaybackError::Open(err.to_string()))
     }

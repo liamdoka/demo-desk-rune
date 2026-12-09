@@ -464,6 +464,47 @@ mod tests {
         assert!(path.is_file());
     }
 
+    /// Issue #27: the writer must round-trip real audio. Encode a 1 s 440 Hz tone, decode it with
+    /// `rune::AudioClip` (the same decoder `Playback` uses), and measure RMS/peak. A writer that
+    /// emits a valid but silent AAC fails here; file-size assertions cannot see that.
+    #[test]
+    fn tone_survives_encode_and_decode() {
+        for channels in [1_u16, 2_u16] {
+            let root = TempRoot::new("u05-tone");
+            let path = part_path(&root, &format!("tone-{channels}ch.m4a"));
+            let mut writer = match M4aWriter::new(&path, RATE, channels, 128) {
+                Ok(writer) => writer,
+                Err(error) => panic!("create failed: {error}"),
+            };
+            let pcm = sine(48_000, channels);
+            for chunk in pcm.chunks(4_096) {
+                if let Err(error) = writer.write(chunk) {
+                    panic!("write failed: {error}");
+                }
+            }
+            if let Err(error) = writer.finish() {
+                panic!("finish failed: {error}");
+            }
+
+            let clip = match rune::AudioClip::from_file(&path) {
+                Ok(clip) => clip,
+                Err(error) => panic!("decode failed: {error}"),
+            };
+            let samples = clip.samples();
+            let frames = samples.len() / usize::from(channels);
+            let sum_squares: f64 = samples.iter().map(|s| f64::from(*s) * f64::from(*s)).sum();
+            let rms = (sum_squares / samples.len().max(1) as f64).sqrt();
+            let peak = samples.iter().fold(0.0_f32, |max, s| max.max(s.abs()));
+            assert_eq!(clip.channels(), channels, "decoded channel count survives");
+            assert!(frames > 40_000, "decode produced frames, got {frames}");
+            assert!(
+                rms > 0.05,
+                "{channels}ch tone decoded silent: rms={rms:.6} peak={peak:.6}"
+            );
+            assert!(peak > 0.1, "{channels}ch tone peak={peak:.6}");
+        }
+    }
+
     #[test]
     fn invalid_create_arguments_are_reported() {
         let root = TempRoot::new("u05-args");
