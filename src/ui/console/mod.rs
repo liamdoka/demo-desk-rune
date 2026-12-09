@@ -24,7 +24,7 @@ pub mod metronome;
 mod scenes;
 mod view;
 
-use rune::{LiveText, MicPermission, TextEdit};
+use rune::{LiveText, MicPermission, PointerPress, TextEdit};
 use uuid::Uuid;
 
 use crate::app::{AppError, AppState, ErrorKind};
@@ -42,6 +42,24 @@ pub use view::view;
 /// The Input & Mix panel body, for wiring `OverlayKey::InputMix` into the shell's overlay layer.
 pub fn input_mix_body(s: &AppState, k: &rune_kit::Kit) -> rune::El {
     view::input_mix_body(s, k)
+}
+
+/// A context menu opened by a secondary press on a take row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TakeContext {
+    pub take: TakeId,
+    pub point: PointerPress,
+}
+
+/// The take row's context menu, for the shell's root overlay layer.
+pub fn take_menu_layer(s: &AppState, k: &rune_kit::Kit) -> Vec<rune::El> {
+    view::take_menu_layer(s, k)
+}
+
+/// Closes an open take row menu. Returns whether one was open, so the key map consumes the Escape
+/// that dismissed it instead of falling through to the transport.
+pub fn dismiss_take_menu(s: &mut AppState) -> bool {
+    s.console.take_context.take().is_some()
 }
 
 /// Which edge of the trim canvas the pointer grabbed.
@@ -75,6 +93,9 @@ pub struct Console {
     pub input_open: bool,
     /// The take whose ellipsis menu is open.
     pub menu_take: Option<TakeId>,
+    /// The take row whose right-click menu is open (never the ellipsis popover: that one is
+    /// anchored to its button, this one to the pointer).
+    pub take_context: Option<TakeContext>,
     /// The trim edge the current canvas drag follows.
     pub trim_handle: TrimHandle,
     /// Fences a worker-decoded review's peaks against a newer row click.
@@ -103,6 +124,7 @@ impl Default for Console {
             bpm_edit: TextEdit::new("88"),
             input_open: false,
             menu_take: None,
+            take_context: None,
             trim_handle: TrimHandle::Start,
             review_attempt: 0,
             elapsed_text: LiveText::new("0:00"),

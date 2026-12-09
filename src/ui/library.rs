@@ -13,9 +13,11 @@
 //!
 //! Shell wiring (U08): `library::view(s, cx, k)` replaces the sidebar body.
 
-use rune::{Cx, El, Icon, Key, TextEdit, Tx, col, el, row, text};
+use rune::{Cx, El, Icon, Key, PointerPress, TextEdit, Tx, col, el, row, text};
 use rune_kit::shell::{Sidebar, SidebarRow};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, MenuItem, TextInput,
+};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -34,6 +36,11 @@ use crate::ui::sheet;
 const SEARCH_PLACEHOLDER: &str = "Search songs";
 const ARCHIVED: &str = "Archived";
 const ARCHIVE_SONG: &str = "Archive song";
+
+/// The two row context menus the sidebar owns. Their keys identify the menu in the tree; the
+/// trigger and item keys are built from them.
+const SONG_MENU: &str = "library-song-context";
+const SECTION_MENU: &str = "library-section-context";
 
 /// The song row's name type (12.5 medium as shipped). `theme.rs` is Phase 0; promote there when
 /// its owner next edits it.
@@ -55,6 +62,22 @@ static PLUS: Icon = Icon {
     body: r#"<path d="M8 3.5V12.5M3.5 8H12.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/>"#,
 };
 
+/// What a sidebar row menu acts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowTarget {
+    Song(SongId),
+    Section { song: SongId, section: SectionId },
+}
+
+/// A context menu opened by a secondary press on a sidebar row: which menu, which row, and the
+/// window point the press landed on. Exactly one is open at a time (the field holds one value).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RowMenu {
+    pub menu: &'static str,
+    pub target: RowTarget,
+    pub point: PointerPress,
+}
+
 /// What the sidebar renders from.
 ///
 /// `songs` holds the **active** rows only, newest first (the store scan's order); `archived`
@@ -70,6 +93,8 @@ pub struct Library {
     pub renaming: Option<SongId>,
     /// The song a confirm dialog will archive when accepted.
     pub pending_archive: Option<SongId>,
+    /// The song or section row whose context menu is open.
+    pub menu: Option<RowMenu>,
     /// The scan's clock snapshot, so row meta ("Created 2 days ago") is deterministic per frame.
     pub now: OffsetDateTime,
     /// A scan has landed (or failed) at least once.
@@ -89,6 +114,7 @@ impl Default for Library {
             rename: TextEdit::default(),
             renaming: None,
             pending_archive: None,
+            menu: None,
             now: OffsetDateTime::now_utc(),
             loaded: false,
             scanning: false,
@@ -170,6 +196,91 @@ impl Library {
 /// The shell's entry point: `library::view(s, cx, k)`.
 pub fn view(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
     s.library.view(s, cx, k)
+}
+
+/// The row context menu, for the shell's root overlay layer (never a row child: the sidebar's
+/// scroll and clip would cut a menu near the bottom of the list).
+pub fn layer(s: &AppState, k: &Kit) -> Vec<El> {
+    let Some(menu) = s.library.menu else {
+        return Vec::new();
+    };
+    // The row can leave the projection while the menu is open (archive, a scan landing). A stale
+    // target renders nothing rather than a menu acting on a row that is gone.
+    let valid = match menu.target {
+        RowTarget::Song(id) => s.library.songs.iter().any(|row| row.id == id),
+        RowTarget::Section { song, section } => s
+            .doc
+            .song
+            .as_ref()
+            .is_some_and(|doc| doc.id == song && doc.section(section).is_some()),
+    };
+    if !valid {
+        return Vec::new();
+    }
+
+    let trigger = el()
+        .key(format!("{}-trigger", menu.menu))
+        .absolute(menu.point.x, menu.point.y)
+        .size(0.0, 0.0)
+        .a11y_hidden();
+    let mut builder = rune_kit::context_menu(menu.menu, trigger, Some(menu.point)).on_close(
+        |s: &mut AppState| {
+            s.library.menu = None;
+        },
+    );
+    match menu.target {
+        RowTarget::Song(id) => {
+            builder = builder
+                .item(
+                    MenuItem::new("Rename…")
+                        .key("song-context-rename")
+                        .on_select_tx(move |s: &mut AppState, tx: &mut Tx| {
+                            s.library.menu = None;
+                            begin_rename(s, tx, id);
+                        }),
+                )
+                .item(
+                    MenuItem::new(ARCHIVE_SONG)
+                        .key("song-context-archive")
+                        .danger(true)
+                        .on_select(move |s: &mut AppState| {
+                            s.library.menu = None;
+                            request_archive(s, id);
+                        }),
+                );
+        }
+        RowTarget::Section { song, section } => {
+            builder = builder
+                .item(
+                    MenuItem::new("Edit Section…")
+                        .key("section-context-edit")
+                        .on_select_tx(move |s: &mut AppState, tx: &mut Tx| {
+                            s.library.menu = None;
+                            crate::ui::details::edit_section(s, section);
+                            tx.focus("section-title", true);
+                        }),
+                )
+                .item(
+                    MenuItem::new("Delete Section")
+                        .key("section-context-delete")
+                        .danger(true)
+                        .on_select(move |s: &mut AppState| {
+                            s.library.menu = None;
+                            stage_section(s, song, section);
+                        }),
+                );
+        }
+    }
+
+    let mut layer = Vec::new();
+    builder.build_overlay(k, &mut layer);
+    layer
+}
+
+/// Closes an open row menu. Returns whether one was open, so the key map consumes the Escape that
+/// dismissed it instead of falling through to the transport.
+pub fn dismiss_menu(s: &mut AppState) -> bool {
+    s.library.menu.take().is_some()
 }
 
 fn name_matches(name: &str, query_lower: &str) -> bool {
@@ -387,6 +498,51 @@ fn select_song(s: &mut AppState, tx: &mut Tx, id: SongId) {
 /// Selects one section; the sheet owns the text, this only drives the outline and console.
 fn select_section(s: &mut AppState, song: SongId, section: SectionId) {
     s.selection = Selection::Section { song, section };
+}
+
+/// Finder-like: a secondary press selects the row it targets before its menu opens, so the menu
+/// always acts on the row under the pointer.
+fn open_song_menu(s: &mut AppState, tx: &mut Tx, id: SongId, point: PointerPress) {
+    select_song(s, tx, id);
+    // One menu at a time across the two panes; a press elsewhere is usually swallowed by the
+    // open modal first, so this is a state-level backstop.
+    s.console.take_context = None;
+    s.library.menu = Some(RowMenu {
+        menu: SONG_MENU,
+        target: RowTarget::Song(id),
+        point,
+    });
+}
+
+fn open_section_menu(s: &mut AppState, song: SongId, section: SectionId, point: PointerPress) {
+    select_section(s, song, section);
+    s.console.take_context = None;
+    s.library.menu = Some(RowMenu {
+        menu: SECTION_MENU,
+        target: RowTarget::Section { song, section },
+        point,
+    });
+}
+
+/// Stages the row's section in the editor draft and raises the shared delete confirm (the delete
+/// verb acts on the draft, and the domain refuses the last section).
+fn stage_section(s: &mut AppState, song: SongId, section: SectionId) {
+    let Some(target) = s
+        .doc
+        .song
+        .as_ref()
+        .filter(|doc| doc.id == song)
+        .and_then(|doc| doc.section(section))
+    else {
+        return;
+    };
+    s.details.section = crate::ui::details::SectionDraft {
+        section: Some(section),
+        kind: target.kind,
+        title: TextEdit::new(target.title.clone()),
+        title_edited: true,
+    };
+    crate::ui::details::request_delete_section(s);
 }
 
 /// ⌘F's body (the menu item lives in U14's map): put the caret in the search field.
@@ -615,7 +771,12 @@ fn song_row(library: &Library, k: &Kit, summary: &SongSummary, selected: Option<
             cancel_rename,
         );
     }
-    builder.build(k).key(format!("song-{id}"))
+    builder
+        .build(k)
+        .key(format!("song-{id}"))
+        .on_secondary_press(move |s: &mut AppState, point, tx| {
+            open_song_menu(s, tx, id, point);
+        })
 }
 
 fn section_row(s: &AppState, k: &Kit, song: SongId, section: &Section) -> El {
@@ -640,6 +801,9 @@ fn section_row(s: &AppState, k: &Kit, song: SongId, section: &Section) -> El {
         .on_select(move |s: &mut AppState, _tx: &mut Tx| select_section(s, song, id))
         .build(k)
         .key(format!("section-{id}"))
+        .on_secondary_press(move |s: &mut AppState, point, _tx| {
+            open_section_menu(s, song, id, point);
+        })
 }
 
 /// A song row also counts as selecting its first section until one is picked explicitly.
@@ -824,6 +988,17 @@ mod tests {
     fn page(s: &AppState, cx: &mut Cx<AppState>) -> El {
         let k = theme::kit(cx.system_dark());
         view(s, cx, k)
+    }
+
+    /// The whole window: row menus are mounted in the shell's root overlay layer, not the sidebar.
+    fn shell_runtime(state: AppState) -> Runtime<AppState> {
+        let env = Env {
+            system_dark: true,
+            scale: 2.0,
+        };
+        let mut rt = Runtime::new(state, crate::ui::shell::view, (1180.0, 760.0), env);
+        rt.frame(0.0);
+        rt
     }
 
     fn summary(id: u128, name: &str, created_at: &str, sections: usize) -> SongSummary {
@@ -1074,5 +1249,177 @@ mod tests {
                 section: section.id
             }
         );
+    }
+
+    /// The end-to-end right-click: a secondary click on a song row selects it and mounts the
+    /// song menu in the root overlay layer with both items.
+    #[test]
+    fn right_click_on_a_song_selects_it_and_opens_the_song_menu() {
+        let mut s = AppState::default();
+        scene_library(&mut s);
+        let target = s.library.songs[0].id;
+        let mut rt = shell_runtime(s);
+
+        let (x, y) = rt
+            .find(&row_key(target))
+            .unwrap_or_else(|| panic!("the song row is mounted"));
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.0);
+
+        assert!(
+            matches!(rt.state.selection, Selection::Song(id) if id == target),
+            "the right-clicked row is selected"
+        );
+        assert_eq!(
+            rt.state.library.menu.map(|menu| menu.target),
+            Some(RowTarget::Song(target)),
+            "the menu state names the row"
+        );
+        for key in ["song-context-rename", "song-context-archive"] {
+            assert!(rt.find(key).is_some(), "{key} is mounted");
+        }
+        assert!(
+            rt.state.library.songs.iter().any(|row| row.id == target),
+            "the menu never archives on open"
+        );
+    }
+
+    #[test]
+    fn right_click_on_a_section_selects_it_and_opens_the_section_menu() {
+        let mut s = AppState::default();
+        scene_library(&mut s);
+        let song = s.doc.song.clone().unwrap_or_else(|| panic!("fixture"));
+        let section = song.sections[1].id;
+        let mut rt = shell_runtime(s);
+
+        let (x, y) = rt
+            .find(&format!("section-{section}"))
+            .unwrap_or_else(|| panic!("the section row is mounted"));
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.0);
+
+        assert_eq!(
+            rt.state.selection,
+            Selection::Section {
+                song: song.id,
+                section
+            },
+            "the right-clicked section is selected"
+        );
+        assert_eq!(
+            rt.state.library.menu.map(|menu| menu.target),
+            Some(RowTarget::Section {
+                song: song.id,
+                section
+            })
+        );
+        for key in ["section-context-edit", "section-context-delete"] {
+            assert!(rt.find(key).is_some(), "{key} is mounted");
+        }
+    }
+
+    /// The menu truants: Rename focuses the row's inline field, Archive goes through the confirm.
+    #[test]
+    fn song_menu_items_rename_and_archive_through_their_flows() {
+        let mut s = AppState::default();
+        scene_library(&mut s);
+        let target = s.library.songs[0].id;
+        s.library.menu = Some(RowMenu {
+            menu: SONG_MENU,
+            target: RowTarget::Song(target),
+            point: PointerPress { x: 40.0, y: 120.0 },
+        });
+        let mut rt = shell_runtime(s);
+        rt.click("song-context-rename");
+        rt.frame(0.0);
+        assert_eq!(rt.state.library.renaming, Some(target), "Rename opens it");
+        assert!(
+            rt.state.library.menu.is_none(),
+            "choosing an item closes the menu"
+        );
+
+        let mut s = AppState::default();
+        scene_library(&mut s);
+        let target = s.library.songs[0].id;
+        s.library.menu = Some(RowMenu {
+            menu: SONG_MENU,
+            target: RowTarget::Song(target),
+            point: PointerPress { x: 40.0, y: 120.0 },
+        });
+        let mut rt = shell_runtime(s);
+        rt.click("song-context-archive");
+        rt.frame(0.0);
+        assert_eq!(rt.state.library.pending_archive, Some(target));
+        assert!(
+            rt.state.overlays.is_open(OverlayKey::ConfirmArchive),
+            "Archive raises the shared confirm, not an immediate delete"
+        );
+    }
+
+    /// The section menu's Delete stages the row's section in the editor draft and raises the
+    /// confirm; Edit opens the section editor on the same section.
+    #[test]
+    fn section_menu_items_edit_and_delete_through_their_flows() {
+        let mut s = AppState::default();
+        scene_library(&mut s);
+        let song = s.doc.song.clone().unwrap_or_else(|| panic!("fixture"));
+        let section = song.sections[1].id;
+        s.library.menu = Some(RowMenu {
+            menu: SECTION_MENU,
+            target: RowTarget::Section {
+                song: song.id,
+                section,
+            },
+            point: PointerPress { x: 40.0, y: 200.0 },
+        });
+        let mut rt = shell_runtime(s);
+        rt.click("section-context-edit");
+        rt.frame(0.0);
+        assert_eq!(rt.state.details.section.section, Some(section));
+        assert!(rt.state.overlays.is_open(OverlayKey::SectionEditor));
+        assert!(rt.state.library.menu.is_none());
+
+        let mut s = AppState::default();
+        scene_library(&mut s);
+        let song = s.doc.song.clone().unwrap_or_else(|| panic!("fixture"));
+        let section = song.sections[1].id;
+        s.library.menu = Some(RowMenu {
+            menu: SECTION_MENU,
+            target: RowTarget::Section {
+                song: song.id,
+                section,
+            },
+            point: PointerPress { x: 40.0, y: 200.0 },
+        });
+        let mut rt = shell_runtime(s);
+        rt.click("section-context-delete");
+        rt.frame(0.0);
+        assert_eq!(rt.state.details.pending_delete, Some(section));
+        assert!(
+            rt.state.overlays.is_open(OverlayKey::ConfirmDeleteSection),
+            "Delete asks first"
+        );
+        assert_eq!(
+            rt.state.doc.song.as_ref().map(|doc| doc.sections.len()),
+            Some(song.sections.len()),
+            "nothing is deleted before the confirm"
+        );
+    }
+
+    #[test]
+    fn a_stale_menu_target_renders_nothing() {
+        let mut s = AppState::default();
+        scene_library(&mut s);
+        s.library.menu = Some(RowMenu {
+            menu: SONG_MENU,
+            target: RowTarget::Song(Uuid::from_u128(0xdead)),
+            point: PointerPress { x: 40.0, y: 120.0 },
+        });
+        let rt = shell_runtime(s);
+        assert!(rt.find("song-context-rename").is_none());
     }
 }

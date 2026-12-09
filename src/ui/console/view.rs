@@ -68,6 +68,11 @@ pub(super) fn input_mix_body(s: &AppState, k: &Kit) -> El {
     input::input_body(s, k)
 }
 
+/// The take row's right-click menu for the shell's root overlay layer.
+pub(super) fn take_menu_layer(s: &AppState, k: &Kit) -> Vec<El> {
+    takes::menu_layer(s, k)
+}
+
 pub fn view(s: &AppState, k: &Kit) -> El {
     let mut layer = Vec::new();
     let mut pane = col()

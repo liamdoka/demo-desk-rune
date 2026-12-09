@@ -118,8 +118,16 @@ fn history(s: &mut AppState, tx: &mut Tx, _redo: bool) -> bool {
     false
 }
 
-/// Esc, first matching: the topmost overlay, then a selected chord chip, then playback.
+/// Esc, first matching: a row menu, the topmost overlay, a selected chord chip, then playback.
 fn escape(s: &mut AppState, tx: &mut Tx) {
+    // Sidebar and take row menus live in the root overlay layer but not behind `overlays.open`,
+    // so they are dismissed explicitly before the shared popover/confirm branch.
+    if crate::ui::library::dismiss_menu(s) {
+        return;
+    }
+    if crate::ui::console::dismiss_take_menu(s) {
+        return;
+    }
     // The overlay layer (`rune_kit::root`) is above every pane: a popover, a confirm dialog.
     if s.overlays.open.is_some() {
         s.overlays.close();
@@ -370,6 +378,79 @@ mod tests {
             rt.state.audio.playback.state(),
             PlaybackState::Idle,
             "the next Esc stops playback"
+        );
+    }
+
+    /// A row menu opened with a real secondary click is dismissed by Escape, which must not fall
+    /// through to the transport. The second Escape still stops playback.
+    #[test]
+    fn esc_closes_a_take_row_menu_without_stopping_playback() {
+        let root = TempRoot::new("keys-esc-take-menu");
+        let mut rt = runtime(song_state(&root));
+        let take = rt.state.doc.song.as_ref().expect("fixture").takes[0].id;
+        let (x, y) = rt
+            .find(&format!("take-{take}"))
+            .unwrap_or_else(|| panic!("the take row is mounted"));
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(
+            rt.state.console.take_context.is_some(),
+            "the take menu opened"
+        );
+
+        // A failed audition is the observable "playback is loaded": `stop()` returns it to Idle.
+        rt.update(|s, _| {
+            let missing = Path::new("/nonexistent-take.m4a");
+            assert!(s.audio.playback.audition(missing, (0.0, 0.0)).is_err());
+        });
+        rt.frame(0.0);
+
+        rt.key(escape());
+        rt.frame(0.0);
+        assert!(
+            rt.state.console.take_context.is_none(),
+            "Esc closed the row menu"
+        );
+        assert!(
+            matches!(rt.state.audio.playback.state(), PlaybackState::Failed(_)),
+            "and left playback alone"
+        );
+
+        rt.key(escape());
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.audio.playback.state(),
+            PlaybackState::Idle,
+            "the next Esc stops playback"
+        );
+    }
+
+    #[test]
+    fn esc_closes_the_library_row_menu() {
+        let root = TempRoot::new("keys-esc-library-menu");
+        let mut rt = runtime(song_state(&root));
+        let song = rt.state.library.songs[0].id;
+        let (x, y) = rt
+            .find(&format!("song-{song}"))
+            .unwrap_or_else(|| panic!("the song row is mounted"));
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(
+            matches!(rt.state.selection, Selection::Song(id) if id == song),
+            "the right-click selected the row"
+        );
+        assert!(rt.state.library.menu.is_some(), "the song menu opened");
+
+        rt.key(escape());
+        rt.frame(0.0);
+        assert!(rt.state.library.menu.is_none(), "Esc closed the row menu");
+        assert!(
+            matches!(rt.state.selection, Selection::Song(id) if id == song),
+            "and kept the row selection"
         );
     }
 

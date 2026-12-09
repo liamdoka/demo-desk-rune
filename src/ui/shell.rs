@@ -72,6 +72,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(strip(s, k));
 
     let mut layer = overlays::layer(s, k);
+    layer.extend(library::layer(s, k));
+    layer.extend(console::take_menu_layer(s, k));
     layer.extend(crate::ui::chords::layer(s, cx));
     rune_kit::root(body, layer)
 }

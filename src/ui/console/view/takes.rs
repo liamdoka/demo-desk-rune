@@ -1,6 +1,6 @@
 //! The take list: name, MAIN/EDIT flags, duration, missing badge and the row menu.
 
-use rune::{El, Tx, col, row, text};
+use rune::{El, Tx, col, el, row, text};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Menu, MenuItem};
 
 use crate::app::AppState;
@@ -61,6 +61,68 @@ pub(super) fn list(s: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
             .min_h(0.0)
             .scroll(rune::ScrollSpec::default()),
     )
+}
+
+/// The take row's right-click menu, for the shell's root overlay layer (a row child would be
+/// clipped by the list's scroll viewport).
+pub(super) fn menu_layer(s: &AppState, k: &Kit) -> Vec<El> {
+    let Some(context) = s.console.take_context else {
+        return Vec::new();
+    };
+    let Some(song) = s
+        .doc
+        .song
+        .as_ref()
+        .filter(|song| song.takes.iter().any(|take| take.id == context.take))
+    else {
+        return Vec::new();
+    };
+    let id = context.take;
+    let main_id = main_take(song).map(|take| take.id);
+    let trigger = el()
+        .key("take-context-trigger")
+        .absolute(context.point.x, context.point.y)
+        .size(0.0, 0.0)
+        .a11y_hidden();
+    let menu =
+        rune_kit::context_menu("take-context", trigger, Some(context.point))
+            .on_close(|s: &mut AppState| s.console.take_context = None)
+            .item(MenuItem::new("Play").key("take-context-play").on_select(
+                move |s: &mut AppState| {
+                    s.console.take_context = None;
+                    play_take(s, id);
+                },
+            ))
+            .item(
+                MenuItem::new("Set as Main")
+                    .key("take-context-main")
+                    .checked(main_id == Some(id))
+                    .on_select(move |s: &mut AppState| {
+                        s.console.take_context = None;
+                        set_main_take(s, id);
+                    }),
+            )
+            .item(
+                MenuItem::new("Reveal in Finder")
+                    .key("take-context-reveal")
+                    .on_select_tx(move |s: &mut AppState, tx: &mut Tx| {
+                        s.console.take_context = None;
+                        reveal_take(s, id, tx);
+                    }),
+            )
+            .separator()
+            .item(
+                MenuItem::new("Delete Take")
+                    .key("take-context-delete")
+                    .danger(true)
+                    .on_select(move |s: &mut AppState| {
+                        s.console.take_context = None;
+                        delete_take(s, id);
+                    }),
+            );
+    let mut layer = Vec::new();
+    menu.build_overlay(k, &mut layer);
+    layer
 }
 
 fn take_row(
@@ -183,6 +245,14 @@ fn take_row(
             if missing { ", audio missing" } else { "" }
         ))
         .on_press(move |s: &mut AppState| open_review(s, id))
+        // Finder-like: the secondary press selects the row it targets before its menu opens.
+        .on_secondary_press(move |s: &mut AppState, point, _tx| {
+            s.console.selected_take = Some(id);
+            s.console.menu_take = None;
+            // One menu at a time across the two panes.
+            s.library.menu = None;
+            s.console.take_context = Some(super::super::TakeContext { take: id, point });
+        })
         .child(
             col()
                 .grow(1.0)
@@ -202,4 +272,102 @@ fn take_row(
                 .color(k.c.text_faint),
         )
         .child(trigger)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Env, Runtime};
+
+    use crate::app::Selection;
+    use crate::store::Store;
+    use crate::testsupport::TempRoot;
+
+    fn state(root: &TempRoot) -> AppState {
+        let song = crate::domain::fixtures::small_song();
+        AppState {
+            selection: Selection::Song(song.id),
+            doc: crate::ui::sheet::SheetDoc {
+                song: Some(song),
+                ..Default::default()
+            },
+            console: crate::ui::console::Console {
+                store: Some(Store::with_root(root.path())),
+                ..Default::default()
+            },
+            ..AppState::default()
+        }
+    }
+
+    fn runtime(state: AppState) -> Runtime<AppState> {
+        let env = Env {
+            system_dark: true,
+            scale: 2.0,
+        };
+        let mut rt = Runtime::new(state, crate::ui::shell::view, (1180.0, 760.0), env);
+        rt.frame(0.0);
+        rt
+    }
+
+    /// The end-to-end right-click: a secondary click on a take row selects it (Finder-like) and
+    /// mounts the four-item take menu in the root overlay layer.
+    #[test]
+    fn right_click_on_a_take_selects_it_and_opens_the_take_menu() {
+        let root = TempRoot::new("takes-context");
+        let mut rt = runtime(state(&root));
+        let id = rt.state.doc.song.as_ref().expect("fixture").takes[0].id;
+
+        let (x, y) = rt
+            .find(&format!("take-{id}"))
+            .unwrap_or_else(|| panic!("the take row is mounted"));
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.0);
+
+        assert_eq!(
+            rt.state.console.selected_take,
+            Some(id),
+            "the right-clicked take is selected"
+        );
+        assert_eq!(
+            rt.state.console.take_context.map(|context| context.take),
+            Some(id)
+        );
+        for key in [
+            "take-context-play",
+            "take-context-main",
+            "take-context-reveal",
+            "take-context-delete",
+        ] {
+            assert!(rt.find(key).is_some(), "{key} is mounted");
+        }
+
+        // The item reuses the console's verb and closes the menu.
+        rt.click("take-context-main");
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state
+                .doc
+                .song
+                .as_ref()
+                .and_then(main_take)
+                .map(|take| take.id),
+            Some(id),
+            "Set as Main went through the console's verb"
+        );
+        assert!(rt.state.console.take_context.is_none());
+    }
+
+    #[test]
+    fn a_stale_take_menu_target_renders_nothing() {
+        let root = TempRoot::new("takes-context-stale");
+        let mut s = state(&root);
+        s.console.take_context = Some(crate::ui::console::TakeContext {
+            take: TakeId::new_v4(),
+            point: rune::PointerPress { x: 10.0, y: 10.0 },
+        });
+        let rt = runtime(s);
+        assert!(rt.find("take-context-play").is_none());
+    }
 }
