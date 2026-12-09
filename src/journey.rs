@@ -94,7 +94,7 @@ mod tests {
         rt.click("record-key");
         rt.frame(0.0);
         let Capture::Recording { plan, .. } = &rt.state.console.capture else {
-            panic!("expected recording");
+            panic!("expected recording, got {:?}", rt.state.console.capture);
         };
         assert_eq!(plan.song, owner);
         let file = plan.file.clone();
@@ -112,15 +112,20 @@ mod tests {
         rt.click("library-new-song");
         rt.frame(0.0);
         assert_eq!(rt.state.library.songs.len(), 2);
-        assert!(rt.state.console.capture.is_recording());
+        assert!(
+            rt.state.console.capture.is_recording(),
+            "expected capture to continue, got {:?}",
+            rt.state.console.capture
+        );
 
         rt.click("record-key");
-        assert!(matches!(rt.state.console.capture, Capture::Review(_)));
+        assert!(
+            matches!(rt.state.console.capture, Capture::Review(_)),
+            "expected review after stopping, got {:?}",
+            rt.state.console.capture
+        );
         // Navigate before the one-second debounce can write the newly finished row.
         rt.click(&format!("song-{other}"));
-        // The UI thread has requested the next song, but its load has not yet landed.
-        rt.click("record-key");
-        assert!(matches!(rt.state.console.capture, Capture::Review(_)));
         wait_for(&mut rt, "switch to the other song", |s| {
             s.doc.song_id() == Some(other)
         });
@@ -149,6 +154,24 @@ mod tests {
         let saved = store.load(owner).expect("recording song");
         assert_eq!(saved.takes.len(), 1);
         assert_eq!(saved.takes[0].file, file);
+    }
+
+    #[test]
+    fn record_key_does_not_start_a_take_while_a_song_load_is_pending() {
+        let root = TempRoot::new("capture-pending-song");
+        let mut rt = headless(root.path().join("Songs"), false);
+        rt.click("library-new-song");
+        rt.frame(0.0);
+        assert!(rt.state.doc.song_id().is_some());
+
+        // Hold the outgoing song open with a pending load that cannot land between clicks.
+        rt.update(|s, _| s.doc.loading = true);
+        rt.click("record-key");
+        assert_eq!(
+            rt.state.console.capture,
+            Capture::Armed,
+            "the record key must leave capture armed while a song load is pending"
+        );
     }
 
     #[test]
