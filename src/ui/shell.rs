@@ -47,6 +47,12 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     } else {
         workspace(s, cx, k)
     };
+    let body = col()
+        .w_full()
+        .h_full()
+        .fill(k.c.bg_deep)
+        .child(body.grow(1.0).min_h(0.0))
+        .children(overlays::export_callout(s, k));
 
     let mut layer = overlays::layer(s, k);
     layer.extend(library::layer(s, k));

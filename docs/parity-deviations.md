@@ -22,6 +22,8 @@ Visible differences from the shipped SwiftUI app (M9 + M10), and why. Every entr
    other is the sheet's primary editing verb. (U08/U14)
 9. **A take keeps its song open until capture finishes.** Song selection and creation wait until
    the take is stopped or cancelled, keeping the recording and take row together. (U09/U12, #31)
+10. **Lyrics export reports its result at the window level.** A successful export shows a toast;
+    a failure shows a dismissible callout even when Song Details is closed. (U08/U13, #37)
 
 ## Platform deviations
 

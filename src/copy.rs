@@ -25,6 +25,12 @@ pub const MISSING_FILE: &str = "Audio file missing";
 pub const UNTITLED_SONG: &str = "Untitled Song";
 pub const UNTITLED_SECTION: &str = "Untitled";
 pub const NOTES_HEADING: &str = "Notes";
+pub const EXPORT_TITLE: &str = "Export Lyrics";
+pub const EXPORT_SAVED: &str = "Lyrics exported";
+pub const EXPORT_FAILED: &str = "Couldn't export lyrics";
+pub const EXPORT_NO_SONG: &str = "There is no song to export.";
+pub const EXPORT_START_FAILED: &str = "Couldn't start the export";
+pub const EXPORT_SYNC_WARNING: &str = "Lyrics exported, but the destination could not be synced";
 
 // Accessibility live-region announcements (U15). Short, present tense: VoiceOver reads them after
 // the control that caused them, so they repeat no visible label.

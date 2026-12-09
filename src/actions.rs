@@ -1,11 +1,14 @@
 //! The surface menus, keys and buttons call.
 //!
 //! One function per behaviour so the native menu, the toolbar and the keyboard map cannot drift.
-//! Each body delegates to the unit that owns the behaviour.
 
 use rune::Tx;
 
 use crate::app::{AppError, AppState, ErrorKind};
+use crate::copy;
+use crate::domain::{Song, plain_text};
+use crate::store::{self, ExportWrite};
+use crate::ui::overlays::ExportNotice;
 
 /// A command that acts on the workspace leaves Settings first, so the sheet, the console and the
 /// anchors its popovers use are mounted when it runs.
@@ -26,7 +29,67 @@ pub fn save_now(s: &mut AppState, tx: &mut Tx) {
 
 pub fn export_lyrics(s: &mut AppState, tx: &mut Tx) {
     to_workspace(s);
-    crate::ui::details::export_lyrics(s, tx);
+    let Some(song) = s.doc.song.as_ref() else {
+        s.overlays.begin_export();
+        s.overlays.export_notice = Some(ExportNotice::Failure(copy::EXPORT_NO_SONG.to_owned()));
+        return;
+    };
+    let content = plain_text(song, true);
+    let options = rune::FileDialogOptions {
+        title: copy::EXPORT_TITLE.to_owned(),
+        file_name: Some(export_file_name(song)),
+        ..Default::default()
+    }
+    .filter("Text", &["txt"]);
+
+    tx.save_file(
+        options,
+        move |s: &mut AppState, result: rune::FileDialogResult, _tx| match result {
+            Ok(Some(path)) => write_export(s, path, content),
+            Ok(None) => {}
+            Err(error) => {
+                s.overlays.begin_export();
+                s.overlays.export_notice = Some(ExportNotice::Failure(error.to_string()));
+            }
+        },
+    );
+}
+
+pub(crate) fn export_file_name(song: &Song) -> String {
+    let base = crate::ui::details::normalized_name(&song.name).replace(['/', ':', '\\'], "-");
+    format!("{base}.txt")
+}
+
+fn write_export(s: &mut AppState, path: std::path::PathBuf, content: String) {
+    let attempt = s.overlays.begin_export();
+    let handle = s.handle.clone();
+    let queued = s.overlays.enqueue_export(move || {
+        let result = store::write_export(&path, &content);
+        if let Some(handle) = handle {
+            handle.update_if(move |s, _tx| {
+                if s.overlays.export_attempt != attempt {
+                    return false;
+                }
+                match result {
+                    Ok(ExportWrite::Saved) => {
+                        s.overlays.toast(copy::EXPORT_SAVED);
+                    }
+                    Ok(ExportWrite::DirectorySyncFailed(error)) => {
+                        s.overlays.export_notice =
+                            Some(ExportNotice::SyncWarning(error.to_string()));
+                    }
+                    Err(error) => {
+                        s.overlays.export_notice = Some(ExportNotice::Failure(error.to_string()));
+                    }
+                }
+                true
+            });
+        }
+    });
+    if !queued {
+        s.overlays.export_notice =
+            Some(ExportNotice::Failure(copy::EXPORT_START_FAILED.to_owned()));
+    }
 }
 
 pub fn toggle_record(s: &mut AppState, _tx: &mut Tx) {
@@ -100,4 +163,108 @@ pub fn song_details(s: &mut AppState, _tx: &mut Tx) {
 pub fn find_in_library(s: &mut AppState, tx: &mut Tx) {
     to_workspace(s);
     crate::ui::library::focus_search(tx);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use rune::{App, AppSpec, Env, Runtime};
+
+    use super::*;
+    use crate::testsupport::TempRoot;
+
+    fn confirm_export(rt: &mut Runtime<AppState>, path: &Path, notes: &str) {
+        let command = crate::menus::command("Export Lyrics…").expect("File menu command");
+        rt.update(|s, tx| {
+            s.doc.song.as_mut().expect("open song").notes = notes.to_owned();
+            (command.action)(s, tx);
+        });
+        rt.frame(0.0);
+        rt.resolve_file_dialog(Some(path.to_path_buf()))
+            .expect("save dialog");
+        rt.frame(0.0);
+    }
+
+    #[test]
+    fn confirmed_exports_to_one_file_write_in_order_and_only_the_latest_toasts() {
+        let root = TempRoot::new("ordered-exports");
+        let path = root.path().join("lyrics.txt");
+        let timeout = Duration::from_secs(5);
+        let app = App::new(AppSpec::new(
+            "Demo Desk",
+            (1180.0, 760.0),
+            AppState::default,
+            crate::ui::view,
+        ));
+        let handle = app.handle();
+        let mut rt = app
+            .init(move || {
+                let mut s = AppState {
+                    handle: Some(handle),
+                    ..AppState::default()
+                };
+                crate::ui::sheet::scene_sheet(&mut s);
+                s
+            })
+            .headless_runtime(
+                (1180.0, 760.0),
+                Env {
+                    system_dark: true,
+                    scale: 1.0,
+                },
+            );
+        rt.frame(0.0);
+
+        // Hold the worker so both dialogs are confirmed before either write can run.
+        let (start_first, first_gate) = mpsc::channel::<()>();
+        assert!(rt.state.overlays.enqueue_export(move || {
+            let _ = first_gate.recv();
+        }));
+        confirm_export(&mut rt, &path, "First export notes");
+
+        let (read_first, first_result) = mpsc::channel();
+        let (start_second, second_gate) = mpsc::channel::<()>();
+        let first_path = path.clone();
+        assert!(rt.state.overlays.enqueue_export(move || {
+            let _ = read_first.send(fs::read_to_string(first_path));
+            let _ = second_gate.recv();
+        }));
+        confirm_export(&mut rt, &path, "Second export notes");
+
+        let (finished, second_result) = mpsc::channel();
+        let second_path = path.clone();
+        assert!(rt.state.overlays.enqueue_export(move || {
+            let _ = finished.send(fs::read_to_string(second_path));
+        }));
+
+        assert!(!path.exists(), "confirmed exports wait for the worker");
+        start_first.send(()).expect("release first write");
+        let first = first_result
+            .recv_timeout(timeout)
+            .expect("first write finished")
+            .expect("read first export");
+        assert!(first.ends_with("\nNotes\nFirst export notes"), "{first:?}");
+        rt.frame(0.0);
+        assert!(
+            rt.state.overlays.toasts.is_empty(),
+            "stale result is fenced"
+        );
+
+        start_second.send(()).expect("release second write");
+        let second = second_result
+            .recv_timeout(timeout)
+            .expect("second write finished")
+            .expect("read second export");
+        assert!(
+            second.ends_with("\nNotes\nSecond export notes"),
+            "{second:?}"
+        );
+        rt.frame(0.0);
+        assert!(rt.find("toast-0").is_some(), "the newer write toasts");
+        assert_eq!(rt.state.overlays.toasts.len(), 1);
+    }
 }

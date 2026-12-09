@@ -784,8 +784,10 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 name = "demo-desk"
 version = "0.1.0"
 dependencies = [
+ "objc2 0.6.5",
  "objc2-audio-toolbox",
  "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
  "rune",
  "rune-kit",
  "rusqlite",
