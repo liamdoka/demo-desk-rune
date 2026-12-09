@@ -28,6 +28,7 @@ use rune::{Key, KeyEvent, Mods, PointerPress, TextEdit, Tx};
 
 use crate::app::AppState;
 use crate::domain::Chord;
+use crate::theme::metrics;
 
 /// One chord mutation, newest last. Enough to reverse a set, a clear or a move; the log is capped
 /// so a long editing session cannot grow it without bound.
@@ -73,14 +74,23 @@ pub struct DragState {
     pub moved: bool,
 }
 
-/// The inline chord editor over one chip.
+/// The inline chord editor over one chip, or over an empty slot while adding a chip.
+///
+/// `index == NEW_CHIP` means the editor is adding a chord that does not exist yet: the chip is
+/// created only on a non-empty commit.
 pub struct EditState {
     pub line: usize,
     pub index: usize,
     pub at: u32,
     pub edit: TextEdit,
     pub valid: bool,
+    /// The editor's window point `[x, y]`, read from the line's own byte anchor
+    /// (`Tx::text_line` + [`lane::chip_x`]) rather than from a chip's keyed highlight.
+    pub anchor: Option<[f32; 2]>,
 }
+
+/// `EditState::index` for an editor adding a chord that is not in the document yet.
+pub(super) const NEW_CHIP: usize = usize::MAX;
 
 /// The Add Chord popover's draft. `target` is the chip that was selected when it opened, if any.
 pub struct PopoverState {
@@ -111,6 +121,8 @@ pub struct ChordUi {
     pub context: Option<ContextState>,
     /// The line whose lane the pointer is resting in, for the rail.
     pub hover_line: Option<usize>,
+    /// The insertion marker's slot: `(paragraph, absolute byte)` chosen by the hovered lane.
+    pub hover_marker: Option<(usize, u32)>,
     /// The text the newest chord op saw; a later text edit makes ⌘Z a text undo.
     pub(crate) text_fingerprint: u64,
     pub(crate) scratch: TextEdit,
@@ -127,6 +139,7 @@ impl Default for ChordUi {
             last_op: OpKind::Text,
             context: None,
             hover_line: None,
+            hover_marker: None,
             text_fingerprint: 0,
             scratch: TextEdit::default(),
         }
@@ -668,6 +681,42 @@ fn move_without_log(
 
 // --- editing ----------------------------------------------------------------
 
+/// Anchor the editor from the chord's byte: the line's window rect plus [`lane::chip_x`]. The
+/// chip's keyed highlight cannot anchor a chip that does not exist yet, and the byte anchor is
+/// the shipped geometry (`chipRect` + the 3 pt editor offset).
+fn anchor_edit(s: &AppState, line: usize, at: u32, tx: &mut Tx) {
+    let Some(slot) = lane::slot_for(s, line) else {
+        return;
+    };
+    let text = s.doc.edit.text.as_str();
+    let lyrics = lane::line_text(text, &slot);
+    if lyrics.is_empty() {
+        return;
+    }
+    let mut rel = (at as usize).min(lyrics.len().saturating_sub(1));
+    while rel > 0 && !lyrics.is_char_boundary(rel) {
+        rel -= 1;
+    }
+    let x = lane::chip_x(lyrics, rel);
+    let abs = slot.lyrics_start + rel;
+    let y_in_lane = (metrics::LANE_OFFSET - metrics::CHIP_H) * 0.5;
+    tx.text_line("lyrics", abs, move |s: &mut AppState, line_rect, _| {
+        let Some(rect) = line_rect else {
+            return;
+        };
+        let Some(edit) = s.chords.editing.as_mut() else {
+            return;
+        };
+        if edit.line != line || edit.at != at {
+            return;
+        }
+        edit.anchor = Some([
+            rect.rect[0] + x,
+            rect.rect[1] - metrics::LANE_OFFSET + y_in_lane - 3.0,
+        ]);
+    });
+}
+
 /// Open the inline editor over the selected chip, optionally pre-filled with a typed character.
 pub fn begin_edit(s: &mut AppState, line: usize, index: usize, initial: Option<&str>, tx: &mut Tx) {
     let Some(chord) = s
@@ -688,13 +737,52 @@ pub fn begin_edit(s: &mut AppState, line: usize, index: usize, initial: Option<&
     s.chords.popover = None;
     s.chords.context = None;
     s.chords.drag = None;
+    s.chords.hover_marker = None;
     s.chords.editing = Some(EditState {
         line,
         index,
         at: chord.at,
         valid: true,
         edit,
+        anchor: None,
     });
+    anchor_edit(s, line, chord.at, tx);
+    tx.focus_when_shown("inline-chord-field", true);
+}
+
+/// Open an empty inline editor at an absolute byte, before any chip exists. The chip is created
+/// only if the editor commits a non-empty name.
+pub(super) fn begin_add(s: &mut AppState, line: usize, abs: usize, tx: &mut Tx) {
+    if s.doc.edit.is_composing() {
+        return;
+    }
+    let Some(slot) = lane::slot_for(s, line) else {
+        return;
+    };
+    let lyrics = lane::line_text(&s.doc.edit.text, &slot).to_string();
+    if lyrics.is_empty() || abs < slot.lyrics_start || abs >= slot.end {
+        return;
+    }
+    let mut rel = abs - slot.lyrics_start;
+    while rel > 0 && !lyrics.is_char_boundary(rel) {
+        rel -= 1;
+    }
+    let at = rel as u32;
+    s.chords.selected = None;
+    s.chords.popover = None;
+    s.chords.context = None;
+    s.chords.drag = None;
+    s.chords.hover_marker = None;
+    s.chords.hover_line = Some(line);
+    s.chords.editing = Some(EditState {
+        line,
+        index: NEW_CHIP,
+        at,
+        valid: true,
+        edit: TextEdit::new(""),
+        anchor: None,
+    });
+    anchor_edit(s, line, at, tx);
     tx.focus_when_shown("inline-chord-field", true);
 }
 
@@ -706,14 +794,12 @@ fn validate_edit(s: &mut AppState) -> bool {
     let valid = if name.is_empty() {
         true
     } else {
-        lane::is_placement_free(
-            s,
-            edit.line,
-            edit.at,
-            &name,
-            edit.index as isize,
-            f32::INFINITY,
-        )
+        let exclude = if edit.index == NEW_CHIP {
+            -1
+        } else {
+            edit.index as isize
+        };
+        lane::is_placement_free(s, edit.line, edit.at, &name, exclude, f32::INFINITY)
     };
     if let Some(edit) = s.chords.editing.as_mut() {
         edit.valid = valid;
@@ -721,7 +807,8 @@ fn validate_edit(s: &mut AppState) -> bool {
     valid
 }
 
-/// Commit the inline editor. An empty value clears; an invalid name keeps the editor open.
+/// Commit the inline editor. An empty value clears an existing chord and adds nothing to an empty
+/// slot; an invalid name keeps the editor open.
 pub(super) fn commit_edit(s: &mut AppState, tx: &mut Tx) -> bool {
     let Some((line, index, at, name)) = s.chords.editing.as_ref().map(|edit| {
         (
@@ -734,19 +821,25 @@ pub(super) fn commit_edit(s: &mut AppState, tx: &mut Tx) -> bool {
         return false;
     };
     if name.is_empty() {
-        clear_chord(s, line, at);
         s.chords.editing = None;
         s.chords.selected = None;
-        crate::ui::save::mark_dirty(s, tx);
+        if index != NEW_CHIP && clear_chord(s, line, at) {
+            crate::ui::save::mark_dirty(s, tx);
+        }
         tx.focus("lyrics", false);
         return true;
     }
     if !validate_edit(s) {
         return false;
     }
-    set_chord(s, line, at, &name);
+    if !set_chord(s, line, at, &name) {
+        // The name was already this (or the line changed under the editor): close without a
+        // write, as the shipped field did.
+        s.chords.editing = None;
+        tx.focus("lyrics", false);
+        return true;
+    }
     s.chords.editing = None;
-    s.chords.selected = Some((line, index));
     crate::ui::save::mark_dirty(s, tx);
     tx.focus("lyrics", false);
     true
@@ -852,10 +945,20 @@ pub fn chord_names(s: &AppState) -> Vec<String> {
     names
 }
 
+/// Close the chip context menu. Returns whether one was open, so a key router can consume the
+/// Escape that dismissed it.
+pub fn close_context(s: &mut AppState) -> bool {
+    s.chords.context.take().is_some()
+}
+
 /// The keyboard map for a selected chip. Bare keys only; Command combinations stay in the menu.
 pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.chords.editing.is_some() || s.chords.popover.is_some() {
         return false;
+    }
+    // The chip menu is an overlay; Escape closes it before deselecting the chip.
+    if ev.mods == Mods::default() && matches!(&ev.key, Key::Escape) && close_context(s) {
+        return true;
     }
     let Some((line, index)) = s.chords.selected else {
         return false;
@@ -975,6 +1078,7 @@ pub fn scene_chords_inline(s: &mut AppState) {
         at,
         edit,
         valid: true,
+        anchor: None,
     });
 }
 

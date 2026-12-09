@@ -157,8 +157,18 @@ pub(super) fn layer(s: &AppState, cx: &mut Cx<AppState>) -> Vec<El> {
 
 fn inline_editor(s: &AppState, cx: &mut Cx<AppState>, dark: bool) -> Option<El> {
     let edit = s.chords.editing.as_ref()?;
-    let key = format!("chord-{}-{}", edit.line, edit.index);
-    let rect = cx.window_layout(&key)?;
+    // The anchor comes from the chord's byte (`Tx::text_line` + `lane::chip_x`), so it also works
+    // for an empty slot that has no chip highlight to read. The keyed anchor highlight is the
+    // fallback for an editor restored without a handler (the dev scenes).
+    let [x, y] = edit.anchor.or_else(|| {
+        cx.window_layout("chord-editor-anchor").map(|rect| {
+            [
+                rect[0] - metrics::CHIP_INSET,
+                rect[1] - metrics::LANE_OFFSET + (metrics::LANE_OFFSET - metrics::CHIP_H) * 0.5
+                    - 3.0,
+            ]
+        })
+    })?;
     let label = if edit.edit.text.trim().is_empty() {
         "C"
     } else {
@@ -178,7 +188,7 @@ fn inline_editor(s: &AppState, cx: &mut Cx<AppState>, dark: bool) -> Option<El> 
     };
     let mut field = text_input(&edit.edit, theme::type_::mono(11.0, 600.0))
         .key("inline-chord-field")
-        .absolute(rect[0], rect[1] - 3.0)
+        .absolute(x, y)
         .w(width)
         .h(22.0)
         .px(6.0)

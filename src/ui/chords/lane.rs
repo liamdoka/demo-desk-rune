@@ -322,12 +322,12 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
                 let Some(range) = chord_range(text, slot, chord) else {
                     continue;
                 };
-                if hide_dragged(s, slot.paragraph, index) {
-                    continue;
-                }
                 // The pill in the lane is the chip. The text highlight supplies the glyph
                 // geometry (and the caret/selection rectangles) only, exactly as the shipped
                 // text view drew no chip over the character.
+                //
+                // A dragged chip keeps its highlight: its x is where the pill sits, and Rune
+                // cancels a held drag the moment the pressed element unmounts.
                 let highlight = TextHighlight::new(range, Color::TRANSPARENT)
                     .pad(metrics::CHIP_INSET)
                     .radius(metrics::CHIP_RADIUS)
@@ -335,6 +335,25 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
                     .key(format!("chord-{}-{index}", slot.paragraph));
                 field = field.text_highlight(highlight);
             }
+        }
+        // The inline editor's byte anchor: a transparent highlight that gives the editor a
+        // window rect even when it is adding a chip that has no keyed highlight of its own.
+        if let Some(edit) = s.chords.editing.as_ref()
+            && let Some(slot) = slots.iter().find(|slot| slot.paragraph == edit.line)
+            && (edit.at as usize) < slot.end.saturating_sub(slot.lyrics_start)
+            && let Some(len) = text
+                .get(slot.lyrics_start + edit.at as usize..slot.end)
+                .and_then(|tail| tail.chars().next())
+                .map(char::len_utf8)
+        {
+            let start = slot.lyrics_start + edit.at as usize;
+            field = field.text_highlight(
+                TextHighlight::new(start..start + len, Color::TRANSPARENT)
+                    .pad(0.0)
+                    .radius(0.0)
+                    .vpad(0.0)
+                    .key("chord-editor-anchor"),
+            );
         }
         for (anchor_index, anchor) in s.doc.anchors.iter().enumerate() {
             let Some(slot) = slots.iter().find(|slot| slot.paragraph == anchor.line) else {
@@ -360,7 +379,8 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
 
     // The lane. A pill is a real element with press/drag handlers; its x is the keyed
     // highlight's layout x, so wrapping, scrolling and display transforms are automatically
-    // accounted for.
+    // accounted for. Every slot gets a strip, including lines with no chords and line 0: the
+    // hover marker and click-to-add live there, not on the chips.
     let mut overlay = col().key("chord-decor").w_full();
     let mut top = el().key("chord-top-lane").w_full().h(0.0);
 
@@ -376,77 +396,89 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
         let Some(line) = section.lines.get(slot.local) else {
             continue;
         };
-        if line.chords.is_empty() {
-            continue;
-        }
+        let paragraph = slot.paragraph;
         let kind = section.kind;
         let color = theme::section_color(kind, dark);
-        let selected_here = s
-            .chords
-            .selected
-            .is_some_and(|(line, _)| line == slot.paragraph);
-        let active = selected_here || s.chords.hover_line == Some(slot.paragraph);
+        let lyrics = line_text(text, slot);
+        let selected_here = s.chords.selected.is_some_and(|(line, _)| line == paragraph);
+        let active = selected_here || s.chords.hover_line == Some(paragraph);
 
-        let mut strip = row().w_full().h(metrics::LANE_OFFSET);
-        if active && let Some((run_x, run_w)) = chip_run(&line.chords, line_text(text, slot)) {
+        let mut strip = row()
+            .key(format!("chord-strip-{paragraph}"))
+            .w_full()
+            .h(metrics::LANE_OFFSET);
+        if active && let Some((run_x, run_w)) = chip_run(&line.chords, lyrics) {
             let rail_y = (metrics::CHIP_H - 1.0) * 0.5;
-            let rail = el()
-                .absolute(
-                    run_x,
-                    if slot.paragraph == 0 {
-                        rail_y - metrics::LANE_OFFSET
-                    } else {
-                        rail_y
-                    },
-                )
-                .w(run_w.max(1.0))
-                .h(1.0)
-                .fill(color.alpha(metrics::RAIL_HOVER))
-                .a11y_hidden();
-            if slot.paragraph == 0 {
-                top = top.child(rail);
-            } else {
-                strip = strip.child(rail);
-            }
+            strip = strip.child(
+                el().absolute(run_x, rail_y)
+                    .w(run_w.max(1.0))
+                    .h(1.0)
+                    .fill(color.alpha(metrics::RAIL_HOVER))
+                    .a11y_hidden(),
+            );
         }
         for (index, chord) in line.chords.iter().enumerate() {
-            if composing || hide_dragged(s, slot.paragraph, index) {
+            if composing {
                 continue;
             }
-            let key = format!("chord-{}-{index}", slot.paragraph);
+            let key = format!("chord-{}-{index}", paragraph);
             let Some(rect) = cx.layout(&key) else {
                 // The first frame has no highlight layout yet; the next sees it.
                 continue;
             };
             let x = rect[0] - field_x;
-            let selected = s.chords.selected == Some((slot.paragraph, index));
-            if slot.paragraph == 0 {
-                let y = (metrics::LANE_OFFSET - metrics::CHIP_H) * 0.5 - metrics::LANE_OFFSET;
-                top = top.child(pill(slot.paragraph, index, chord, x, y, selected, dark));
-            } else {
-                let y = (metrics::LANE_OFFSET - metrics::CHIP_H) * 0.5;
-                strip = strip.child(pill(slot.paragraph, index, chord, x, y, selected, dark));
-            }
+            let y = (metrics::LANE_OFFSET - metrics::CHIP_H) * 0.5;
+            let selected = s.chords.selected == Some((paragraph, index));
+            let hidden = hide_dragged(s, paragraph, index);
+            let paint = ChipPaint { selected, hidden };
+            strip = strip.child(pill(paragraph, index, chord, x, y, paint, dark));
         }
+        if !composing
+            && let Some((marker_line, abs)) = s.chords.hover_marker
+            && marker_line == paragraph
+        {
+            let rel = (abs as usize).saturating_sub(slot.lyrics_start);
+            strip = strip.child(marker(paragraph, lyrics, rel, color));
+        }
+        strip = strip
+            .on_pointer_move_local(move |_s: &mut AppState, p, tx| {
+                tx.text_offset_at("lyrics", p.window_x, p.window_y, move |s, offset, _| {
+                    hover_lane(s, paragraph, offset);
+                });
+            })
+            .on_press_tx(move |_s: &mut AppState, tx| {
+                let Some(point) = tx.press_point() else {
+                    return;
+                };
+                let local_x = point.x;
+                tx.text_offset_at(
+                    "lyrics",
+                    point.window_x,
+                    point.window_y,
+                    move |s, offset, tx| press_lane(s, paragraph, offset, local_x, tx),
+                );
+            })
+            .on_hover_change(move |s: &mut AppState, inside: bool, _tx| {
+                if inside {
+                    s.chords.hover_line = Some(paragraph);
+                } else {
+                    clear_lane_hover(s, paragraph);
+                }
+            });
 
-        if slot.paragraph == 0 {
-            // The top lane is a zero-height overlay above the field; its pills paint into the
-            // field's top padding, matching `chipMinY` in the shipped style.
+        if paragraph == 0 {
+            // The top lane is a zero-height overlay above the field: its strip paints (and takes
+            // presses) in the field's top padding, matching `chipMinY` in the shipped style.
+            top = top.child(
+                strip
+                    .absolute(0.0, -metrics::LANE_OFFSET)
+                    .w_full()
+                    .h(metrics::LANE_OFFSET),
+            );
         } else {
             // A lane opens above the line: anchor at the previous paragraph's newline.
             let at = slot.start.saturating_sub(1);
-            let paragraph = slot.paragraph;
-            field = field.line_widget(
-                at,
-                metrics::LANE_OFFSET,
-                strip.on_hover_change(move |s: &mut AppState, inside: bool, _tx: &mut rune::Tx| {
-                    if inside {
-                        s.chords.hover_line = Some(paragraph);
-                    } else if s.chords.hover_line == Some(paragraph) {
-                        s.chords.hover_line = None;
-                    }
-                }),
-            );
+            field = field.line_widget(at, metrics::LANE_OFFSET, strip);
         }
     }
 
@@ -523,15 +555,111 @@ fn hide_dragged(s: &AppState, line: usize, index: usize) -> bool {
         .is_some_and(|drag| drag.moved && drag.line == line && drag.index == index)
 }
 
+/// The shipped 6 pt pad around the 8 pt insertion marker.
+const MARKER_HIT_PAD: f32 = 6.0;
+
+/// The insertion marker's absolute byte for a pointer at `offset`, or `None` when the slot is
+/// not on `paragraph` or has no free character.
+fn marker_at(s: &AppState, paragraph: usize, offset: usize) -> Option<u32> {
+    let text = &s.doc.edit.text;
+    if paragraph_of_byte(text, offset) != paragraph {
+        return None;
+    }
+    let slot = slot_for(s, paragraph)?;
+    let lyrics = line_text(text, &slot).to_string();
+    if lyrics.is_empty() {
+        return None;
+    }
+    let mut rel = offset
+        .saturating_sub(slot.lyrics_start)
+        .min(lyrics.len().saturating_sub(1));
+    while rel > 0 && !lyrics.is_char_boundary(rel) {
+        rel -= 1;
+    }
+    nearest_free(s, paragraph, &lyrics, rel, "C", -1, f32::INFINITY).map(|abs| abs as u32)
+}
+
+/// Track the pointer over a lane: move the hover rail and the insertion marker.
+fn hover_lane(s: &mut AppState, paragraph: usize, offset: Option<usize>) {
+    let marker = offset.and_then(|offset| marker_at(s, paragraph, offset));
+    s.chords.hover_line = Some(paragraph);
+    let next = marker.map(|abs| (paragraph, abs));
+    if s.chords.hover_marker != next {
+        s.chords.hover_marker = next;
+    }
+}
+
+fn clear_lane_hover(s: &mut AppState, paragraph: usize) {
+    if s.chords.hover_line == Some(paragraph) {
+        s.chords.hover_line = None;
+    }
+    if s.chords
+        .hover_marker
+        .is_some_and(|(line, _)| line == paragraph)
+    {
+        s.chords.hover_marker = None;
+    }
+}
+
+/// A press in a lane: only the insertion marker (plus its 6 pt pad) adds a chord, as the shipped
+/// `mouseDown` did. The editor opens empty; the chip is created on a non-empty commit.
+fn press_lane(
+    s: &mut AppState,
+    paragraph: usize,
+    offset: Option<usize>,
+    local_x: f32,
+    tx: &mut rune::Tx,
+) {
+    if s.chords.editing.is_some() {
+        return;
+    }
+    let Some(offset) = offset else {
+        return;
+    };
+    let Some(abs) = marker_at(s, paragraph, offset) else {
+        return;
+    };
+    let Some(slot) = slot_for(s, paragraph) else {
+        return;
+    };
+    let lyrics = line_text(&s.doc.edit.text, &slot).to_string();
+    let rel = (abs as usize).saturating_sub(slot.lyrics_start);
+    let centre = chip_x(&lyrics, rel) + metrics::HOVER_MARKER * 0.5;
+    if (local_x - centre).abs() > metrics::HOVER_MARKER * 0.5 + MARKER_HIT_PAD {
+        return;
+    }
+    super::begin_add(s, paragraph, abs as usize, tx);
+}
+
+/// The hover insertion marker: an 8 pt outline in the section colour at the slot the chip would
+/// occupy.
+fn marker(paragraph: usize, lyrics: &str, rel: usize, color: Color) -> El {
+    let x = chip_x(lyrics, rel);
+    el().key(format!("chord-marker-{paragraph}"))
+        .absolute(x, (metrics::LANE_OFFSET - metrics::HOVER_MARKER) * 0.5)
+        .size(metrics::HOVER_MARKER, metrics::HOVER_MARKER)
+        .radius(metrics::HOVER_MARKER * 0.5)
+        .border(1.5, color)
+        .a11y_hidden()
+}
+
+/// How a lane pill paints: the shipped selection ring and the drag's invisible source.
+#[derive(Clone, Copy)]
+struct ChipPaint {
+    selected: bool,
+    hidden: bool,
+}
+
 fn pill(
     line: usize,
     index: usize,
     chord: &crate::domain::Chord,
     x: f32,
     y: f32,
-    selected: bool,
+    paint: ChipPaint,
     dark: bool,
 ) -> El {
+    let ChipPaint { selected, hidden } = paint;
     let name = chord.name.clone();
     let width = chip_width(&name);
     let accent = theme::accent(dark);
@@ -549,6 +677,11 @@ fn pill(
         .label(format!("Chord {name}, line {}", line + 1))
         .checked(selected)
         .focusable(true);
+    if hidden {
+        // A dragged chip stays mounted, so Rune keeps the held gesture alive; the ghost in the
+        // overlay layer is what the pointer sees.
+        chip = chip.opacity(0.0);
+    }
     if selected {
         // The shipped focus ring: outside the chip, same weight and radius as the pill.
         chip = chip.outline(metrics::FOCUS_RING, metrics::FOCUS_RING_INSET, accent);
@@ -575,6 +708,7 @@ fn pill(
         .on_hover_change(move |s: &mut AppState, inside: bool, _tx| {
             if inside {
                 s.chords.hover_line = Some(line);
+                s.chords.hover_marker = None;
             } else if s.chords.hover_line == Some(line) {
                 s.chords.hover_line = None;
             }

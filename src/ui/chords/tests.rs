@@ -2,7 +2,7 @@
 //! highlights and `measure` of the display prefix, tolerance 1 pt.
 
 use rune::text::measure;
-use rune::{Cx, El, Env, Ime, Runtime, text_input};
+use rune::{Cx, El, Env, Ime, Key, KeyEvent, Mods, Runtime, col, text_input};
 
 use crate::app::AppState;
 use crate::domain::{Chord, Line, fixtures};
@@ -16,7 +16,13 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .w(680.0)
         .color(theme::kit(true).c.text_base)
         .on_edit(|s: &mut AppState| &mut s.doc.edit);
-    chords::decorate(s, cx, field)
+    let body = col()
+        .key("sheet-body")
+        .w_full()
+        .px(theme::metrics::TEXT_INSET.0)
+        .py(theme::metrics::TEXT_INSET.1)
+        .child(chords::decorate(s, cx, field));
+    rune_kit::root(body, chords::layer(s, cx))
 }
 
 fn runtime(state: AppState) -> Runtime<AppState> {
@@ -56,6 +62,248 @@ fn chord_offsets(s: &AppState, paragraph: usize) -> Vec<(usize, Chord)> {
         None => panic!("line exists"),
     };
     line.chords.iter().cloned().enumerate().collect()
+}
+
+/// The lyrics and laid-out line rect for one paragraph.
+fn line_at(rt: &Runtime<AppState>, paragraph: usize) -> (String, [f32; 4]) {
+    let text = rt.state.doc.edit.text.clone();
+    let slot = lane::slot_for(&rt.state, paragraph).expect("the paragraph exists");
+    let lyrics = lane::line_text(&text, &slot).to_string();
+    let line = rt
+        .text_line("lyrics", slot.lyrics_start)
+        .expect("the sheet field is laid out");
+    (lyrics, line.rect)
+}
+
+/// Window point at character `rel` of the paragraph's lane. `dy` 0 is the line's top.
+fn lane_point(lyrics: &str, rect: [f32; 4], rel: usize, dy: f32) -> (f32, f32) {
+    (rect[0] + lane::chip_x(lyrics, rel) + 2.0, rect[1] + dy)
+}
+
+fn click(rt: &mut Runtime<AppState>, x: f32, y: f32) {
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    // The press resolves its byte in a pick read, then the editor mounts and focuses a frame
+    // later, exactly as it does across the app's continuous frames.
+    rt.frame(0.0);
+    rt.frame(0.0);
+}
+
+fn key(rt: &mut Runtime<AppState>, key: Key) {
+    rt.key(KeyEvent {
+        key,
+        mods: Mods::default(),
+    });
+    rt.frame(0.0);
+}
+
+#[test]
+fn drag_moves_the_chip_to_the_target_byte() {
+    let mut rt = runtime(fixture());
+    let (lyrics, rect) = line_at(&rt, 0);
+    let (from_x, from_y) = match rt.find("chord-pill-0-1") {
+        Some(point) => point,
+        None => panic!("the Amaj7 pill is mounted"),
+    };
+    let target_rel = 7;
+    let (to_x, to_y) = lane_point(&lyrics, rect, target_rel, -8.0);
+
+    rt.pointer_down(from_x, from_y);
+    rt.frame(0.0);
+    for step in 1..=6 {
+        let t = step as f32 / 6.0;
+        rt.pointer_move(from_x + (to_x - from_x) * t, from_y + (to_y - from_y) * t);
+        rt.frame(0.0);
+    }
+    assert!(
+        rt.find("chord-pill-0-1").is_some(),
+        "the dragged pill stays mounted for the whole gesture"
+    );
+    rt.pointer_up(to_x, to_y);
+    rt.frame(0.0);
+
+    assert!(
+        chord_offsets(&rt.state, 0)
+            .iter()
+            .any(|(_, chord)| chord.name == "Amaj7" && chord.at as usize == target_rel),
+        "the chip landed at byte {target_rel}: {:?}",
+        chord_offsets(&rt.state, 0)
+    );
+}
+
+#[test]
+fn drag_to_occupied_column_does_not_mutate() {
+    let mut s = AppState::default();
+    let mut song = fixtures::empty_song();
+    song.sections[0].lines = vec![Line::new("abc"), Line::new("x")];
+    // Every character on the first line already carries a chip.
+    song.sections[0].lines[0].chords =
+        vec![Chord::new(0, "E"), Chord::new(1, "A"), Chord::new(2, "B")];
+    song.sections[0].lines[1].chords = vec![Chord::new(0, "C")];
+    s.doc.open(song);
+    let mut rt = runtime(s);
+    let before = chord_offsets(&rt.state, 0);
+    let (from_x, from_y) = match rt.find("chord-pill-1-0") {
+        Some(point) => point,
+        None => panic!("the C pill is mounted"),
+    };
+    let (_, rect) = line_at(&rt, 0);
+    let (to_x, to_y) = (rect[0] + 4.0, rect[1] - 8.0);
+
+    rt.pointer_down(from_x, from_y);
+    rt.frame(0.0);
+    for step in 1..=4 {
+        let t = step as f32 / 4.0;
+        rt.pointer_move(from_x + (to_x - from_x) * t, from_y + (to_y - from_y) * t);
+        rt.frame(0.0);
+    }
+    assert!(
+        rt.state
+            .chords
+            .drag
+            .as_ref()
+            .is_some_and(|drag| drag.target.is_none()),
+        "a fully occupied line offers no drop target"
+    );
+    rt.pointer_up(to_x, to_y);
+    rt.frame(0.0);
+
+    assert_eq!(
+        chord_offsets(&rt.state, 0),
+        before,
+        "the target line did not change"
+    );
+    assert!(
+        chord_offsets(&rt.state, 1)
+            .iter()
+            .any(|(_, chord)| chord.name == "C" && chord.at == 0),
+        "the source chip stayed put"
+    );
+}
+
+#[test]
+fn click_marker_inserts_a_chord() {
+    let mut rt = runtime(fixture());
+    let caret_before = rt.state.doc.edit.focus;
+    let (lyrics, rect) = line_at(&rt, 0);
+    let target_rel = 5;
+    let (x, y) = lane_point(&lyrics, rect, target_rel, -8.0);
+
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    assert!(
+        rt.find("chord-marker-0").is_some(),
+        "hovering the lane shows the insertion marker"
+    );
+
+    click(&mut rt, x, y);
+    assert!(rt.state.chords.editing.is_some(), "the empty editor opened");
+    assert_eq!(
+        rt.state.doc.edit.focus, caret_before,
+        "a press in the lane does not move the lyric caret"
+    );
+
+    key(&mut rt, Key::Text("G".to_string()));
+    key(&mut rt, Key::Enter);
+
+    assert!(
+        chord_offsets(&rt.state, 0)
+            .iter()
+            .any(|(_, chord)| chord.name == "G" && chord.at as usize == target_rel),
+        "the committed chip is at byte {target_rel}: {:?}",
+        chord_offsets(&rt.state, 0)
+    );
+}
+
+#[test]
+fn click_on_empty_line_lane_inserts() {
+    let mut rt = runtime(fixture());
+    // The fixture's second verse line has lyrics but no chips.
+    let (lyrics, rect) = line_at(&rt, 1);
+    assert!(chord_offsets(&rt.state, 1).is_empty());
+    let target_rel = 4;
+    let (x, y) = lane_point(&lyrics, rect, target_rel, -8.0);
+
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    assert!(
+        rt.find("chord-marker-1").is_some(),
+        "an empty line's lane still shows the marker"
+    );
+
+    click(&mut rt, x, y);
+    key(&mut rt, Key::Text("D".to_string()));
+    key(&mut rt, Key::Enter);
+
+    assert!(
+        chord_offsets(&rt.state, 1)
+            .iter()
+            .any(|(_, chord)| chord.name == "D" && chord.at as usize == target_rel),
+        "a chord lands on the previously empty line: {:?}",
+        chord_offsets(&rt.state, 1)
+    );
+}
+
+#[test]
+fn right_click_chip_opens_the_menu() {
+    let mut rt = runtime(fixture());
+    let (x, y) = match rt.find("chord-pill-0-0") {
+        Some(point) => point,
+        None => panic!("the E/B pill is mounted"),
+    };
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(0.0);
+    rt.frame(0.0);
+
+    assert_eq!(
+        rt.state.chords.selected,
+        Some((0, 0)),
+        "the right-clicked chip is selected"
+    );
+    assert!(
+        rt.state.chords.context.is_some(),
+        "the chip context menu state is armed"
+    );
+    assert!(
+        rt.find("chord-context-edit").is_some() && rt.find("chord-context-clear").is_some(),
+        "both Edit Chord… and Clear Chord are mounted in the overlay layer"
+    );
+}
+
+#[test]
+fn escape_closes_the_chip_menu_without_clearing_the_selection() {
+    let mut rt = runtime(fixture());
+    let (x, y) = match rt.find("chord-pill-0-0") {
+        Some(point) => point,
+        None => panic!("the E/B pill is mounted"),
+    };
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(0.0);
+    let selected = rt.state.chords.selected;
+    assert!(rt.state.chords.context.is_some(), "the menu opened");
+
+    let escape = KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    };
+    let mut consumed = false;
+    rt.update(|s, tx| {
+        consumed = chords::on_key(s, &escape, tx);
+    });
+    rt.frame(0.0);
+
+    assert!(consumed, "Escape is consumed by the open chip menu");
+    assert!(rt.state.chords.context.is_none(), "the menu state closed");
+    assert_eq!(
+        rt.state.chords.selected, selected,
+        "the chip stays selected"
+    );
+    assert!(
+        rt.find("chord-context-edit").is_none(),
+        "the menu surface unmounted"
+    );
 }
 
 #[test]
