@@ -28,3 +28,15 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     shell::view(s, cx)
 }
+
+/// Whether the app paints dark: the system appearance, or the Settings override.
+///
+/// Every view resolves its kit through this rather than `cx.system_dark()`, so Appearance ›
+/// Light/Dark takes effect on the next frame instead of waiting for the native window.
+pub fn dark(s: &AppState, cx: &Cx<AppState>) -> bool {
+    match s.appearance {
+        rune::ColorScheme::Light => false,
+        rune::ColorScheme::Dark => true,
+        rune::ColorScheme::System => cx.system_dark(),
+    }
+}

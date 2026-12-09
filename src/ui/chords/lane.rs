@@ -349,7 +349,7 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
     if s.doc.song.is_none() {
         return field;
     }
-    let dark = cx.system_dark();
+    let dark = crate::ui::dark(s, cx);
     let composing = s.doc.edit.is_composing();
     let field_rect = cx.layout("lyrics");
     let field_x = field_rect.map(|rect| rect[0]).unwrap_or(0.0);

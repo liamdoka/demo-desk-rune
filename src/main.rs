@@ -59,7 +59,32 @@ const SCENES: &[Scene] = &[
     ("console-review", ui::console::scene_review),
     ("details", ui::details::scene_details),
     ("focus", |s| s.focus_mode = true),
+    ("light", |s| {
+        ui::sheet::scene_sheet(s);
+        s.appearance = rune::ColorScheme::Light;
+    }),
+    ("settings-light", |s| {
+        crate::ui::settings::open(s);
+        s.appearance = rune::ColorScheme::Light;
+        s.settings_tab = crate::app::SettingsTab::Lyrics;
+    }),
+    ("more-menu", |s| {
+        ui::sheet::scene_sheet(s);
+        s.overlays.more = Some(rune::PointerPress { x: 1128.0, y: 27.0 });
+    }),
     ("settings", |s| crate::ui::settings::open(s)),
+    ("settings-lyrics", |s| {
+        crate::ui::settings::open(s);
+        s.settings_tab = crate::app::SettingsTab::Lyrics;
+    }),
+    ("settings-recording", |s| {
+        crate::ui::settings::open(s);
+        s.settings_tab = crate::app::SettingsTab::Recording;
+    }),
+    ("settings-about", |s| {
+        crate::ui::settings::open(s);
+        s.settings_tab = crate::app::SettingsTab::About;
+    }),
     ("error-mic-denied", ui::console::scene_error_mic),
     ("error-missing-file", ui::console::scene_error_missing),
     ("theme-swatches", ui::chrome::scene_theme_swatches),
@@ -94,6 +119,15 @@ fn main() {
             ..AppState::default()
         };
         let prefs = crate::store::Prefs::open();
+        state.appearance = prefs
+            .appearance()
+            .map(|text| crate::ui::settings::appearance_from_pref(&text))
+            .unwrap_or(rune::ColorScheme::System);
+        if state.appearance != rune::ColorScheme::System {
+            // The native chrome (title bar, menus, panels) follows the stored override before
+            // the first frame; every app surface resolves it through `ui::dark`.
+            handle.set_color_scheme(state.appearance);
+        }
         state.mono_lyrics = prefs.mono_lyrics();
         state.text_scale = prefs.text_size().unwrap_or(1.0);
         state.console.click = prefs.click_enabled();

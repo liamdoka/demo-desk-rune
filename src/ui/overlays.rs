@@ -9,7 +9,7 @@
 //! `Kit::popover_escape`, which the shell's kit sets; `Dialog` always closes on Escape when it has
 //! an `on_close`). One popover exists at a time; a dialog is modal and blocks the window.
 
-use rune::{El, col, row, text};
+use rune::{El, col, el, row, text};
 use rune_kit::shell::PaneState;
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Popover, Toast};
 
@@ -25,8 +25,6 @@ pub enum OverlayKey {
     SectionEditor,
     AddChord,
     InputMix,
-    More,
-    Settings,
     ConfirmArchive,
     ConfirmDeleteSection,
 }
@@ -39,8 +37,6 @@ impl OverlayKey {
             Self::SectionEditor => "section-editor",
             Self::AddChord => "add-chord",
             Self::InputMix => "input-mix",
-            Self::More => "more",
-            Self::Settings => "settings",
             Self::ConfirmArchive => "confirm-archive",
             Self::ConfirmDeleteSection => "confirm-delete-section",
         }
@@ -54,8 +50,6 @@ impl OverlayKey {
             Self::SectionEditor => "library-add-section",
             Self::AddChord => "toolbar-add-chord",
             Self::InputMix => "console-input",
-            Self::More => "toolbar-more",
-            Self::Settings => "toolbar-details",
             Self::ConfirmArchive | Self::ConfirmDeleteSection => "sidebar",
         }
     }
@@ -67,8 +61,6 @@ impl OverlayKey {
             Self::SectionEditor => "Section",
             Self::AddChord => "Add Chord",
             Self::InputMix => "Input & Mix",
-            Self::More => "More",
-            Self::Settings => "Settings",
             Self::ConfirmArchive => "Archive song?",
             Self::ConfirmDeleteSection => "Delete section?",
         }
@@ -77,14 +69,6 @@ impl OverlayKey {
     /// True for the confirms, which render as a modal [`Dialog`] rather than a popover.
     pub fn is_confirm(self) -> bool {
         matches!(self, Self::ConfirmArchive | Self::ConfirmDeleteSection)
-    }
-
-    /// Dialog width: Settings is a form and needs more room than a confirm.
-    fn dialog_width(self) -> f32 {
-        match self {
-            Self::Settings => 420.0,
-            _ => 360.0,
-        }
     }
 
     /// The popover surface's pinned `(width, padding)`, when the body is a fixed-width form.
@@ -139,6 +123,10 @@ pub struct Overlays {
     pub sidebar_pane: PaneState,
     /// The 440 pt console pane (`400…460`).
     pub console_pane: PaneState,
+    /// The toolbar's More menu, open at this press point. A menu (not a popover) because it is
+    /// a list of commands with key equivalents, and the kit's menu owns keyboard navigation,
+    /// dismissal and focus return to the button.
+    pub more: Option<rune::PointerPress>,
     next_toast: u64,
 }
 
@@ -149,6 +137,7 @@ impl Default for Overlays {
             toasts: Vec::new(),
             sidebar_pane: PaneState::new(232.0).range(220.0, 320.0),
             console_pane: PaneState::new(440.0).range(400.0, 460.0),
+            more: None,
             next_toast: 0,
         }
     }
@@ -223,7 +212,7 @@ impl Overlays {
         Dialog::new(key.key(), key.title())
             .open(true)
             .fit()
-            .width(key.dialog_width())
+            .width(360.0)
             .click_outside(click_outside)
             .on_close(|s: &mut AppState| s.overlays.close())
             .child(body)
@@ -283,22 +272,64 @@ pub fn layer(s: &AppState, k: &Kit) -> Vec<El> {
     let mut layer = Vec::new();
     let overlays = &s.overlays;
     if let Some(key) = overlays.open {
-        if key == OverlayKey::Settings {
-            overlays.dialog(
-                k,
-                &mut layer,
-                key,
-                crate::ui::settings::body(s, k),
-                crate::ui::settings::footer(s, k),
-            );
-        } else if key.is_confirm() {
+        if key.is_confirm() {
             overlays.confirm(k, &mut layer, key);
         } else {
             let body = body(s, k, key);
             overlays.popover(k, &mut layer, key, key.anchor(), body);
         }
     }
+    layer.extend(more_menu(s, k));
     overlays.toast_region(k, &mut layer);
+    layer
+}
+
+/// The toolbar's More menu: the document and app commands that are not worth a toolbar button.
+///
+/// Export used to sit beside Add Chord, which read as one group of editing verbs; it is a File
+/// command (⌘E) and belongs in the overflow, leaving Add Chord as the toolbar's only primary
+/// action.
+fn more_menu(s: &AppState, k: &Kit) -> Vec<El> {
+    let Some(point) = s.overlays.more else {
+        return Vec::new();
+    };
+    let trigger = el()
+        .key("more-trigger")
+        .absolute(point.x, point.y)
+        .size(0.0, 0.0)
+        .a11y_hidden();
+    let menu = rune_kit::context_menu("more-menu", trigger, Some(point))
+        .on_close(|s: &mut AppState| s.overlays.more = None)
+        .item(
+            rune_kit::MenuItem::new("Export Lyrics…")
+                .key("more-export")
+                .shortcut("⌘E")
+                .on_select_tx(|s: &mut AppState, tx: &mut rune::Tx| {
+                    s.overlays.more = None;
+                    crate::actions::export_lyrics(s, tx);
+                }),
+        )
+        .item(
+            rune_kit::MenuItem::new("Song Details…")
+                .key("more-details")
+                .shortcut("⌘I")
+                .on_select(|s: &mut AppState| {
+                    s.overlays.more = None;
+                    s.overlays.open(OverlayKey::SongDetails);
+                }),
+        )
+        .separator()
+        .item(
+            rune_kit::MenuItem::new("Settings…")
+                .key("more-settings")
+                .shortcut("⌘,")
+                .on_select(|s: &mut AppState| {
+                    s.overlays.more = None;
+                    crate::ui::settings::open(s);
+                }),
+        );
+    let mut layer = Vec::new();
+    menu.build_overlay(k, &mut layer);
     layer
 }
 
@@ -440,7 +471,6 @@ mod tests {
             OverlayKey::SectionEditor.pinned_surface(),
             Some((details::SECTION_W, details::POPOVER_PAD))
         );
-        assert_eq!(OverlayKey::More.pinned_surface(), None);
         assert_eq!(OverlayKey::InputMix.pinned_surface(), None);
     }
 }

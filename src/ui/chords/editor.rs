@@ -154,7 +154,7 @@ pub(super) fn resolve_drag(s: &mut AppState, offset: usize, x: f32) {
 
 /// Build the overlay layer for U11's floating surfaces.
 pub(super) fn layer(s: &AppState, cx: &mut Cx<AppState>) -> Vec<El> {
-    let dark = cx.system_dark();
+    let dark = crate::ui::dark(s, cx);
     let mut layer = Vec::new();
     if let Some(ghost) = lane::ghost(s, dark) {
         layer.push(ghost);

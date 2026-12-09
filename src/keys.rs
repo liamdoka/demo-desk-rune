@@ -128,6 +128,10 @@ fn escape(s: &mut AppState, tx: &mut Tx) {
     if crate::ui::console::dismiss_take_menu(s) {
         return;
     }
+    // The toolbar's More menu is a kit menu, not `overlays.open`; its open flag is ours.
+    if s.overlays.more.take().is_some() {
+        return;
+    }
     // The overlay layer (`rune_kit::root`) is above every pane: a popover, a confirm dialog.
     if s.overlays.open.is_some() {
         s.overlays.close();
@@ -143,6 +147,11 @@ fn escape(s: &mut AppState, tx: &mut Tx) {
     }
     // A selected chip: Esc deselects (U11 owns the lane's other keys).
     if s.chords.selected.take().is_some() {
+        return;
+    }
+    // Settings is a screen, not a dialog: Escape is its Done.
+    if s.screen == crate::app::Screen::Settings {
+        crate::ui::settings::done(s, tx);
         return;
     }
     actions::stop_playback(s, tx);
@@ -232,7 +241,7 @@ mod tests {
     type Harness = Runtime<AppState>;
 
     /// A headless app with this file's two hooks, the real shell and no poll (so nothing writes).
-    fn runtime(state: AppState) -> Harness {
+    pub(super) fn runtime(state: AppState) -> Harness {
         let spec = AppSpec::<AppState> {
             on_key: Some(on_key),
             ..AppSpec::new(
@@ -258,7 +267,7 @@ mod tests {
 
     /// The shipped library scene with `small_song` loaded, a temp store (never the real one) and
     /// its first take selected, so transport keys have a subject.
-    fn song_state(root: &TempRoot) -> AppState {
+    pub(super) fn song_state(root: &TempRoot) -> AppState {
         let mut s = AppState::default();
         crate::ui::library::scene_library(&mut s);
         s.console.store = Some(Store::with_root(root.path()));
@@ -277,7 +286,7 @@ mod tests {
         }
     }
 
-    fn escape() -> KeyEvent {
+    pub(super) fn escape() -> KeyEvent {
         KeyEvent {
             key: Key::Escape,
             mods: Mods::default(),
@@ -286,7 +295,7 @@ mod tests {
 
     /// Fires a menu item's action, the headless stand-in for pressing its native equivalent
     /// (AppKit keys cannot be injected in a test; the item and the action are the same pair).
-    fn fire(rt: &mut Harness, title: &str) {
+    pub(super) fn fire(rt: &mut Harness, title: &str) {
         let action = crate::menus::command(title)
             .unwrap_or_else(|| panic!("{title} is a menu item"))
             .action;
@@ -498,5 +507,49 @@ mod tests {
         fire(&mut rt, "Search Songs");
         assert!(!rt.state.focus_mode, "Search leaves Focus Mode");
         assert!(focus_within(&mut rt, "song-search"));
+    }
+}
+
+#[cfg(test)]
+mod settings_screen_keys {
+    use super::tests::{escape, fire, runtime, song_state};
+    use crate::app::Screen;
+    use crate::testsupport::TempRoot;
+
+    #[test]
+    fn escape_is_done_on_the_settings_screen() {
+        let root = TempRoot::new("keys-settings-escape");
+        let mut rt = runtime(song_state(&root));
+
+        fire(&mut rt, "Settings…");
+        assert_eq!(rt.state.screen, Screen::Settings, "⌘, opens the screen");
+
+        rt.key(escape());
+        rt.frame(0.0);
+        assert_eq!(rt.state.screen, Screen::Workspace, "Esc is Done");
+
+        // A second Esc is the transport's again.
+        rt.key(escape());
+        rt.frame(0.0);
+        assert_eq!(rt.state.screen, Screen::Workspace);
+    }
+
+    #[test]
+    fn escape_closes_the_toolbar_more_menu_first() {
+        let root = TempRoot::new("keys-more-escape");
+        let mut rt = runtime(song_state(&root));
+
+        rt.click("toolbar-more");
+        rt.frame(0.0);
+        assert!(rt.state.overlays.more.is_some(), "the More menu opened");
+
+        rt.key(escape());
+        rt.frame(0.0);
+        assert!(rt.state.overlays.more.is_none(), "Esc closed the menu");
+        assert_eq!(
+            rt.state.screen,
+            Screen::Workspace,
+            "and did not leave the workspace"
+        );
     }
 }

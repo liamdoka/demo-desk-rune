@@ -10,15 +10,15 @@
 
 use std::sync::OnceLock;
 
-use rune::{Cx, El, LiveRegion, Spring, Tx, col, el, row, text};
+use rune::{Cx, El, LiveRegion, Spring, Tx, col, el, icon, row, text};
+use rune_kit::glyphs;
 use rune_kit::shell::{PaneMotion, SplitView, Toolbar};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
 
-use crate::actions;
-use crate::app::AppState;
-use crate::theme::{self, space};
+use crate::app::{AppState, Screen};
+use crate::theme;
 use crate::ui::overlays::OverlayKey;
-use crate::ui::{chrome, console, library, overlays, sheet};
+use crate::ui::{chrome, console, dark, library, overlays, settings, sheet};
 
 /// The principal title's width band, from the Swift toolbar's principal item.
 const TITLE_MIN_W: f32 = 140.0;
@@ -35,10 +35,28 @@ const EXPORT_LABEL: &str = "Export";
 const ADD_CHORD_LABEL: &str = "Add Chord";
 const MORE_LABEL: &str = "More";
 
-/// The root view: the shell, then the overlay layer above it.
+/// The root view: the current screen, then the overlay layer above it.
+///
+/// Settings is a screen of its own (⌘,), not a dialog: the workspace is not built while it is up,
+/// so the sheet's text, the console's selection and the pane widths are all still there when Done
+/// returns to it.
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let k = kit_scaled(cx.system_dark(), s.text_scale);
+    let k = kit_scaled(dark(s, cx), s.text_scale);
 
+    let body = if s.screen == Screen::Settings {
+        settings::screen(s, cx, k)
+    } else {
+        workspace(s, cx, k)
+    };
+
+    let mut layer = overlays::layer(s, k);
+    layer.extend(library::layer(s, k));
+    layer.extend(console::take_menu_layer(s, k));
+    layer.extend(crate::ui::chords::layer(s, cx));
+    rune_kit::root(body, layer)
+}
+
+fn workspace(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
     let split = SplitView::new(sheet::view(s, cx, k))
         .sidebar(
             &s.overlays.sidebar_pane,
@@ -57,19 +75,13 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .flat_main(true)
         .build(k);
 
-    let body = col()
+    col()
         .key("workspace")
         .w_full()
         .h_full()
         .fill(k.c.bg_deep)
         .child(row().key("main").w_full().grow(1.0).min_h(0.0).child(split))
-        .children(chrome::error_banner(s, k));
-
-    let mut layer = overlays::layer(s, k);
-    layer.extend(library::layer(s, k));
-    layer.extend(console::take_menu_layer(s, k));
-    layer.extend(crate::ui::chords::layer(s, cx));
-    rune_kit::root(body, layer)
+        .children(chrome::error_banner(s, k))
 }
 
 /// The app kit plus the shell's overlay behaviours.
@@ -153,28 +165,16 @@ pub fn focus_mode_allowed(s: &AppState) -> bool {
 fn toolbar(s: &AppState, k: &Kit) -> Toolbar {
     let recording = !focus_mode_allowed(s);
     Toolbar::new()
+        // The principal item is the song itself: clicking the title opens Song Details, as a
+        // document window's title popup does. The chevron is what makes it read as a control.
+        // A row wrapper keeps the button at its natural width: the toolbar stretches its centre
+        // child, and a stretched button would push the label and the chevron to opposite ends.
         .center(
             row()
                 .key("toolbar-principal")
-                .gap(space::S2)
                 .center_y()
-                .child(
-                    text(chrome::song_title(s))
-                        .key("toolbar-title")
-                        .font(theme::type_::TITLE)
-                        .color(k.c.text_base)
-                        .truncate_middle()
-                        .min_w(TITLE_MIN_W)
-                        .max_w(TITLE_MAX_W),
-                ),
-        )
-        .leading(
-            Button::new(SONG_DETAILS_LABEL)
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .on_press(|s: &mut AppState| s.overlays.open(OverlayKey::SongDetails))
-                .build(k)
-                .key("toolbar-details"),
+                .justify_center()
+                .child(song_title_button(s, k)),
         )
         .trailing(
             IconButton::new(&chrome::icons::FOCUS)
@@ -189,18 +189,13 @@ fn toolbar(s: &AppState, k: &Kit) -> Toolbar {
                 .build(k)
                 .key("toolbar-focus"),
         )
-        .trailing(
-            Button::new(EXPORT_LABEL)
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .on_press_tx(actions::export_lyrics)
-                .build(k)
-                .key("toolbar-export"),
-        )
+        // One primary action. Export is a File command (⌘E), not an editing verb: it lives in
+        // the overflow with Settings, so Add Chord is not read as its sibling.
         .trailing(
             Button::new(ADD_CHORD_LABEL)
+                .icon(&chrome::icons::CHORD)
                 .control_size(ControlSize::Small)
-                .on_press_tx(actions::add_chord)
+                .on_press_tx(crate::actions::add_chord)
                 .build(k)
                 .key("toolbar-add-chord"),
         )
@@ -210,10 +205,50 @@ fn toolbar(s: &AppState, k: &Kit) -> Toolbar {
                 .control_size(ControlSize::Small)
                 .label(MORE_LABEL)
                 .help(MORE_LABEL)
-                .on_press(|s: &mut AppState| s.overlays.open(OverlayKey::More))
+                .pressed(s.overlays.more.is_some())
+                .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
+                    if let Some(point) = tx.press_point() {
+                        s.overlays.more = Some(rune::PointerPress {
+                            x: point.window_x,
+                            y: point.window_y,
+                        });
+                    }
+                })
                 .build(k)
                 .key("toolbar-more"),
         )
+}
+
+/// The principal toolbar item: the song title, as a button that opens Song Details.
+fn song_title_button(s: &AppState, k: &Kit) -> El {
+    let title = chrome::song_title(s);
+    Button::new(title.clone())
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        // The chevron is part of the label so it takes the button's ink: a `trailing` child
+        // keeps its own colour and vanished against the light appearance.
+        .label_with(move |_font, ink| {
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(
+                    text(title.clone())
+                        .key("toolbar-title")
+                        .font(theme::type_::TITLE)
+                        .color(ink)
+                        .truncate_middle()
+                        .max_w(TITLE_MAX_W),
+                )
+                .child(icon(&glyphs::CHEVRON_DOWN, 10.0).color(ink).a11y_hidden())
+        })
+        .help(SONG_DETAILS_LABEL)
+        .shortcut("⌘I")
+        .on_press(|s: &mut AppState| s.overlays.open(OverlayKey::SongDetails))
+        .build(k)
+        .key("toolbar-details")
+        // The band lives on the button, not the label: a minimum on the label would push the
+        // chevron away from a short title. The button's row centres label and chevron together.
+        .min_w(TITLE_MIN_W + 28.0)
 }
 
 /// A stable layout key around a pane body. The library view keys its own root `library`; the
@@ -671,8 +706,8 @@ mod tests {
             "toolbar",
             "toolbar-title",
             "toolbar-details",
+            "toolbar-title",
             "toolbar-focus",
-            "toolbar-export",
             "toolbar-add-chord",
             "toolbar-more",
             "strip-play",

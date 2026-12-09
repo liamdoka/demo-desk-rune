@@ -7,7 +7,16 @@ use rune::Tx;
 
 use crate::app::{AppError, AppState, ErrorKind};
 
+/// A command that acts on the workspace leaves Settings first, so the sheet, the console and the
+/// anchors its popovers use are mounted when it runs.
+fn to_workspace(s: &mut AppState) {
+    if s.screen == crate::app::Screen::Settings {
+        crate::ui::settings::close(s);
+    }
+}
+
 pub fn new_song(s: &mut AppState, tx: &mut Tx) {
+    to_workspace(s);
     crate::ui::library::create_song(s, tx);
 }
 
@@ -16,10 +25,12 @@ pub fn save_now(s: &mut AppState, tx: &mut Tx) {
 }
 
 pub fn export_lyrics(s: &mut AppState, tx: &mut Tx) {
+    to_workspace(s);
     crate::ui::details::export_lyrics(s, tx);
 }
 
 pub fn toggle_record(s: &mut AppState, _tx: &mut Tx) {
+    to_workspace(s);
     if s.console.capture.is_busy() {
         crate::ui::console::stop_recording(s);
     } else {
@@ -73,6 +84,7 @@ pub fn stop_playback(s: &mut AppState, _tx: &mut Tx) {
 }
 
 pub fn add_chord(s: &mut AppState, tx: &mut Tx) {
+    to_workspace(s);
     crate::ui::chords::add_chord(s, tx);
 }
 
@@ -81,9 +93,11 @@ pub fn open_settings(s: &mut AppState, _tx: &mut Tx) {
 }
 
 pub fn song_details(s: &mut AppState, _tx: &mut Tx) {
+    to_workspace(s);
     crate::ui::details::open(s);
 }
 
-pub fn find_in_library(_s: &mut AppState, tx: &mut Tx) {
+pub fn find_in_library(s: &mut AppState, tx: &mut Tx) {
+    to_workspace(s);
     crate::ui::library::focus_search(tx);
 }

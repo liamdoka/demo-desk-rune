@@ -8,15 +8,19 @@ Ties every surface to the shipped shortcut map. No feature logic here — every 
 
 | Menu item | Shortcut | Action |
 |---|---|---|
+| App › Settings… | ⌘, | `actions::open_settings` (the Settings screen, U08) |
 | File › New Song | ⌘N | `actions::new_song` |
 | File › Save | ⌘S | `actions::save_now` |
 | File › Export Lyrics… | ⌘E | `actions::export_lyrics` |
 | Edit › Undo / Redo | ⌘Z / ⇧⌘Z | routed: chord log or field (`U11`/`U10`) |
 | View › Focus Mode | ⇧⌘F | `actions::toggle_focus_mode` |
 | View › Search Songs | ⌘F | `actions::find_in_library` → `tx.focus("song-search", true)` |
+| Song › Song Details… | ⌘I | `actions::song_details` |
 | Song › Add Chord… | ⌘K | `actions::add_chord` |
 | Song › Record | ⌘R | `actions::toggle_record` |
 
+- A row whose `menu` is `None` is an **application-menu** item: Rune places it right after About,
+  where macOS puts Settings…, never in File.
 - ⌘Z/⇧⌘Z come from Rune's standard Edit menu; verify they reach the focused field first, then the app.
 - Any item that must defer to a focused text field opts into `.keys_first()`.
 - Menu closures receive `&mut AppState`; still call one action fn so buttons and menus cannot drift.

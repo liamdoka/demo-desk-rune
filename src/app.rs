@@ -24,6 +24,53 @@ pub enum Selection {
     },
 }
 
+/// The window's top-level screen. Settings is a screen of its own (⌘,), not a popover, so the
+/// sheet and the console keep their state and come back exactly as they were.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Screen {
+    #[default]
+    Workspace,
+    Settings,
+}
+
+/// The Settings rail. Each pane is a group of app-wide preferences.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsTab {
+    #[default]
+    Appearance,
+    Lyrics,
+    Recording,
+    About,
+}
+
+impl SettingsTab {
+    pub const ALL: [SettingsTab; 4] = [
+        SettingsTab::Appearance,
+        SettingsTab::Lyrics,
+        SettingsTab::Recording,
+        SettingsTab::About,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            SettingsTab::Appearance => "Appearance",
+            SettingsTab::Lyrics => "Lyrics",
+            SettingsTab::Recording => "Recording",
+            SettingsTab::About => "About",
+        }
+    }
+
+    /// Element-key suffix: `settings-tab-appearance`.
+    pub fn key(self) -> &'static str {
+        match self {
+            SettingsTab::Appearance => "appearance",
+            SettingsTab::Lyrics => "lyrics",
+            SettingsTab::Recording => "recording",
+            SettingsTab::About => "about",
+        }
+    }
+}
+
 /// A user-facing failure. Rendered as a `Callout`, never a panic.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppError {
@@ -63,6 +110,12 @@ pub struct AppState {
     pub overlays: Overlays,
     pub save: SaveMachine,
     pub focus_mode: bool,
+    /// Which top-level screen the window shows: the three-pane workspace or Settings.
+    pub screen: Screen,
+    /// The Settings rail's selected pane.
+    pub settings_tab: SettingsTab,
+    /// Appearance override; `System` follows macOS.
+    pub appearance: rune::ColorScheme,
     /// Monospace lyric sheet (default on; chords are character-anchored).
     pub mono_lyrics: bool,
     /// App-wide text scale (0.9 / 1.0 / 1.1 from Settings).
@@ -84,6 +137,9 @@ impl Default for AppState {
             overlays: Overlays::default(),
             save: SaveMachine::default(),
             focus_mode: false,
+            screen: Screen::Workspace,
+            settings_tab: SettingsTab::default(),
+            appearance: rune::ColorScheme::System,
             mono_lyrics: true,
             text_scale: 1.0,
             error: None,

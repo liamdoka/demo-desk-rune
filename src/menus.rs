@@ -21,9 +21,11 @@ use crate::app::AppState;
 pub struct Command {
     /// The menu item's title (and its a11y label). Never empty.
     pub title: &'static str,
-    /// The top-level menu it goes in. Rune places File before Edit and the app's other menus
-    /// (View, Song) between Edit and Window; see `native_menu::standard::top_index`.
-    pub menu: &'static str,
+    /// The top-level menu it goes in, or `None` for the application menu (Rune's default),
+    /// where macOS puts About, Settings… and Quit. Rune places File before Edit and the app's
+    /// other menus (View, Song) between Edit and Window; see
+    /// `native_menu::standard::top_index`.
+    pub menu: Option<&'static str>,
     /// The key equivalent, as Rune's [`Shortcut`] parses it. Command chords only: Space, Delete
     /// and Return are bare keys and must never be menu equivalents.
     pub shortcut: &'static str,
@@ -39,63 +41,64 @@ pub struct Command {
 pub const COMMANDS: &[Command] = &[
     Command {
         title: "New Song",
-        menu: "File",
+        menu: Some("File"),
         shortcut: "cmd+n",
         action: crate::actions::new_song,
         keys_first: false,
     },
     Command {
         title: "Save",
-        menu: "File",
+        menu: Some("File"),
         shortcut: "cmd+s",
         action: crate::actions::save_now,
         keys_first: false,
     },
     Command {
         title: "Settings…",
-        menu: "File",
+        // The application menu: macOS puts Settings… next to About, never in File.
+        menu: None,
         shortcut: "cmd+,",
         action: crate::actions::open_settings,
         keys_first: false,
     },
     Command {
         title: "Export Lyrics…",
-        menu: "File",
+        menu: Some("File"),
         shortcut: "cmd+e",
         action: crate::actions::export_lyrics,
         keys_first: false,
     },
     Command {
         title: "Focus Mode",
-        menu: "View",
+        menu: Some("View"),
         shortcut: "shift+cmd+f",
         action: crate::actions::toggle_focus_mode,
         keys_first: false,
     },
     Command {
         title: "Search Songs",
-        menu: "View",
+        menu: Some("View"),
         shortcut: "cmd+f",
         action: search_songs,
         keys_first: false,
     },
     Command {
         title: "Song Details…",
-        menu: "Song",
+        menu: Some("Song"),
         shortcut: "cmd+i",
         action: crate::actions::song_details,
         keys_first: false,
     },
     Command {
         title: "Add Chord…",
-        menu: "Song",
+        menu: Some("Song"),
         shortcut: "cmd+k",
         action: crate::actions::add_chord,
         keys_first: false,
     },
     Command {
         title: "Record",
-        menu: "Song",
+        menu: Some("Song"),
         shortcut: "cmd+r",
         action: crate::actions::toggle_record,
         keys_first: false,
@@ -118,7 +121,10 @@ pub fn command(title: &str) -> Option<&'static Command> {
 }
 
 fn native_item(command: &Command) -> MenuItem<AppState> {
-    let mut item = MenuItem::new(command.title, command.action).menu(command.menu);
+    let mut item = MenuItem::new(command.title, command.action);
+    if let Some(menu) = command.menu {
+        item = item.menu(menu);
+    }
     if let Some(shortcut) = shortcut(command.shortcut) {
         item = item.key_equivalent(shortcut);
     }
@@ -156,7 +162,7 @@ mod tests {
     const SHIPPED: &[(&str, &str, &str)] = &[
         ("File", "New Song", "cmd+n"),
         ("File", "Save", "cmd+s"),
-        ("File", "Settings…", "cmd+,"),
+        ("App", "Settings…", "cmd+,"),
         ("File", "Export Lyrics…", "cmd+e"),
         ("View", "Focus Mode", "shift+cmd+f"),
         ("View", "Search Songs", "cmd+f"),
@@ -171,7 +177,11 @@ mod tests {
 
         let mut seen = std::collections::HashSet::new();
         for (command, (menu, title, equivalent)) in COMMANDS.iter().zip(SHIPPED) {
-            assert_eq!(command.menu, *menu);
+            assert_eq!(
+                command.menu.unwrap_or("App"),
+                *menu,
+                "the app menu is None, the rest are named"
+            );
             assert_eq!(command.title, *title);
             assert_eq!(command.shortcut, *equivalent);
             assert!(

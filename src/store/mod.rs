@@ -319,6 +319,7 @@ const KEY_TEXT_SIZE: &str = "text_size";
 const KEY_FOCUS_MODE: &str = "focus_mode";
 const KEY_MONO_LYRICS: &str = "mono_lyrics";
 const KEY_CLICK: &str = "click_enabled";
+const KEY_APPEARANCE: &str = "appearance";
 
 /// The app's small settings, via [`rune::prefs::Prefs`].
 ///
@@ -427,6 +428,16 @@ impl Prefs {
 
     pub fn set_click_enabled(&mut self, on: bool) -> Result<(), StoreError> {
         self.set(KEY_CLICK, &on)
+    }
+
+    /// Appearance override: `"system"`, `"light"` or `"dark"`. Text, like the channel mode, so
+    /// the store does not depend on the platform's enum.
+    pub fn appearance(&self) -> Option<String> {
+        self.inner.get(KEY_APPEARANCE)
+    }
+
+    pub fn set_appearance(&mut self, scheme: &str) -> Result<(), StoreError> {
+        self.set(KEY_APPEARANCE, &scheme)
     }
 
     fn set<T: Serialize + ?Sized>(&mut self, key: &str, value: &T) -> Result<(), StoreError> {

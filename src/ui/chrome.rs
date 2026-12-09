@@ -35,8 +35,8 @@ pub fn swatches(s: &AppState, cx: &mut Cx<AppState>) -> Option<El> {
 
 /// The visual contract: section colours, surfaces, the chord chip, record red, focus ring and the
 /// hairline. One page, both appearances, no product state.
-pub fn swatch_view(_s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let dark = cx.system_dark();
+pub fn swatch_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    let dark = crate::ui::dark(s, cx);
     let k = theme::kit(dark);
 
     let mut page = col()

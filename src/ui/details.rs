@@ -969,7 +969,7 @@ mod tests {
     }
 
     fn body_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-        let k = theme::kit(cx.system_dark());
+        let k = theme::kit(crate::ui::dark(s, cx));
         col()
             .key("harness")
             .w_full()
@@ -1230,7 +1230,7 @@ mod tests {
     #[test]
     fn export_content_matches_plain_text() {
         fn export_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-            let k = theme::kit(cx.system_dark());
+            let k = theme::kit(crate::ui::dark(s, cx));
             col()
                 .w(320.0)
                 .h(200.0)

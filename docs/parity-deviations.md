@@ -13,14 +13,21 @@ Visible differences from the shipped SwiftUI app (M9 + M10), and why. Every entr
    player. (U14)
 5. **Missing audio files are surfaced.** The Swift M9 build had no badge and no pre-play check. (U06)
 6. **Paste is plain text only.** Rich paste could inject fonts and colours into the sheet. (U10)
+7. **Settings is a screen, not a modal.** The shipped app had no app-wide settings surface; ⌘, now
+   opens a full screen with a category rail, so the sheet and console keep their state behind it.
+   (U08)
+8. **The toolbar is grouped by function.** The song title opens Song Details (title + chevron);
+   Export moved from beside Add Chord into the More overflow, because one is a File command and the
+   other is the sheet's primary editing verb. (U08/U14)
 
 ## Platform deviations
 
 - **Text size is an app preference.** Rune reports `system_text_scale() == 1.0` on macOS, so the
-  system text-size setting is not wired through; an in-app scale (`Prefs::text_size`, and Rune's
-  `RUNE_TEXT_SCALE` for captures) replaces it. `Kit::with_text_scale` exists and is tested, but the
-  shell does not yet rebuild its cached kit on a live preference change; the stored value is
-  forward-compatible. (U07/U15)
+  system text-size setting is not wired through; Settings offers Small / Default / Large
+  (`Prefs::text_size`, and Rune's `RUNE_TEXT_SCALE` for captures) instead. `shell::kit_scaled`
+  caches one kit per appearance × step, so the change is live without allocating per frame. (U07/U15)
+- **Appearance is an app preference too.** System / Light / Dark overrides `ui::dark` for every
+  surface and is pushed to `AppHandle::set_color_scheme` for the native chrome. (U08)
 - **Controls are drawn, not AppKit.** No `NSSwitch`/`NSButton`/`NSTextView`; widgets are measured to
   AppKit metrics, and native accessibility is provided through AccessKit. Roles, labels, values and
   live regions are asserted in `src/ui/a11y_tests.rs`. (U08/U15)

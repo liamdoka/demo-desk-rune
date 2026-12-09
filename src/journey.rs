@@ -220,7 +220,10 @@ mod tests {
         );
 
         let export = root.path().join("Half Light.txt");
-        rt.click("toolbar-export");
+        // Export is a File command in the toolbar's overflow, not a button beside Add Chord.
+        rt.click("toolbar-more");
+        rt.frame(0.0);
+        rt.click("more-export");
         rt.frame(0.0);
         assert!(rt.file_dialog().is_some(), "the save panel is pending");
         rt.resolve_file_dialog(Some(export.clone()))

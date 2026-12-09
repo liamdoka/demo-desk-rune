@@ -983,7 +983,7 @@ mod tests {
     }
 
     fn page(s: &AppState, cx: &mut Cx<AppState>) -> El {
-        let k = theme::kit(cx.system_dark());
+        let k = theme::kit(crate::ui::dark(s, cx));
         view(s, cx, k)
     }
 
