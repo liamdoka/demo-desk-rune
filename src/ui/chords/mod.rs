@@ -689,9 +689,6 @@ fn anchor_edit(s: &AppState, line: usize, at: u32, tx: &mut Tx) {
     };
     let text = s.doc.edit.text.as_str();
     let lyrics = lane::line_text(text, &slot);
-    if lyrics.is_empty() {
-        return;
-    }
     let mut rel = (at as usize).min(lyrics.len());
     while rel > 0 && !lyrics.is_char_boundary(rel) {
         rel -= 1;
@@ -759,12 +756,20 @@ pub(super) fn begin_add(s: &mut AppState, line: usize, abs: usize, tx: &mut Tx) 
         return;
     };
     let lyrics = lane::line_text(&s.doc.edit.text, &slot).to_string();
-    if lyrics.is_empty() || abs < slot.lyrics_start || abs >= slot.end {
+    if abs < slot.lyrics_start || abs > slot.end {
         return;
     }
     let mut rel = abs - slot.lyrics_start;
-    while rel > 0 && !lyrics.is_char_boundary(rel) {
-        rel -= 1;
+    if lyrics.is_empty() {
+        // The empty line's only character slot is byte 0, where the first typed glyph lands.
+        rel = 0;
+    } else {
+        if rel >= lyrics.len() {
+            return;
+        }
+        while rel > 0 && !lyrics.is_char_boundary(rel) {
+            rel -= 1;
+        }
     }
     let at = rel as u32;
     s.chords.selected = None;
