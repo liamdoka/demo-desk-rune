@@ -75,7 +75,10 @@ open "dist/Demo Desk.app"
 
 `--local` applies the sandbox and `audio-input` entitlements but skips notarization, so the app
 prompts for the microphone and shares the Swift app's container (the migration offers to import its
-songs). Use `IDENT="…"` to pin a different identity.
+songs). It requires an installed `Apple Development:` identity; none or several candidates fail early
+with the hash and name of every installed identity. An explicit `IDENT` must match exactly one
+installed identity (full display name or certificate hash) and carry the mode's prefix; `IDENT="…"`
+pins one. A release build requires an installed `Developer ID Application:` identity.
 
 `cargo run` is the fast UI loop, but a bare binary has no bundle: no usage string, no microphone.
 
@@ -86,8 +89,8 @@ VERSION=1.0.0 BUILD=1 scripts/release-mac.sh --dry-run
 ```
 
 It checks pins, builds both architectures with `--features tooling,native-file-dialog`, `lipo`s
-them, stages `dist/Demo Desk.app` with a generated `Info.plist` and the entitlements file, and prints
-the commands it would run.
+them, stages the bundle with a generated `Info.plist` in a temporary directory (leaving any existing
+`dist/` untouched), and prints the commands it would run.
 
 Real release:
 
