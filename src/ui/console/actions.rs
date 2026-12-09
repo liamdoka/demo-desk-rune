@@ -277,6 +277,24 @@ pub fn play_take(s: &mut AppState, take_id: TakeId) {
     }
 }
 
+/// Seek to a fraction of the loaded take's trim window. The strip's pointer scrub calls this;
+/// the player keeps its pause/play state and the live playhead moves immediately.
+pub fn seek_fraction(s: &mut AppState, fraction: f32) {
+    s.audio.playback.seek_fraction(fraction);
+    s.console
+        .elapsed_text
+        .set(super::view::clock(s.audio.playback.elapsed()));
+}
+
+/// Seek to an absolute time inside the trim window, clamped. The slider's ←/→ steps and
+/// assistive technology's `SetValue` use this.
+pub fn seek_seconds(s: &mut AppState, seconds: f64) {
+    s.audio.playback.seek_seconds(seconds);
+    s.console
+        .elapsed_text
+        .set(super::view::clock(s.audio.playback.elapsed()));
+}
+
 /// Why an audition failed, for the inline error banner.
 pub(super) fn playback_error_kind(error: &PlaybackError) -> ErrorKind {
     match error {

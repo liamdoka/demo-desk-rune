@@ -270,6 +270,44 @@ impl Playback {
         self.duration
     }
 
+    /// Seek to `fraction` (0..1) of the **trim window**, not of the whole file.
+    ///
+    /// The player keeps its transport state: a paused take stays paused at the new position and
+    /// a playing one keeps playing. Progress is published immediately (no wait for the next
+    /// [`PROGRESS_CADENCE`] tick) so the scrubber follows the pointer. A missing or empty take is
+    /// left alone.
+    pub fn seek_fraction(&mut self, fraction: f32) {
+        if !fraction.is_finite() {
+            return;
+        }
+        let Some(slot) = self.slot.as_ref() else {
+            return;
+        };
+        let span = self.range.end.saturating_sub(self.range.start);
+        if span == 0 {
+            return;
+        }
+        let fraction = fraction.clamp(0.0, 1.0);
+        let offset = (f64::from(fraction) * span as f64).round() as u64;
+        let frame = (self.range.start + offset).min(self.range.end.saturating_sub(1));
+        slot.player.seek_frame(frame);
+        self.last_publish = None;
+        self.published = fraction;
+        self.progress.set(fraction);
+    }
+
+    /// Seek to `seconds` **inside the trim window** (0..[`Self::duration`]), clamped to it.
+    ///
+    /// The slider's ←/→ steps and assistive technology's `SetValue` call this with an absolute
+    /// timecode; the mapping is still the trim window the take was auditioned with.
+    pub fn seek_seconds(&mut self, seconds: f64) {
+        if !seconds.is_finite() || self.duration <= 0.0 {
+            return;
+        }
+        let fraction = (seconds.max(0.0) / self.duration).clamp(0.0, 1.0);
+        self.seek_fraction(fraction as f32);
+    }
+
     /// Current lifecycle state.
     pub fn state(&self) -> PlaybackState {
         self.state.clone()
@@ -562,6 +600,69 @@ mod tests {
         assert!(
             matches!(playback.state(), PlaybackState::Failed(message) if message.contains("missing"))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn seek_while_paused_stays_paused() -> Result<(), Box<dyn Error>> {
+        let (_root, path) = fixture("playback-seek-paused", 2.0)?;
+        let mut playback = Playback::silent();
+        playback.audition(&path, (0.4, 1.2))?;
+        playback.pause();
+        assert_eq!(playback.state(), PlaybackState::Paused);
+
+        playback.seek_fraction(0.5);
+        assert_eq!(
+            playback.state(),
+            PlaybackState::Paused,
+            "pause is preserved"
+        );
+        assert!(
+            (playback.elapsed() - 0.4).abs() < 1e-6,
+            "{:?}",
+            playback.elapsed()
+        );
+        assert!((playback.progress().get() - 0.5).abs() < 1e-6);
+        Ok(())
+    }
+
+    #[test]
+    fn seek_while_playing_keeps_playing() -> Result<(), Box<dyn Error>> {
+        let (_root, path) = fixture("playback-seek-playing", 2.0)?;
+        let mut playback = Playback::silent();
+        playback.audition(&path, (0.4, 1.2))?;
+
+        playback.seek_fraction(0.5);
+        assert_eq!(playback.state(), PlaybackState::Playing);
+        assert!(
+            (playback.elapsed() - 0.4).abs() < 1e-6,
+            "{:?}",
+            playback.elapsed()
+        );
+        assert!((playback.progress().get() - 0.5).abs() < 1e-6);
+        Ok(())
+    }
+
+    #[test]
+    fn seek_clamps_to_trim() -> Result<(), Box<dyn Error>> {
+        let (_root, path) = fixture("playback-seek-clamp", 2.0)?;
+        let mut playback = Playback::silent();
+        playback.audition(&path, (0.4, 1.2))?;
+        let duration = playback.duration();
+        assert!((duration - 0.8).abs() < 1e-9);
+
+        playback.seek_fraction(-1.0);
+        assert!(playback.elapsed().abs() < 1e-6);
+        assert_eq!(playback.progress().get(), 0.0);
+
+        playback.seek_fraction(2.0);
+        assert!((playback.elapsed() - duration).abs() < 1e-3);
+        assert_eq!(playback.progress().get(), 1.0);
+
+        playback.seek_seconds(-10.0);
+        assert!(playback.elapsed().abs() < 1e-6);
+        playback.seek_seconds(60.0);
+        assert!((playback.elapsed() - duration).abs() < 1e-3);
         Ok(())
     }
 

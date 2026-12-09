@@ -6,7 +6,7 @@
 //! behind the audio module; this file binds `Live` handles and draws `Shape`s.
 
 use rune::{
-    El, Icon, Shape, TextStyle, Tx, canvas_with_live, col, el, icon, row, text, text_input,
+    El, Icon, Phase, Shape, TextStyle, Tx, canvas_with_live, col, el, icon, row, text, text_input,
 };
 use rune_kit::glyphs;
 use rune_kit::{
@@ -22,9 +22,12 @@ use crate::ui::chrome;
 
 use super::machine::Capture;
 use super::{
-    cancel_recording, dismiss_failure, nudge_bpm, set_bpm, set_click, start_recording,
-    stop_recording, toggle_input_popover,
+    cancel_recording, dismiss_failure, nudge_bpm, seek_fraction, seek_seconds, set_bpm, set_click,
+    start_recording, stop_recording, toggle_input_popover,
 };
+
+const PLAY_LABEL: &str = "Play";
+const PAUSE_LABEL: &str = "Pause";
 
 /// The metronome glyph. No kit slot, so the console owns it like the shell owns its product icons.
 static CLICK: Icon = Icon {
@@ -80,7 +83,10 @@ pub fn view(s: &AppState, k: &Kit) -> El {
         .w_full()
         .h_full()
         .gap(space::S2)
-        .padding(metrics::CONSOLE_PAD);
+        .padding(metrics::CONSOLE_PAD)
+        // The transport is the last child and beds into the pane's bottom edge; its side
+        // alignment still comes from the console's 20 pt padding.
+        .pb(0.0);
 
     pane = pane.child(header(s, k));
 
@@ -108,6 +114,10 @@ pub fn view(s: &AppState, k: &Kit) -> El {
 
     pane = pane.child(metronome_row(s, k));
     pane = pane.child(takes::list(s, k, &mut layer));
+    // The player strip sits at the console's foot, last in the layout flow. The take list above
+    // it grows, so the strip stays bottom-aligned however many takes there are; Focus Mode hides
+    // the whole console (and with it the strip).
+    pane = pane.child(transport(s, k));
 
     // The console keeps its own overlay layer so a take menu or the input popover can be wired
     // before the shell's layer learns about it (U15 may move this to `overlays::layer`).
@@ -468,6 +478,125 @@ fn parsed_bpm(s: &AppState) -> u16 {
                 .unwrap_or(88)
                 .clamp(40, 240)
         })
+}
+
+// --- transport --------------------------------------------------------------
+
+/// The 52 pt player strip at the console's foot.
+///
+/// The transport reads `PlaybackState`; the playhead is a `Live<f32>` bound with `live_w_frac`, so
+/// progress moves without a per-tick view commit. The elapsed clock is the console's live text
+/// (capture and playback share the one timecode). The track is a real slider: a click or drag
+/// seeks inside the take's trim window, and ←/→ move it in 5 s steps.
+fn transport(s: &AppState, k: &Kit) -> El {
+    let state = s.audio.playback.state();
+    let playing = state == PlaybackState::Playing;
+    let failure = match &state {
+        PlaybackState::Failed(message) => Some(message.clone()),
+        _ => None,
+    };
+    let transport_icon: &'static Icon = if playing {
+        &chrome::icons::PAUSE
+    } else {
+        &chrome::icons::PLAY
+    };
+    let progress = s.audio.playback.progress();
+    let duration = s.audio.playback.duration();
+    let elapsed = s.audio.playback.elapsed();
+
+    let mut body = row()
+        .key("strip")
+        .w_full()
+        .h(metrics::STRIP_H)
+        .fill(k.c.bg_deep)
+        .gap(space::S2)
+        .center_y()
+        .child(
+            IconButton::new(transport_icon)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .label(if playing { PAUSE_LABEL } else { PLAY_LABEL })
+                .on_press_tx(crate::actions::toggle_playback)
+                .build(k)
+                .key("strip-play"),
+        )
+        .child(
+            text(clock(elapsed))
+                .key("strip-elapsed")
+                .font(type_::MONO_CAPTION)
+                .color(k.c.text_muted)
+                .live_text(&s.console.elapsed_text),
+        )
+        .child(
+            text(format!("/ {}", clock(duration)))
+                .key("strip-duration")
+                .font(type_::MONO_CAPTION)
+                .color(k.c.text_faint),
+        );
+
+    body = match failure {
+        Some(message) => body.child(
+            text(message)
+                .key("strip-failure")
+                .font(type_::META)
+                .color(k.c.danger.fg)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        ),
+        None => body.child(
+            el().key("strip-progress")
+                .role("slider")
+                .label("Playback position")
+                .range_value(elapsed, 0.0, duration)
+                .range_step(5.0)
+                .grow(1.0)
+                .min_w(80.0)
+                .h(10.0)
+                .radius(5.0)
+                .fill(k.c.border_muted)
+                .clip_rounded(5.0)
+                .center()
+                .on_drag(
+                    move |s: &mut AppState, drag: &mut rune::Drag, tx: &mut Tx| {
+                        if drag.w <= 0.0 || drag.phase == Phase::Up {
+                            return;
+                        }
+                        seek_fraction(s, (drag.x / drag.w).clamp(0.0, 1.0));
+                        tx.instant();
+                    },
+                )
+                .on_step(move |s: &mut AppState, delta: i32, tx: &mut Tx| {
+                    let target = s.audio.playback.elapsed() + f64::from(delta) * 5.0;
+                    seek_seconds(s, target);
+                    tx.instant();
+                })
+                .on_step_limit(move |s: &mut AppState, max: bool, tx: &mut Tx| {
+                    let target = if max {
+                        s.audio.playback.duration()
+                    } else {
+                        0.0
+                    };
+                    seek_seconds(s, target);
+                    tx.instant();
+                })
+                .on_set_value(move |s: &mut AppState, value: f64, tx: &mut Tx| {
+                    seek_seconds(s, value);
+                    tx.instant();
+                })
+                .child(
+                    el().key("strip-progress-fill")
+                        .h(4.0)
+                        .w_full()
+                        .radius(2.0)
+                        .fill(k.c.text_accent)
+                        .live_w_frac(&progress)
+                        .a11y_hidden(),
+                ),
+        ),
+    };
+
+    body
 }
 
 // --- failures ---------------------------------------------------------------

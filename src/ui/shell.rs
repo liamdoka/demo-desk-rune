@@ -1,12 +1,12 @@
-//! The window frame: `SplitView` (232 / sheet / 440), the toolbar band, the 52 pt player strip,
-//! Focus Mode and the overlay layer. U08 owns this file.
+//! The window frame: `SplitView` (232 / sheet / 440), the toolbar band, Focus Mode and the
+//! overlay layer. U08 owns this file.
 //!
 //! Geometry is the shipped Swift app's: sidebar 232 (220–320), console 440 (400–460), one hairline
-//! between panes, one above the 52 pt strip. `SplitView::flat_main(true)` draws those hairlines on
-//! the shared edges; the strip's rule is ours (one physical pixel, see [`chrome::hairline`]).
+//! between panes. `SplitView::flat_main(true)` draws those hairlines on the shared edges.
 //!
 //! The pane bodies below are shell-owned placeholders: U09 replaces the library body, U10 the
-//! sheet, U12 the console and U06/U12 the strip contents. The frame, keys and geometry are final.
+//! sheet and U12 the console. The frame, keys and geometry are final. The player strip lives at
+//! the foot of the capture console (see [`console`]), so Focus Mode hides it with the console.
 
 use std::sync::OnceLock;
 
@@ -16,8 +16,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 
 use crate::actions;
 use crate::app::AppState;
-use crate::audio::playback::PlaybackState;
-use crate::theme::{self, metrics, space};
+use crate::theme::{self, space};
 use crate::ui::overlays::OverlayKey;
 use crate::ui::{chrome, console, library, overlays, sheet};
 
@@ -35,13 +34,10 @@ const FOCUS_MODE_LABEL: &str = "Focus Mode";
 const EXPORT_LABEL: &str = "Export";
 const ADD_CHORD_LABEL: &str = "Add Chord";
 const MORE_LABEL: &str = "More";
-const PLAY_LABEL: &str = "Play";
-const PAUSE_LABEL: &str = "Pause";
 
 /// The root view: the shell, then the overlay layer above it.
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let k = kit(cx.system_dark());
-    let scale = cx.env().scale;
 
     let split = SplitView::new(sheet::view(s, cx, k))
         .sidebar(
@@ -67,9 +63,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .h_full()
         .fill(k.c.bg_deep)
         .child(row().key("main").w_full().grow(1.0).min_h(0.0).child(split))
-        .children(chrome::error_banner(s, k))
-        .child(chrome::hairline(k, scale).key("strip-rule"))
-        .child(strip(s, k));
+        .children(chrome::error_banner(s, k));
 
     let mut layer = overlays::layer(s, k);
     layer.extend(library::layer(s, k));
@@ -210,108 +204,29 @@ fn pane(key: &'static str, body: El) -> El {
     el().key(key).w_full().h_full().child(body)
 }
 
-/// The 52 pt player strip mounted below the panes.
-///
-/// The transport reads `PlaybackState`; the playhead is a `Live<f32>` bound with `live_w_frac`, so
-/// progress moves without a per-tick view commit. The elapsed clock is the console's live text
-/// (capture and playback share the one timecode).
-fn strip(s: &AppState, k: &Kit) -> El {
-    let state = s.audio.playback.state();
-    let playing = state == PlaybackState::Playing;
-    let failure = match &state {
-        PlaybackState::Failed(message) => Some(message.clone()),
-        _ => None,
-    };
-    let transport: &'static rune::Icon = if playing {
-        &chrome::icons::PAUSE
-    } else {
-        &chrome::icons::PLAY
-    };
-    let progress = s.audio.playback.progress();
-    let duration = s.audio.playback.duration();
-    let elapsed = s.audio.playback.elapsed();
-
-    let mut body = row()
-        .key("strip")
-        .w_full()
-        .h(metrics::STRIP_H)
-        .fill(k.c.bg_deep)
-        .px(metrics::CONSOLE_PAD)
-        .gap(space::S2)
-        .center_y()
-        .child(
-            IconButton::new(transport)
-                .variant(IconButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
-                .label(if playing { PAUSE_LABEL } else { PLAY_LABEL })
-                .on_press_tx(actions::toggle_playback)
-                .build(k)
-                .key("strip-play"),
-        )
-        .child(
-            text(transport_clock(elapsed))
-                .key("strip-elapsed")
-                .font(theme::type_::MONO_CAPTION)
-                .color(k.c.text_muted)
-                .live_text(&s.console.elapsed_text),
-        )
-        .child(
-            text(format!("/ {}", transport_clock(duration)))
-                .key("strip-duration")
-                .font(theme::type_::MONO_CAPTION)
-                .color(k.c.text_faint),
-        );
-
-    body = match failure {
-        Some(message) => body.child(
-            text(message)
-                .key("strip-failure")
-                .font(theme::type_::META)
-                .color(k.c.danger.fg)
-                .truncate()
-                .max_w(320.0),
-        ),
-        None => body.child(
-            el().key("strip-progress")
-                .grow(1.0)
-                .h(4.0)
-                .radius(2.0)
-                .fill(k.c.border_muted)
-                .clip_rounded(2.0)
-                .child(
-                    el().key("strip-progress-fill")
-                        .h_full()
-                        .w_full()
-                        .origin(0.0, 0.5)
-                        .radius(2.0)
-                        .fill(k.c.text_accent)
-                        .live_w_frac(&progress)
-                        .a11y_hidden(),
-                ),
-        ),
-    };
-
-    body.child(el().grow(1.0).a11y_hidden())
-}
-
-/// `m:ss`, the strip's floor-rounded transport clock.
-fn transport_clock(seconds: f64) -> String {
-    let total = seconds.max(0.0).floor() as i64;
-    format!("{}:{:02}", total / 60, total % 60)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune::{Env, Runtime};
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+    use serde_json::Value;
 
     use crate::app::Selection;
+    use crate::audio::playback::PlaybackState;
     use crate::store::Store;
     use crate::testsupport::TempRoot;
+
+    const PLAY_LABEL: &str = "Play";
+    const PAUSE_LABEL: &str = "Pause";
 
     /// A song whose two fixture takes both point at decodable WAVs under the temp store.
     #[allow(clippy::field_reassign_with_default)] // `Console`'s metronome field is private.
     fn state_with_wavs(root: &TempRoot) -> AppState {
+        state_with_wav_seconds(root, 2.0)
+    }
+
+    /// [`state_with_wavs`] with a chosen take length, for the 5 s scrub steps.
+    #[allow(clippy::field_reassign_with_default)]
+    fn state_with_wav_seconds(root: &TempRoot, seconds: f64) -> AppState {
         let mut song = crate::domain::fixtures::small_song();
         let store = Store::with_root(root.path());
         for (index, take) in song.takes.iter_mut().enumerate() {
@@ -321,7 +236,7 @@ mod tests {
             take.trim_end = 0.0;
             let path = store.take_path(song.id, &file);
             std::fs::create_dir_all(path.parent().expect("take folder")).expect("take folder");
-            write_wav(&path, 2.0).expect("wav fixture");
+            write_wav(&path, seconds).expect("wav fixture");
         }
         let mut console = crate::ui::console::Console::default();
         console.store = Some(store);
@@ -366,6 +281,43 @@ mod tests {
             .into_iter()
             .find(|element| element.key.as_deref() == Some(key))
             .and_then(|element| element.label)
+    }
+
+    fn a11y_node<'a>(node: &'a Value, key: &str) -> Option<&'a Value> {
+        if node["key"] == key {
+            return Some(node);
+        }
+        node["children"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|child| a11y_node(child, key))
+    }
+
+    fn key(rt: &mut Runtime<AppState>, key: Key) {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::default(),
+        });
+        rt.frame(0.0);
+    }
+
+    /// A paused audition of the first take, with `trim` applied, rendered in the shell.
+    fn paused_take(root: &TempRoot, seconds: f64, trim: (f64, f64)) -> Runtime<AppState> {
+        let mut state = state_with_wav_seconds(root, seconds);
+        let id = state.doc.song.as_ref().expect("song").takes[0].id;
+        let take = &mut state.doc.song.as_mut().expect("song").takes[0];
+        take.trim_start = trim.0;
+        take.trim_end = trim.1;
+        crate::ui::console::play_take(&mut state, id);
+        state.audio.playback.pause();
+        runtime(state)
+    }
+
+    fn track(rt: &Runtime<AppState>) -> [f32; 4] {
+        rt.presented("strip-progress")
+            .map(|(rect, _)| rect)
+            .expect("the strip mounts a scrub track")
     }
 
     /// The whole defect in one flow: a decodable take, a row click that selects it, the strip's
@@ -468,15 +420,151 @@ mod tests {
     }
 
     #[test]
-    fn strip_rule_is_one_device_pixel_at_one_and_two_x() {
-        for (scale, want) in [(1.0, 1.0), (2.0, 0.5)] {
-            let rt = sized_at(AppState::default(), scale, 1180.0, 760.0);
-            let height = rt.presented("strip-rule").map(|([_, _, _, h], _)| h);
-            assert!(
-                height.is_some_and(|h| (h - want).abs() < 1e-3),
-                "at {scale}× the rule is {height:?}, want {want}"
-            );
-        }
+    fn strip_mounts_at_the_console_foot_inside_its_padding() {
+        let rt = runtime(AppState::default());
+        let strips: Vec<_> = rt
+            .elements()
+            .into_iter()
+            .filter(|element| element.key.as_deref() == Some("strip"))
+            .collect();
+        assert_eq!(strips.len(), 1, "one strip, at the console foot");
+        let strip = &strips[0];
+        assert!(
+            strip.path.split('/').any(|segment| segment == "console"),
+            "the strip is inside the console pane: {}",
+            strip.path
+        );
+
+        let ([x, _, width, height], _) = rt.presented("strip").expect("the strip is mounted");
+        let ([cx, cy, cw, ch], _) = rt.presented("console").expect("the console is mounted");
+        assert!(
+            (height - crate::theme::metrics::STRIP_H).abs() < 0.5,
+            "the strip keeps its 52 pt height: {height}"
+        );
+        assert!(
+            (width - (cw - 2.0 * crate::theme::metrics::CONSOLE_PAD)).abs() < 1.0,
+            "the strip is the console's content width: {width} in {cw}"
+        );
+        assert!(x >= cx, "the strip starts inside the console: {x} vs {cx}");
+        assert!(x + width <= cx + cw, "the strip ends inside the console");
+        let strip_bottom = rt
+            .presented("strip")
+            .map(|([_, y, _, h], _)| y + h)
+            .unwrap_or(0.0);
+        assert!(
+            (strip_bottom - (cy + ch)).abs() < 1.0,
+            "the strip beds into the console's bottom: {strip_bottom} vs {}",
+            cy + ch
+        );
+    }
+
+    #[test]
+    fn clicking_the_track_seeks_to_the_trim_midpoint() {
+        let root = TempRoot::new("shell-strip-seek-click");
+        let mut rt = paused_take(&root, 2.0, (0.4, 1.2));
+        let track = track(&rt);
+        let (x, y) = (track[0] + track[2] * 0.5, track[1] + track[3] * 0.5);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+
+        assert_eq!(rt.state.audio.playback.state(), PlaybackState::Paused);
+        assert!(
+            (rt.state.audio.playback.elapsed() - 0.4).abs() < 0.01,
+            "50 % of 0.4..1.2 is 0.4 s in, got {}",
+            rt.state.audio.playback.elapsed()
+        );
+        assert!((rt.state.audio.playback.progress().get() - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn dragging_the_track_scrubs_and_clamps_to_the_trim_window() {
+        let root = TempRoot::new("shell-strip-seek-drag");
+        let mut rt = paused_take(&root, 2.0, (0.4, 1.2));
+        let track = track(&rt);
+        let y = track[1] + track[3] * 0.5;
+        let at = |fraction: f32| track[0] + track[2] * fraction;
+
+        rt.pointer_down(at(0.5), y);
+        rt.frame(0.0);
+
+        rt.pointer_move(at(0.25), y);
+        rt.frame(0.0);
+        assert!(
+            (rt.state.audio.playback.progress().get() - 0.25).abs() < 0.02,
+            "25 % follows the pointer: {}",
+            rt.state.audio.playback.progress().get()
+        );
+        assert!((rt.state.audio.playback.elapsed() - 0.2).abs() < 0.02);
+
+        rt.pointer_move(at(0.75), y);
+        rt.frame(0.0);
+        assert!(
+            (rt.state.audio.playback.progress().get() - 0.75).abs() < 0.02,
+            "75 % follows the pointer: {}",
+            rt.state.audio.playback.progress().get()
+        );
+        assert!((rt.state.audio.playback.elapsed() - 0.6).abs() < 0.02);
+
+        rt.pointer_move(at(0.0) - 20.0, y);
+        rt.frame(0.0);
+        assert_eq!(rt.state.audio.playback.progress().get(), 0.0);
+        assert!(rt.state.audio.playback.elapsed().abs() < 1e-6);
+
+        rt.pointer_move(at(1.0) + 20.0, y);
+        rt.frame(0.0);
+        assert_eq!(rt.state.audio.playback.progress().get(), 1.0);
+        assert!((rt.state.audio.playback.elapsed() - 0.8).abs() < 1e-3);
+
+        rt.pointer_up(at(1.0) + 20.0, y);
+        rt.frame(0.0);
+        assert_eq!(rt.state.audio.playback.state(), PlaybackState::Paused);
+    }
+
+    #[test]
+    fn strip_track_is_a_labelled_slider_with_five_second_steps() {
+        let root = TempRoot::new("shell-strip-a11y");
+        let rt = paused_take(&root, 12.0, (0.0, 0.0));
+        let tree = rt.accessibility_json();
+        let track = a11y_node(&tree, "strip-progress").expect("the track is a slider");
+        assert_eq!(track["role"], "slider");
+        assert_eq!(track["name"], "Playback position");
+        let range = track["range"].as_array().cloned().unwrap_or_default();
+        assert_eq!(range.len(), 4, "a slider carries value, bounds and step");
+        assert_eq!(range[0].as_f64(), Some(0.0));
+        assert_eq!(range[1].as_f64(), Some(0.0));
+        assert!(
+            (range[2].as_f64().unwrap_or(0.0) - 12.0).abs() < 0.01,
+            "the range is in seconds: {range:?}"
+        );
+        assert_eq!(range[3].as_f64(), Some(5.0), "←/→ step in 5 s");
+    }
+
+    #[test]
+    fn track_arrow_keys_seek_by_five_seconds() {
+        let root = TempRoot::new("shell-strip-keys");
+        let mut rt = paused_take(&root, 12.0, (0.0, 0.0));
+        let track = track(&rt);
+        let (x, y) = (track[0] + track[2] * 0.5, track[1] + track[3] * 0.5);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert_eq!(rt.presented_focus_key(), Some("strip-progress"));
+        assert!((rt.state.audio.playback.elapsed() - 6.0).abs() < 0.05);
+
+        key(&mut rt, Key::Right);
+        assert!(
+            (rt.state.audio.playback.elapsed() - 11.0).abs() < 0.05,
+            "→ adds 5 s, got {}",
+            rt.state.audio.playback.elapsed()
+        );
+
+        key(&mut rt, Key::Left);
+        assert!(
+            (rt.state.audio.playback.elapsed() - 6.0).abs() < 0.05,
+            "← subtracts 5 s, got {}",
+            rt.state.audio.playback.elapsed()
+        );
     }
 
     #[test]
@@ -503,12 +591,20 @@ mod tests {
             None => panic!("the sheet is always mounted"),
         };
         assert!(sheet_x < 700.0, "sheet centre moved left: {sheet_x}");
+        assert!(
+            a11y_node(&rt.accessibility_json(), "strip").is_none(),
+            "the strip hides with the console"
+        );
 
         rt.click("toolbar-focus");
         rt.frame(0.0);
         assert!(!rt.state.focus_mode);
         assert!(rt.state.overlays.sidebar_pane.is_open());
         assert!(rt.state.overlays.console_pane.is_open());
+        assert!(
+            a11y_node(&rt.accessibility_json(), "strip").is_some(),
+            "the strip returns with the console"
+        );
     }
 
     #[test]
