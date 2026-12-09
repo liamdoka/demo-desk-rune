@@ -24,10 +24,13 @@ const CHIP_VPAD: f32 = 2.5;
 pub(super) const COLLISION_PAD: f32 = 2.0;
 
 /// One paragraph and the line it belongs to. Paragraph indices are global (`\n`-delimited),
-/// while chord offsets are relative to the line's lyrics.
+/// while chord offsets are relative to the line's lyrics. `line` is the flat `Song::lines`
+/// index (the same number as `paragraph` while the sheet is in sync) and is the source of
+/// truth for addressing a line; `section`/`local` describe the owning mark for colouring.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct LineSlot {
     pub paragraph: usize,
+    pub line: usize,
     pub section: usize,
     pub local: usize,
     pub start: usize,
@@ -52,36 +55,39 @@ pub(super) fn line_slots(s: &AppState) -> Vec<LineSlot> {
     let text = &s.doc.edit.text;
     let starts = paragraph_starts(text);
     let mut slots = Vec::new();
-    let mut paragraph = 0usize;
-    for (section_index, section) in song.sections.iter().enumerate() {
-        for (local, _line) in section.lines.iter().enumerate() {
-            let Some(&start) = starts.get(paragraph) else {
-                return slots;
-            };
-            let end = starts
-                .get(paragraph + 1)
-                .map(|next| next.saturating_sub(1))
-                .unwrap_or(text.len())
-                .min(text.len())
-                .max(start);
-            let lyrics_start = if text
-                .get(start..end)
-                .is_some_and(|line| line.starts_with(ANCHOR))
-            {
-                start + ANCHOR.len_utf8()
-            } else {
-                start
-            };
-            slots.push(LineSlot {
-                paragraph,
-                section: section_index,
-                local,
-                start,
-                end,
-                lyrics_start,
-            });
-            paragraph += 1;
+    let mut section_index: Option<usize> = None;
+    let mut section_start = 0usize;
+    for (line, lyric_line) in song.lines.iter().enumerate() {
+        if lyric_line.section.is_some() {
+            section_index = Some(section_index.map_or(0, |index| index + 1));
+            section_start = line;
         }
+        let Some(&start) = starts.get(line) else {
+            return slots;
+        };
+        let end = starts
+            .get(line + 1)
+            .map(|next| next.saturating_sub(1))
+            .unwrap_or(text.len())
+            .min(text.len())
+            .max(start);
+        let lyrics_start = if text
+            .get(start..end)
+            .is_some_and(|paragraph_text| paragraph_text.starts_with(ANCHOR))
+        {
+            start + ANCHOR.len_utf8()
+        } else {
+            start
+        };
+        slots.push(LineSlot {
+            paragraph: line,
+            line,
+            section: section_index.unwrap_or(0),
+            local: line - section_start,
+            start,
+            end,
+            lyrics_start,
+        });
     }
     slots
 }
@@ -236,15 +242,12 @@ pub(super) fn is_placement_free(
     }
     let style = lyric_style(s);
     let (x, right) = rect(chip_x(lyrics, rel, style), name);
-    let Some(section) = s
+    let Some(target) = s
         .doc
         .song
         .as_ref()
-        .and_then(|song| song.sections.get(slot.section))
+        .and_then(|song| song.lines.get(slot.line))
     else {
-        return false;
-    };
-    let Some(target) = section.lines.get(slot.local) else {
         return false;
     };
     for (index, other) in target.chords.iter().enumerate() {
@@ -365,15 +368,12 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
     // Chip paint (the keyed highlights) and the transparent section anchors.
     if !composing {
         for slot in &slots {
-            let Some(section) = s
+            let Some(line) = s
                 .doc
                 .song
                 .as_ref()
-                .and_then(|song| song.sections.get(slot.section))
+                .and_then(|song| song.lines.get(slot.line))
             else {
-                continue;
-            };
-            let Some(line) = section.lines.get(slot.local) else {
                 continue;
             };
             for (index, chord) in line.chords.iter().enumerate() {
@@ -460,21 +460,25 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
     // hover marker and click-to-add live there, not on the chips.
     let mut overlay = col().key("chord-decor").w_full();
     let mut top = el().key("chord-top-lane").w_full().h(0.0);
+    // Owning-section kinds by mark ordinal, resolved once for the whole lane.
+    let section_kinds: Vec<crate::domain::SectionKind> = s
+        .doc
+        .song
+        .as_ref()
+        .map(|song| song.sections().iter().map(|view| view.kind).collect())
+        .unwrap_or_default();
 
     for slot in &slots {
-        let Some(section) = s
-            .doc
-            .song
-            .as_ref()
-            .and_then(|song| song.sections.get(slot.section))
-        else {
+        let Some(song) = s.doc.song.as_ref() else {
             continue;
         };
-        let Some(line) = section.lines.get(slot.local) else {
+        let Some(line) = song.lines.get(slot.line) else {
             continue;
         };
         let paragraph = slot.paragraph;
-        let kind = section.kind;
+        let Some(kind) = section_kinds.get(slot.section).copied() else {
+            continue;
+        };
         let color = theme::section_color(kind, dark);
         let lyrics = line_text(text, slot);
         let selected_here = s.chords.selected.is_some_and(|(line, _)| line == paragraph);
@@ -627,7 +631,8 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
             return overlay;
         };
         for (section_index, flag) in take_flags(s) {
-            let Some(section) = song.sections.get(section_index) else {
+            let sections = song.sections();
+            let Some(section) = sections.get(section_index) else {
                 continue;
             };
             let Some(anchor_index) = s
@@ -903,7 +908,7 @@ fn take_flags(s: &AppState) -> Vec<(usize, TakeFlag)> {
         return Vec::new();
     };
     let mut flags = Vec::new();
-    for (index, section) in song.sections.iter().enumerate() {
+    for (index, section) in song.sections().iter().enumerate() {
         let main = song
             .main_take
             .and_then(|id| song.takes.iter().find(|take| take.id == id))

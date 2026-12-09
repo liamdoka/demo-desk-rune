@@ -91,9 +91,8 @@ name is reported as corrupt and left untouched.
 | `key`, `capo`, `time_signature` | Song details; `capo` is `0..=12`, meter is one of the shipped values. |
 | `notes` | Free text. Notes are never part of the lyric flow and export once at the end. |
 | `main_take` | A take id, or `null`. The derived main-take rule falls back to the earliest take. |
-| `sections[]` | Ordered; at least one (`Verse 1` is synthesized when a document has none). |
-| `sections[].kind` | `Intro`, `Verse`, `Pre-Chorus` (aliases accepted), `Chorus`, `Bridge`, `Outro`, `Custom`. |
-| `sections[].lines[]` | Ordered lyric paragraphs. Empty strings are **real lines** (decision D2). |
+| `lines[]` | Flat lyric paragraphs in document order (schema v2). At least one line, and the first line always carries a section mark (`Verse 1` is synthesized when a document has none). Empty strings are **real lines** (decision D2); an empty section is a marked empty line. Schema v1 documents (`sections[]` containers) convert to this shape in memory on read and are never rewritten by a read. |
+| `lines[].section` | Optional section mark, present on exactly the line that starts a section: `{id, kind, title}`. `kind` is `Intro`, `Verse`, `Pre-Chorus` (aliases accepted), `Chorus`, `Bridge`, `Outro`, `Custom`. A section runs from its marked line to the line before the next mark. |
 | `lines[].chords[]` | Chord anchors. `at` is a **UTF-8 byte offset** into `lines[].lyrics`, clamped to the line; duplicates at one offset are normalized away. |
 | `takes[]` | Recording versions. `section` is nullable: deleting a section drops the anchor but keeps `section_snapshot`, so the display name survives. |
 | `takes[].number` | Song-wide order, `max + 1`; gaps are never reused. |

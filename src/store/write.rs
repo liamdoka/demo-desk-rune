@@ -8,10 +8,10 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
-use crate::domain::{SCHEMA, Song};
+use crate::domain::{Chord, Line, SCHEMA, SectionId, SectionKind, SectionMark, Song, Take};
 
 use super::StoreError;
 
@@ -25,29 +25,147 @@ pub fn ensure_dir(dir: &Path) -> Result<(), StoreError> {
     }
 }
 
-/// Read and decode one JSON file. A missing file is an [`StoreError::Io`] with `NotFound`.
-pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, StoreError> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(source) => return Err(StoreError::io(path, source)),
-    };
-    serde_json::from_slice(&bytes).map_err(|source| StoreError::json(path, source))
-}
-
 /// Read one `song.json`, enforcing the schema floor.
 ///
 /// Every document read goes through here: [`super::Store::load`], the launch scan and the sweep.
 /// A future schema is a typed error, never a partial read, and the file is never rewritten.
+///
+/// Schema v1 documents (the `sections` container tree) convert in memory to the v2 flat-line
+/// model: each section's lines flatten in order, the first line of each section carries its
+/// [`SectionMark`], an empty section becomes one marked empty line, and chord byte offsets and
+/// take ids/snapshots are preserved. The file on disk is left untouched until the next save,
+/// which writes v2.
 pub fn read_song(path: &Path) -> Result<Song, StoreError> {
-    let song: Song = read_json(path)?;
-    if song.schema > SCHEMA {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(source) => return Err(StoreError::io(path, source)),
+    };
+    let value: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|source| StoreError::json(path, source))?;
+    let schema = value
+        .get("schema")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(1);
+    if schema > u64::from(SCHEMA) {
         return Err(StoreError::FutureSchema {
             path: path.to_path_buf(),
-            found: song.schema,
+            found: u32::try_from(schema).unwrap_or(u32::MAX),
             supported: SCHEMA,
         });
     }
+    let has_lines = value.get("lines").is_some();
+    let song = if has_lines {
+        serde_json::from_value::<Song>(value).map_err(|source| StoreError::json(path, source))?
+    } else {
+        let legacy: SongV1 =
+            serde_json::from_value(value).map_err(|source| StoreError::json(path, source))?;
+        song_v1_to_v2(legacy)
+    };
     Ok(song)
+}
+
+/// The v1 (`sections` containers) document shape, read only so it can convert to v2 in memory.
+#[derive(Deserialize)]
+struct SongV1 {
+    #[serde(default)]
+    id: crate::domain::SongId,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    archived_at: Option<String>,
+    #[serde(default)]
+    bpm: Option<u16>,
+    #[serde(default)]
+    key: Option<String>,
+    #[serde(default)]
+    capo: Option<u8>,
+    #[serde(default)]
+    time_signature: Option<String>,
+    #[serde(default)]
+    notes: String,
+    #[serde(default)]
+    main_take: Option<crate::domain::TakeId>,
+    #[serde(default)]
+    sections: Vec<SectionV1>,
+    #[serde(default)]
+    takes: Vec<Take>,
+}
+
+#[derive(Deserialize)]
+struct SectionV1 {
+    #[serde(default)]
+    id: SectionId,
+    #[serde(default)]
+    kind: SectionKind,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    lines: Vec<LineV1>,
+}
+
+#[derive(Deserialize)]
+struct LineV1 {
+    #[serde(default)]
+    lyrics: String,
+    #[serde(default)]
+    chords: Vec<Chord>,
+}
+
+fn song_v1_to_v2(legacy: SongV1) -> Song {
+    let mut lines: Vec<Line> = Vec::new();
+    for section in legacy.sections {
+        let mark = SectionMark {
+            id: section.id,
+            kind: section.kind,
+            title: section.title,
+        };
+        if section.lines.is_empty() {
+            lines.push(Line {
+                id: Uuid::new_v4(),
+                lyrics: String::new(),
+                chords: Vec::new(),
+                section: Some(mark),
+            });
+            continue;
+        }
+        for (index, line) in section.lines.into_iter().enumerate() {
+            lines.push(Line {
+                id: Uuid::new_v4(),
+                lyrics: line.lyrics,
+                chords: line.chords,
+                section: (index == 0).then(|| mark.clone()),
+            });
+        }
+    }
+    if lines.is_empty() {
+        lines.push(Line {
+            id: Uuid::new_v4(),
+            lyrics: String::new(),
+            chords: Vec::new(),
+            section: Some(SectionMark {
+                id: Uuid::new_v4(),
+                kind: SectionKind::Verse,
+                title: "Verse 1".to_string(),
+            }),
+        });
+    }
+    Song {
+        schema: SCHEMA,
+        id: legacy.id,
+        name: legacy.name,
+        created_at: legacy.created_at,
+        archived_at: legacy.archived_at,
+        bpm: legacy.bpm,
+        key: legacy.key,
+        capo: legacy.capo,
+        time_signature: legacy.time_signature,
+        notes: legacy.notes,
+        main_take: legacy.main_take,
+        lines,
+        takes: legacy.takes,
+    }
 }
 
 /// Encode `value` and write it atomically to `path`.

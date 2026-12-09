@@ -1,18 +1,26 @@
 //! Plain-lyric export (`SongDocument.plainText(includeNotes:)`).
 //!
-//! Section titles are headers; every lyric line is copied (blank lines are preserved — decision
-//! D2); one blank line separates sections; notes appear once at the very end.
+//! Section titles are headers emitted at every marked line; every lyric line is copied (blank
+//! lines are preserved — decision D2); one blank line separates sections; notes appear once at
+//! the very end.
 
 use super::document::Song;
 
 /// Render the song as plain text.
 pub fn plain_text(song: &Song, include_notes: bool) -> String {
     let mut output: Vec<String> = Vec::new();
-    for section in &song.sections {
-        output.push(format!("[{}]", section.title));
-        for line in &section.lines {
-            output.push(line.lyrics.clone());
+    let mut section_open = false;
+    for line in &song.lines {
+        if let Some(mark) = &line.section {
+            if section_open {
+                output.push(String::new());
+            }
+            output.push(format!("[{}]", mark.title));
+            section_open = true;
         }
+        output.push(line.lyrics.clone());
+    }
+    if section_open {
         output.push(String::new());
     }
     let notes = song.notes.trim();

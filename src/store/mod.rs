@@ -262,8 +262,8 @@ impl Store {
         scan::scan_report(&self.root)
     }
 
-    /// Load one document. A document with no sections gets the `Verse 1` invariant section (in
-    /// memory only; the file is not rewritten).
+    /// Load one document. A document with no marked line gets the `Verse 1` invariant section
+    /// (in memory only; the file is not rewritten).
     pub fn load(&self, id: SongId) -> Result<Song, StoreError> {
         let path = paths::song_file(&self.root, id);
         let mut song: Song = write::read_song(&path)?;
@@ -273,7 +273,7 @@ impl Store {
                 reason: format!("document id {} does not match {id}", song.id),
             });
         }
-        if song.sections.is_empty() {
+        if song.lines.is_empty() || song.sections().is_empty() {
             song.ensure_one_section();
         }
         Ok(song)

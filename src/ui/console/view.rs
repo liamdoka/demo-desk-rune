@@ -334,7 +334,7 @@ fn recording(s: &AppState, k: &Kit) -> El {
     };
     let (kind, title) = target
         .and_then(|id| s.doc.song.as_ref().and_then(|song| song.section(id)))
-        .map(|section| (section.kind, section.title.clone()))
+        .map(|section| (section.kind, section.title.to_string()))
         .unwrap_or((SectionKind::Verse, copy::UNTITLED_SECTION.to_string()));
 
     col()

@@ -14,7 +14,7 @@ use rune_kit::headless;
 use rune_kit::{Button, ButtonVariant, ControlSize, Field, Kit, Switch, TextInput};
 
 use crate::app::{AppState, Selection};
-use crate::domain::{self, Section, SectionKind, Song};
+use crate::domain::{self, SectionKind, SectionMark, Song};
 use crate::theme::{self, type_};
 use crate::ui::overlays::OverlayKey;
 
@@ -266,7 +266,7 @@ pub fn edit_section(s: &mut AppState, id: uuid::Uuid) {
     let draft = SectionDraft {
         section: Some(id),
         kind: section.kind,
-        title: TextEdit::new(section.title.clone()),
+        title: TextEdit::new(section.title.to_string()),
         title_edited: true,
     };
     s.details.section = draft;
@@ -292,7 +292,7 @@ pub fn can_save_section(s: &AppState) -> bool {
 
 /// Delete is offered only while editing an existing section of a document with more than one.
 pub fn can_delete_section(s: &AppState) -> bool {
-    s.details.section.section.is_some() && song(s).is_some_and(|song| song.sections.len() > 1)
+    s.details.section.section.is_some() && song(s).is_some_and(|song| song.sections().len() > 1)
 }
 
 /// Add or save the draft. Renames route through [`Song::rename_section`] so take snapshots update;
@@ -318,16 +318,14 @@ pub fn save_section(s: &mut AppState, tx: &mut Tx) -> bool {
         if !song.rename_section(id, &title) {
             return false;
         }
-        if let Some(section) = song.section_mut(id) {
-            section.kind = kind;
-        }
+        song.set_section_kind(id, kind);
         id
     } else {
         let id = uuid::Uuid::new_v4();
         let Some(song) = s.doc.song.as_mut() else {
             return false;
         };
-        song.sections.push(Section::new(id, kind, title));
+        song.add_section(SectionMark { id, kind, title }, uuid::Uuid::new_v4());
         id
     };
 
@@ -1014,10 +1012,7 @@ mod tests {
                 "one more paragraph in the sheet"
             );
             let song = s.doc.song.as_ref().expect("song");
-            assert_eq!(
-                song.sections.last().map(|x| x.title.as_str()),
-                Some("Bridge 1")
-            );
+            assert_eq!(song.sections().last().map(|x| x.title), Some("Bridge 1"));
         });
     }
 
@@ -1025,7 +1020,7 @@ mod tests {
     fn delete_refused_for_last_section() {
         let root = TempRoot::new("details-delete-section");
         let mut s = state_with(&root, fixtures::empty_song());
-        let first = song(&s).expect("fixture").sections[0].id;
+        let first = song(&s).expect("fixture").sections()[0].id;
         edit_section(&mut s, first);
         s.overlays.close();
 
@@ -1034,31 +1029,33 @@ mod tests {
         assert_eq!(s.overlays.open, None, "no confirm is raised");
 
         let second = uuid::Uuid::new_v4();
-        s.doc
-            .song
-            .as_mut()
-            .expect("fixture")
-            .sections
-            .push(Section::new(second, SectionKind::Chorus, "Chorus 1"));
+        s.doc.song.as_mut().expect("fixture").add_section(
+            SectionMark {
+                id: second,
+                kind: SectionKind::Chorus,
+                title: "Chorus 1".to_string(),
+            },
+            uuid::Uuid::new_v4(),
+        );
         assert!(can_delete_section(&s), "two sections allow delete");
         assert!(request_delete_section(&mut s));
         assert_eq!(s.overlays.open, Some(OverlayKey::ConfirmDeleteSection));
         assert!(delete_pending_section(&mut s));
-        assert_eq!(song(&s).map(|song| song.sections.len()), Some(1));
+        assert_eq!(song(&s).map(|song| song.sections().len()), Some(1));
     }
 
     #[test]
     fn saving_a_section_renames_snapshots_and_selects_it() {
         let root = TempRoot::new("details-save-section");
         let mut s = state_with_song(&root);
-        let verse = song(&s).expect("fixture").sections[0].id;
+        let verse = song(&s).expect("fixture").sections()[0].id;
         edit_section(&mut s, verse);
         s.details.section.title = TextEdit::new("First Light");
         let mut tx = Tx::default();
         assert!(save_section(&mut s, &mut tx));
 
         let song = song(&s).expect("fixture");
-        assert_eq!(song.sections[0].title, "First Light");
+        assert_eq!(song.sections()[0].title, "First Light");
         assert!(
             song.takes
                 .iter()

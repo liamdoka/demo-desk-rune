@@ -204,8 +204,8 @@ mod tests {
         store.create(&owner).expect("create recording song");
         let plan = TakePlan {
             song: owner.id,
-            section: owner.sections[0].id,
-            section_title: owner.sections[0].title.clone(),
+            section: owner.sections()[0].id,
+            section_title: owner.sections()[0].title.to_string(),
             number: 1,
             file: "Takes/finished.m4a".to_string(),
             created_at: owner.created_at.clone(),
@@ -313,7 +313,7 @@ mod tests {
         rt.click("section-save");
         rt.frame(0.0);
         assert_eq!(
-            rt.state.doc.song.as_ref().map(|song| song.sections.len()),
+            rt.state.doc.song.as_ref().map(|song| song.sections().len()),
             Some(2),
             "the section editor added a second section"
         );
@@ -333,9 +333,8 @@ mod tests {
             .song
             .as_ref()
             .map(|song| {
-                song.sections
+                song.lines
                     .iter()
-                    .flat_map(|section| section.lines.iter())
                     .map(|line| line.chords.len())
                     .sum::<usize>()
             })

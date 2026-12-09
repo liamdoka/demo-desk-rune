@@ -80,14 +80,7 @@ fn type_lyric(rt: &mut Runtime<AppState>, text: &str) {
 }
 
 fn last_lyric(song: &Song) -> &str {
-    &song
-        .sections
-        .last()
-        .expect("section")
-        .lines
-        .last()
-        .expect("line")
-        .lyrics
+    &song.lines.last().expect("line").lyrics
 }
 
 fn gate(s: &mut AppState) -> mpsc::Sender<()> {

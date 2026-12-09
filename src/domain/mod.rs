@@ -3,7 +3,7 @@
 //! No `std::fs`, no clock reads, no Rune types. See `docs/plan/units/U02-domain.md`.
 //!
 //! Layout:
-//! - [`document`] — the ADR-2 value model (`Song` → `Section` → `Line` → `Chord`, plus `Take`)
+//! - [`document`] — the ADR-2 value model (`Song` → flat `Line`s with section marks → `Chord`, plus `Take`)
 //! - [`chords`] — normalization, the text-edit rebase, UTF-16 → UTF-8 migration helpers
 //! - [`naming`] — derived titles/numbers/names, main take, duration and date labels
 //! - [`trim`] — trim clamping and effective duration
@@ -30,7 +30,8 @@ pub use chords::{
 };
 #[allow(unused_imports)]
 pub use document::{
-    Chord, Line, SCHEMA, Section, SectionId, SectionKind, Song, SongId, Take, TakeId, Timestamp,
+    Chord, Line, LineId, SCHEMA, SectionId, SectionKind, SectionMark, SectionView, Song, SongId,
+    Take, TakeId, Timestamp,
 };
 #[allow(unused_imports)]
 pub use export::plain_text;

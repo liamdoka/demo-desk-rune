@@ -324,7 +324,7 @@ mod tests {
     }
 
     fn first_chord(rt: &Harness) -> &crate::domain::Chord {
-        &rt.state.doc.song.as_ref().expect("fixture").sections[0].lines[0].chords[0]
+        &rt.state.doc.song.as_ref().expect("fixture").lines[0].chords[0]
     }
 
     fn focus_lyrics_end(rt: &mut Harness) {
@@ -428,14 +428,14 @@ mod tests {
         // Simulate an invalid move delta: its moved chip is gone without a sheet edit.
         let moved = first_chord(&rt).clone();
         rt.update(|s, _| {
-            s.doc.song.as_mut().expect("fixture").sections[0].lines[0]
+            s.doc.song.as_mut().expect("fixture").lines[0]
                 .chords
                 .remove(0);
         });
         undo_key(&mut rt);
         assert_eq!(rt.state.save.attempt(), Some(1));
         rt.update(move |s, _| {
-            s.doc.song.as_mut().expect("fixture").sections[0].lines[0]
+            s.doc.song.as_mut().expect("fixture").lines[0]
                 .chords
                 .insert(0, moved);
         });

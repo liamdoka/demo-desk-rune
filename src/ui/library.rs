@@ -28,7 +28,7 @@ use uuid::Uuid;
 use crate::app::{AppError, AppState, ErrorKind, Selection};
 use crate::copy;
 use crate::domain::{
-    Section, SectionId, Song, SongId, Timestamp, format_timestamp, parse_timestamp,
+    LineId, SectionId, SectionView, Song, SongId, Timestamp, format_timestamp, parse_timestamp,
 };
 use crate::store::{MigrationReport, ScanProblem, SongSummary, Store, StoreError, SweepReport};
 use crate::theme::{self, metrics, space};
@@ -231,10 +231,11 @@ impl Library {
         // The outline is the loaded document's, and only while it is the selected song's.
         let doc = s.doc.song.as_ref().filter(|song| Some(song.id) == selected);
         if let Some(song) = doc {
+            let sections = song.sections();
             sidebar = sidebar
                 .child(chrome::hairline(k, scale).key("library-songs-rule"))
-                .child(sections_header(k, song.sections.len()));
-            for section in &song.sections {
+                .child(sections_header(k, sections.len()));
+            for section in &sections {
                 sidebar = sidebar.child(section_row(s, k, song.id, section));
             }
             sidebar = sidebar.child(add_section(k));
@@ -546,7 +547,7 @@ pub(crate) fn stage_section(s: &mut AppState, song: SongId, section: SectionId) 
     s.details.section = crate::ui::details::SectionDraft {
         section: Some(section),
         kind: target.kind,
-        title: TextEdit::new(target.title.clone()),
+        title: TextEdit::new(target.title.to_string()),
         title_edited: true,
     };
     crate::ui::details::request_delete_section(s)
@@ -565,8 +566,11 @@ pub fn focus_search(tx: &mut Tx) {
 fn draft_song(id: SongId, created_at: Timestamp) -> Song {
     let mut song = Song::new(id, copy::UNTITLED_SONG, created_at);
     // `Song::new` synthesizes the invariant section with the nil id; the store needs a real one.
-    song.sections.clear();
+    song.lines.clear();
     song.ensure_one_section_with(SectionId::new_v4());
+    if let Some(first) = song.lines.first_mut() {
+        first.id = LineId::new_v4();
+    }
     song
 }
 
@@ -576,7 +580,7 @@ fn summary_of(song: &Song) -> SongSummary {
         name: song.name.clone(),
         created_at: song.created_at.clone(),
         archived_at: song.archived_at.clone(),
-        section_count: song.sections.len(),
+        section_count: song.sections().len(),
         take_count: song.takes.len(),
     }
 }
@@ -774,12 +778,12 @@ fn song_row(library: &Library, k: &Kit, summary: &SongSummary, selected: Option<
         })
 }
 
-fn section_row(s: &AppState, k: &Kit, song: SongId, section: &Section) -> El {
+fn section_row(s: &AppState, k: &Kit, song: SongId, section: &SectionView<'_>) -> El {
     let id = section.id;
     let title = if section.title.trim().is_empty() {
         copy::UNTITLED_SECTION.to_owned()
     } else {
-        section.title.clone()
+        section.title.to_string()
     };
     SidebarRow::new(title)
         .avatar(
@@ -818,8 +822,7 @@ fn first_section(s: &AppState, song: SongId) -> Option<SectionId> {
         .song
         .as_ref()
         .filter(|doc| doc.id == song)
-        .and_then(|doc| doc.sections.first())
-        .map(|first| first.id)
+        .and_then(|doc| doc.sections().first().map(|first| first.id))
 }
 
 /// The row's overflow control: it opens the row's context menu, anchored at the button.
@@ -1082,9 +1085,9 @@ mod tests {
 
         // The document the row stands for carries the shipped defaults.
         let song = draft_song(created.id, "2026-12-08T09:00:00Z".to_owned());
-        assert_eq!(song.sections.len(), 1);
-        assert_eq!(song.sections[0].title, "Verse 1");
-        assert_ne!(song.sections[0].id, SectionId::nil(), "a real section id");
+        assert_eq!(song.sections().len(), 1);
+        assert_eq!(song.sections()[0].title, "Verse 1");
+        assert_ne!(song.sections()[0].id, SectionId::nil(), "a real section id");
         assert_eq!(song.bpm, Some(88));
         assert_eq!(song.time_signature.as_deref(), Some("4/4"));
 
@@ -1191,11 +1194,11 @@ mod tests {
             .unwrap_or_else(|| panic!("scene loads the fixture"));
         let rt = runtime(s);
 
-        for song in &doc.sections {
+        for section in doc.sections() {
             assert!(
-                rt.find(&format!("section-{}", song.id)).is_some(),
+                rt.find(&format!("section-{}", section.id)).is_some(),
                 "section {} is mounted",
-                song.title
+                section.title
             );
         }
         for key in [
@@ -1261,7 +1264,8 @@ mod tests {
         // Re-select the fixture song; its outline mounts, and a section click takes over.
         rt.click(&row_key(doc_song.id));
         assert_eq!(rt.state.selection, Selection::Song(doc_song.id));
-        let section = &doc_song.sections[2];
+        let sections = doc_song.sections();
+        let section = &sections[2];
         rt.click(&format!("section-{}", section.id));
         assert_eq!(
             rt.state.selection,
@@ -1368,7 +1372,7 @@ mod tests {
         let mut s = AppState::default();
         scene_library(&mut s);
         let song = s.doc.song.clone().unwrap_or_else(|| panic!("fixture"));
-        let section = song.sections[1].id;
+        let section = song.sections()[1].id;
         let mut rt = shell_runtime(s);
 
         let (x, y) = rt
@@ -1444,7 +1448,7 @@ mod tests {
         let mut s = AppState::default();
         scene_library(&mut s);
         let song = s.doc.song.clone().unwrap_or_else(|| panic!("fixture"));
-        let section = song.sections[1].id;
+        let section = song.sections()[1].id;
         s.library.menu = Some(RowMenu {
             menu: SECTION_MENU,
             target: RowTarget::Section {
@@ -1463,7 +1467,7 @@ mod tests {
         let mut s = AppState::default();
         scene_library(&mut s);
         let song = s.doc.song.clone().unwrap_or_else(|| panic!("fixture"));
-        let section = song.sections[1].id;
+        let section = song.sections()[1].id;
         s.library.menu = Some(RowMenu {
             menu: SECTION_MENU,
             target: RowTarget::Section {
@@ -1481,8 +1485,8 @@ mod tests {
             "Delete asks first"
         );
         assert_eq!(
-            rt.state.doc.song.as_ref().map(|doc| doc.sections.len()),
-            Some(song.sections.len()),
+            rt.state.doc.song.as_ref().map(|doc| doc.sections().len()),
+            Some(song.sections().len()),
             "nothing is deleted before the confirm"
         );
     }

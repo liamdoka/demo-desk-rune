@@ -10,7 +10,7 @@ use super::chords::{
     byte_to_utf16_offset, normalize_chords, rebase_chords, utf16_to_byte_offset,
     utf16_to_byte_offsets,
 };
-use super::document::{Chord, Line, SCHEMA, Section, SectionKind, Song, Take};
+use super::document::{Chord, Line, SCHEMA, SectionKind, SectionMark, Song, Take};
 use super::fixtures::{empty_song, long_song, small_song};
 use super::naming::{
     created_label, format_duration, format_timestamp, main_take, next_section_title,
@@ -78,21 +78,23 @@ fn section_kind_serializes_to_the_swift_raw_value() {
 #[test]
 fn ensure_one_section_seeds_verse_one() {
     let mut song = empty_song();
-    song.sections.clear();
+    song.lines.clear();
     song.ensure_one_section();
-    assert_eq!(song.sections.len(), 1);
-    assert_eq!(song.sections[0].kind, SectionKind::Verse);
-    assert_eq!(song.sections[0].title, "Verse 1");
-    assert!(song.sections[0].lines.is_empty());
+    assert_eq!(song.sections().len(), 1);
+    assert_eq!(song.lines.len(), 1);
+    let mark = song.lines[0].section.as_ref().expect("marked");
+    assert_eq!(mark.kind, SectionKind::Verse);
+    assert_eq!(mark.title, "Verse 1");
+    assert!(song.lines[0].lyrics.is_empty());
 }
 
 #[test]
 fn ensure_one_section_leaves_an_existing_document_alone() {
     let mut song = empty_song();
-    let id = song.sections[0].id;
+    let id = song.sections()[0].id;
     song.ensure_one_section();
-    assert_eq!(song.sections.len(), 1);
-    assert_eq!(song.sections[0].id, id);
+    assert_eq!(song.sections().len(), 1);
+    assert_eq!(song.sections()[0].id, id);
 }
 
 #[test]
@@ -103,8 +105,8 @@ fn new_song_starts_with_one_verse_and_the_shipped_defaults() {
         "2026-01-02T03:04:05Z".to_string(),
     );
     assert_eq!(song.schema, SCHEMA);
-    assert_eq!(song.sections.len(), 1);
-    assert_eq!(song.sections[0].title, "Verse 1");
+    assert_eq!(song.sections().len(), 1);
+    assert_eq!(song.sections()[0].title, "Verse 1");
     assert_eq!(song.bpm, Some(88));
     assert_eq!(song.time_signature.as_deref(), Some("4/4"));
 }
@@ -123,15 +125,13 @@ fn next_section_title_is_count_based() {
 #[test]
 fn next_section_title_reuses_a_number_after_a_delete() {
     let mut song = empty_song();
-    song.sections[0].title = "Verse 1".to_string();
-    song.sections.push(Section::new(
-        uuid::Uuid::from_u128(8),
-        SectionKind::Verse,
-        "Verse 2",
-    ));
+    song.add_section(
+        SectionMark::new(uuid::Uuid::from_u128(8), SectionKind::Verse, "Verse 2"),
+        uuid::Uuid::from_u128(9),
+    );
     assert_eq!(next_section_title(&song, SectionKind::Verse), "Verse 3");
 
-    let deleted = song.sections[1].id;
+    let deleted = song.sections()[1].id;
     assert!(song.delete_section(deleted));
     // Count-based, so the next Verse is "Verse 2" again (not max-based "Verse 3").
     assert_eq!(next_section_title(&song, SectionKind::Verse), "Verse 2");
@@ -261,13 +261,54 @@ fn trim_at_the_file_end_keeps_the_minimum_window() {
 #[test]
 fn export_has_section_headers_and_blank_lines_between_sections() {
     let song = empty_song();
-    assert_eq!(song.plain_text(false), "[Verse 1]\n");
+    // The marked empty line is a real (blank) lyric line, then the section separator.
+    assert_eq!(song.plain_text(false), "[Verse 1]\n\n");
 
     let song = small_song();
     let text = song.plain_text(false);
     assert!(text.starts_with("[Verse 1]\n"));
     assert!(text.contains("covered in silver,\n\n[Pre-Chorus]\n"));
     assert!(!text.contains("Notes"));
+}
+
+#[test]
+fn export_of_small_song_is_byte_identical_to_the_v1_container_output() {
+    let song = small_song();
+    assert_eq!(
+        song.plain_text(false),
+        "[Verse 1]\n\
+         Did you know when you came out,\n\
+         covered in silver,\n\
+         \n\
+         [Pre-Chorus]\n\
+         Half light, half light —\n\
+         \n\
+         [Chorus]\n\
+         And the room keeps its own time.\n\
+         Hold 👋 on\n\
+         \n\
+         [Bridge]\n\
+         e\u{301}very line\n"
+    );
+    assert_eq!(
+        song.plain_text(true),
+        "[Verse 1]\n\
+         Did you know when you came out,\n\
+         covered in silver,\n\
+         \n\
+         [Pre-Chorus]\n\
+         Half light, half light —\n\
+         \n\
+         [Chorus]\n\
+         And the room keeps its own time.\n\
+         Hold 👋 on\n\
+         \n\
+         [Bridge]\n\
+         e\u{301}very line\n\
+         \n\
+         Notes\n\
+         Capo 3. Let the last line hang."
+    );
 }
 
 #[test]
@@ -289,7 +330,8 @@ fn export_omits_blank_notes() {
 #[test]
 fn export_preserves_blank_lyric_lines() {
     let mut song = empty_song();
-    song.sections[0].lines = vec![Line::new(""), Line::new("word")];
+    song.lines[0].lyrics = String::new();
+    song.lines.push(Line::new("word"));
     assert_eq!(song.plain_text(false), "[Verse 1]\n\nword\n");
 }
 
@@ -308,6 +350,7 @@ fn normalize_chords_trims_clamps_sorts_and_dedupes_last_wins() {
     let mut line = Line {
         lyrics: "Hello".to_string(),
         chords: chords(&[(99, " G "), (0, "Am"), (1, "C"), (1, "D"), (2, "   ")]),
+        ..Line::default()
     };
     normalize_chords(&mut line);
     assert_eq!(
@@ -329,6 +372,7 @@ fn normalize_chords_keeps_offsets_on_utf8_boundaries() {
         // "Hi 👋" is 7 bytes; offset 4 lands inside the emoji.
         lyrics: "Hi 👋".to_string(),
         chords: chords(&[(4, "C"), (99, "G")]),
+        ..Line::default()
     };
     normalize_chords(&mut line);
     assert_eq!(line.chords.iter().map(|c| c.at).collect::<Vec<_>>(), [3, 7]);
@@ -342,6 +386,7 @@ fn normalize_chords_allows_the_end_offset() {
     let mut line = Line {
         lyrics: "abc".to_string(),
         chords: chords(&[(3, "C")]),
+        ..Line::default()
     };
     normalize_chords(&mut line);
     assert_eq!(line.chords, chords(&[(3, "C")]));
@@ -352,9 +397,9 @@ fn normalize_chords_allows_the_end_offset() {
 #[test]
 fn rename_section_rewrites_take_snapshots() {
     let mut song = small_song();
-    let verse = song.sections[0].id;
+    let verse = song.sections()[0].id;
     assert!(song.rename_section(verse, "  Verse One  "));
-    assert_eq!(song.sections[0].title, "Verse One");
+    assert_eq!(song.sections()[0].title, "Verse One");
     assert_eq!(song.takes[1].section_snapshot, "Verse One");
     assert_eq!(song.takes[0].section_snapshot, "Chorus");
 }
@@ -362,26 +407,26 @@ fn rename_section_rewrites_take_snapshots() {
 #[test]
 fn rename_section_refuses_a_blank_title() {
     let mut song = small_song();
-    let verse = song.sections[0].id;
+    let verse = song.sections()[0].id;
     assert!(!song.rename_section(verse, "   "));
-    assert_eq!(song.sections[0].title, "Verse 1");
+    assert_eq!(song.sections()[0].title, "Verse 1");
     assert_eq!(song.takes[1].section_snapshot, "Verse 1");
 }
 
 #[test]
 fn delete_section_refuses_the_last_section() {
     let mut song = empty_song();
-    let only = song.sections[0].id;
+    let only = song.sections()[0].id;
     assert!(!song.delete_section(only));
-    assert_eq!(song.sections.len(), 1);
+    assert_eq!(song.sections().len(), 1);
 }
 
 #[test]
 fn delete_section_nulls_take_anchors_and_keeps_snapshots() {
     let mut song = small_song();
-    let chorus = song.sections[2].id;
+    let chorus = song.sections()[2].id;
     assert!(song.delete_section(chorus));
-    assert_eq!(song.sections.len(), 3);
+    assert_eq!(song.sections().len(), 3);
     assert_eq!(song.takes[0].section, None);
     assert_eq!(song.takes[0].section_snapshot, "Chorus");
     assert_eq!(song.takes[0].display_name(), "Chorus (take 1)");
@@ -444,7 +489,7 @@ fn golden_json_round_trips_identically() {
 }
 
 /// Written once, read forever: field names and order are part of the on-disk contract.
-const GOLDEN_SONG_JSON: &str = r#"{"schema":1,"id":"00000000-0000-0000-0000-00000000e0e0","name":"Golden","created_at":"2026-01-02T03:04:05Z","archived_at":null,"bpm":88,"key":"C","capo":null,"time_signature":"4/4","notes":"","main_take":null,"sections":[{"id":"00000000-0000-0000-0000-00000000e0e1","kind":"Verse","title":"Verse 1","lines":[{"lyrics":"Hi 👋","chords":[{"at":3,"name":"C"}]}]}],"takes":[]}"#;
+const GOLDEN_SONG_JSON: &str = r#"{"schema":2,"id":"00000000-0000-0000-0000-00000000e0e0","name":"Golden","created_at":"2026-01-02T03:04:05Z","archived_at":null,"bpm":88,"key":"C","capo":null,"time_signature":"4/4","notes":"","main_take":null,"lines":[{"id":"00000000-0000-0000-0000-00000000e0e2","lyrics":"Hi 👋","chords":[{"at":3,"name":"C"}],"section":{"id":"00000000-0000-0000-0000-00000000e0e1","kind":"Verse","title":"Verse 1"}}],"takes":[]}"#;
 
 #[test]
 fn golden_json_fixture_matches_byte_for_byte() {
@@ -468,7 +513,7 @@ fn song_json_ignores_unknown_fields() {
     let Ok(song) = serde_json::from_value::<Song>(value) else {
         panic!("unknown fields must be ignored");
     };
-    assert_eq!(song.sections.len(), 4);
+    assert_eq!(song.sections().len(), 4);
     assert_eq!(song.schema, SCHEMA);
 }
 
@@ -659,18 +704,160 @@ fn fixtures_have_fixed_ids_and_timestamps() {
     assert_eq!(empty_song(), empty_song());
     assert_eq!(small_song(), small_song());
     assert_eq!(small_song().id, small_song().id);
-    assert_eq!(small_song().sections.len(), 4);
+    assert_eq!(small_song().sections().len(), 4);
     assert_eq!(small_song().takes.len(), 2);
 }
 
 #[test]
 fn long_song_has_two_thousand_lines() {
     let song = long_song();
-    let lines: usize = song
-        .sections
+    assert_eq!(song.lines.len(), 2_000);
+    assert_eq!(song.sections().len(), 50);
+    let marks: Vec<usize> = song
+        .lines
         .iter()
-        .map(|section| section.lines.len())
-        .sum();
-    assert_eq!(lines, 2_000);
-    assert_eq!(song.sections.len(), 50);
+        .enumerate()
+        .filter(|(_, line)| line.section.is_some())
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(marks.len(), 50);
+    assert!(marks.iter().enumerate().all(|(n, at)| *at == n * 40));
+    let line_ids: std::collections::HashSet<_> = song.lines.iter().map(|line| line.id).collect();
+    assert_eq!(line_ids.len(), 2_000, "every line id is unique");
+}
+
+// --- flat section marks (schema v2) ------------------------------------------
+
+#[test]
+fn section_marks_define_ranges_over_flat_lines() {
+    let song = small_song();
+    let sections = song.sections();
+    assert_eq!(sections.len(), 4);
+    let ranges: Vec<(usize, usize)> = sections.iter().map(|s| (s.start, s.end)).collect();
+    assert_eq!(ranges, [(0, 2), (2, 3), (3, 5), (5, 6)]);
+    assert_eq!(sections[1].kind, SectionKind::PreChorus);
+    assert_eq!(sections[1].title, "Pre-Chorus");
+    assert_eq!(sections[2].lines.len(), 2);
+    // Marks sit on exactly the first line of each section.
+    let marked: Vec<usize> = song
+        .lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.section.is_some())
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(marked, [0, 2, 3, 5]);
+    assert_eq!(song.section_of_line(4), Some(sections[2].id));
+    assert_eq!(song.section_at(0).expect("verse").title, "Verse 1");
+    assert_eq!(song.section(sections[3].id).expect("bridge").start, 5);
+    assert_eq!(song.section_at(99), None);
+}
+
+#[test]
+fn ensure_one_section_marks_line_zero_when_no_mark_exists() {
+    let mut song = empty_song();
+    song.lines = vec![Line::new("orphan a"), Line::new("orphan b")];
+    let id = uuid::Uuid::from_u128(42);
+    song.ensure_one_section_with(id);
+    let mark = song.lines[0].section.as_ref().expect("line 0 marked");
+    assert_eq!(mark.id, id);
+    assert_eq!(mark.title, "Verse 1");
+    assert_eq!(song.sections().len(), 1);
+    assert_eq!(song.sections()[0].lines.len(), 2);
+}
+
+#[test]
+fn ensure_one_section_moves_the_earliest_mark_to_line_zero() {
+    let mut song = empty_song();
+    song.lines = vec![
+        Line::new("unmarked head"),
+        Line {
+            lyrics: "chorus line".to_string(),
+            section: Some(SectionMark::new(
+                uuid::Uuid::from_u128(43),
+                SectionKind::Chorus,
+                "Chorus",
+            )),
+            ..Line::default()
+        },
+    ];
+    song.ensure_one_section();
+    assert_eq!(song.sections().len(), 1);
+    let mark = song.lines[0].section.as_ref().expect("mark moved");
+    assert_eq!(mark.kind, SectionKind::Chorus);
+    assert!(song.lines[1].section.is_none());
+}
+
+#[test]
+fn add_section_appends_a_marked_empty_line() {
+    let mut song = empty_song();
+    let at = song.add_section(
+        SectionMark::new(uuid::Uuid::from_u128(50), SectionKind::Chorus, "Chorus 1"),
+        uuid::Uuid::from_u128(51),
+    );
+    assert_eq!(at, 1);
+    assert_eq!(song.sections().len(), 2);
+    assert_eq!(song.lines[at].lyrics, "");
+    assert_eq!(song.lines[at].id, uuid::Uuid::from_u128(51));
+    assert_eq!(song.section_at(at).expect("new").title, "Chorus 1");
+}
+
+#[test]
+fn add_section_after_inserts_at_the_end_of_the_named_section() {
+    let mut song = small_song();
+    let verse = song.sections()[0].id;
+    let at = song
+        .add_section_after(
+            verse,
+            SectionMark::new(uuid::Uuid::from_u128(60), SectionKind::Bridge, "Bridge 1"),
+            uuid::Uuid::from_u128(61),
+        )
+        .expect("verse exists");
+    assert_eq!(at, 2, "inserted after the verse range, before Pre-Chorus");
+    assert!(song.lines[at].section.is_some());
+    assert_eq!(song.section_at(2).expect("new").title, "Bridge 1");
+    assert_eq!(song.section_at(3).expect("pre").title, "Pre-Chorus");
+}
+
+#[test]
+fn set_section_kind_updates_the_mark_only() {
+    let mut song = small_song();
+    let verse = song.sections()[0].id;
+    assert!(song.set_section_kind(verse, SectionKind::Intro));
+    assert_eq!(song.sections()[0].kind, SectionKind::Intro);
+    assert_eq!(song.sections()[0].title, "Verse 1");
+    assert_eq!(
+        song.takes[1].section_snapshot, "Verse 1",
+        "kind changes rewrite no take snapshot"
+    );
+    assert!(!song.set_section_kind(uuid::Uuid::from_u128(999), SectionKind::Intro));
+}
+
+#[test]
+fn delete_first_section_leaves_the_next_mark_on_line_zero() {
+    let mut song = small_song();
+    let verse = song.sections()[0].id;
+    assert!(song.delete_section(verse));
+    assert_eq!(song.lines.len(), 4);
+    assert_eq!(song.sections().len(), 3);
+    assert_eq!(song.sections()[0].title, "Pre-Chorus");
+    assert_eq!(song.lines[0].lyrics, "Half light, half light —");
+    assert!(song.lines[0].section.is_some());
+    // The take anchored to Verse loses its anchor but keeps its snapshot.
+    assert_eq!(song.takes[1].section, None);
+    assert_eq!(song.takes[1].section_snapshot, "Verse 1");
+}
+
+#[test]
+fn is_empty_and_normalize_iterate_flat_lines() {
+    assert!(empty_song().is_empty());
+    let mut song = small_song();
+    assert!(!song.is_empty());
+    song.lines[4].chords = vec![Chord::new(999, " G "), Chord::new(0, "Am")];
+    song.normalize();
+    assert_eq!(
+        song.lines[4].chords,
+        vec![Chord::new(0, "Am"), Chord::new(12, "G")],
+        "chords on later flat lines normalize in place"
+    );
 }

@@ -203,15 +203,12 @@ pub fn set_chord(s: &mut AppState, line: usize, at: u32, name: &str) -> bool {
     let Some(rel) = clamp_rel(&lyrics, at) else {
         return false;
     };
-    let Some(section) = s
+    let Some(target) = s
         .doc
         .song
         .as_mut()
-        .and_then(|song| song.sections.get_mut(slot.section))
+        .and_then(|song| song.lines.get_mut(slot.line))
     else {
-        return false;
-    };
-    let Some(target) = section.lines.get_mut(slot.local) else {
         return false;
     };
     let before = target
@@ -254,15 +251,12 @@ pub fn clear_chord(s: &mut AppState, line: usize, at: u32) -> bool {
     let Some(rel) = clamp_rel(&lyrics, at) else {
         return false;
     };
-    let Some(section) = s
+    let Some(target) = s
         .doc
         .song
         .as_mut()
-        .and_then(|song| song.sections.get_mut(slot.section))
+        .and_then(|song| song.lines.get_mut(slot.line))
     else {
-        return false;
-    };
-    let Some(target) = section.lines.get_mut(slot.local) else {
         return false;
     };
     let Some(position) = target
@@ -301,12 +295,11 @@ pub fn clear_under_caret(s: &mut AppState, caret: usize) -> Option<usize> {
     while rel > 0 && !lyrics.is_char_boundary(rel) {
         rel -= 1;
     }
-    let section = s
+    let target = s
         .doc
         .song
         .as_ref()
-        .and_then(|song| song.sections.get(slot.section))?;
-    let target = section.lines.get(slot.local)?;
+        .and_then(|song| song.lines.get(slot.line))?;
     if target.chords.iter().any(|chord| chord.at as usize == rel) {
         return clear_chord(s, line, rel as u32).then_some(line);
     }
@@ -371,8 +364,7 @@ pub fn move_chord(
         .doc
         .song
         .as_ref()
-        .and_then(|song| song.sections.get(from_slot.section))
-        .and_then(|section| section.lines.get(from_slot.local))
+        .and_then(|song| song.lines.get(from_slot.line))
         .and_then(|line| {
             line.chords
                 .iter()
@@ -385,8 +377,7 @@ pub fn move_chord(
         .doc
         .song
         .as_ref()
-        .and_then(|song| song.sections.get(from_slot.section))
-        .and_then(|section| section.lines.get(from_slot.local))
+        .and_then(|song| song.lines.get(from_slot.line))
         .and_then(|line| line.chords.get(source_index))
         .map(|chord| chord.name.clone());
     let Some(name) = name else {
@@ -402,12 +393,11 @@ pub fn move_chord(
     }
 
     if from_line == to_line {
-        if let Some(section) = s
+        if let Some(line) = s
             .doc
             .song
             .as_mut()
-            .and_then(|song| song.sections.get_mut(from_slot.section))
-            && let Some(line) = section.lines.get_mut(from_slot.local)
+            .and_then(|song| song.lines.get_mut(from_slot.line))
         {
             line.chords.remove(source_index);
             line.chords.push(Chord::new(to_rel as u32, name.clone()));
@@ -415,23 +405,21 @@ pub fn move_chord(
         }
     } else {
         let mut removed = None;
-        if let Some(section) = s
+        if let Some(line) = s
             .doc
             .song
             .as_mut()
-            .and_then(|song| song.sections.get_mut(from_slot.section))
-            && let Some(line) = section.lines.get_mut(from_slot.local)
+            .and_then(|song| song.lines.get_mut(from_slot.line))
             && source_index < line.chords.len()
         {
             removed = Some(line.chords.remove(source_index));
         }
         if let Some(chord) = removed
-            && let Some(section) = s
+            && let Some(line) = s
                 .doc
                 .song
                 .as_mut()
-                .and_then(|song| song.sections.get_mut(to_slot.section))
-            && let Some(line) = section.lines.get_mut(to_slot.local)
+                .and_then(|song| song.lines.get_mut(to_slot.line))
         {
             line.chords.push(Chord::new(to_rel as u32, chord.name));
             line.chords.sort_by_key(|chord| chord.at);
@@ -454,8 +442,7 @@ pub fn move_chord(
         .doc
         .song
         .as_ref()
-        .and_then(|song| song.sections.get(to_slot.section))
-        .and_then(|section| section.lines.get(to_slot.local))
+        .and_then(|song| song.lines.get(to_slot.line))
         .and_then(|line| {
             line.chords
                 .iter()
@@ -483,8 +470,7 @@ pub fn nudge(s: &mut AppState, line: usize, index: usize, delta: isize, tx: &mut
         .doc
         .song
         .as_ref()
-        .and_then(|song| song.sections.get(slot.section))
-        .and_then(|section| section.lines.get(slot.local))
+        .and_then(|song| song.lines.get(slot.line))
         .and_then(|line| line.chords.get(index))
         .map(|chord| chord.at)
     else {
@@ -592,15 +578,12 @@ fn set_without_log(s: &mut AppState, line: usize, at: u32, name: &str) -> bool {
     let Some(slot) = lane::slot_for(s, line) else {
         return false;
     };
-    let Some(section) = s
+    let Some(target) = s
         .doc
         .song
         .as_mut()
-        .and_then(|song| song.sections.get_mut(slot.section))
+        .and_then(|song| song.lines.get_mut(slot.line))
     else {
-        return false;
-    };
-    let Some(target) = section.lines.get_mut(slot.local) else {
         return false;
     };
     target.chords.retain(|chord| chord.at != at);
@@ -611,8 +594,7 @@ fn set_without_log(s: &mut AppState, line: usize, at: u32, name: &str) -> bool {
 
 fn remove_without_log(s: &mut AppState, line: usize, at: u32) -> Option<String> {
     let slot = lane::slot_for(s, line)?;
-    let section = s.doc.song.as_mut()?.sections.get_mut(slot.section)?;
-    let target = section.lines.get_mut(slot.local)?;
+    let target = s.doc.song.as_mut()?.lines.get_mut(slot.line)?;
     let index = target.chords.iter().position(|chord| chord.at == at)?;
     Some(target.chords.remove(index).name)
 }
@@ -635,8 +617,7 @@ fn move_without_log(
         .doc
         .song
         .as_mut()
-        .and_then(|song| song.sections.get_mut(from_slot.section))
-        .and_then(|section| section.lines.get_mut(from_slot.local))
+        .and_then(|song| song.lines.get_mut(from_slot.line))
         .and_then(|line| {
             let index = line.chords.iter().position(|chord| chord.at == from_at)?;
             Some(line.chords.remove(index))
@@ -644,12 +625,11 @@ fn move_without_log(
     if removed.is_none() {
         return false;
     }
-    if let Some(section) = s
+    if let Some(line) = s
         .doc
         .song
         .as_mut()
-        .and_then(|song| song.sections.get_mut(to_slot.section))
-        && let Some(line) = section.lines.get_mut(to_slot.local)
+        .and_then(|song| song.lines.get_mut(to_slot.line))
     {
         line.chords.retain(|chord| chord.at != to_at);
         line.chords.push(Chord::new(to_at, name));
@@ -701,8 +681,7 @@ pub fn begin_edit(s: &mut AppState, line: usize, index: usize, initial: Option<&
         .doc
         .song
         .as_ref()
-        .and_then(|song| song.sections.get(lane::section_of_paragraph(s, line)?))
-        .and_then(|section| section.lines.get(lane::local_of_paragraph(s, line)?))
+        .and_then(|song| song.lines.get(line))
         .and_then(|line| line.chords.get(index))
     else {
         return;
@@ -867,8 +846,7 @@ pub(super) fn apply_popover(s: &mut AppState, tx: &mut Tx) -> bool {
             .doc
             .song
             .as_ref()
-            .and_then(|song| song.sections.get(lane::section_of_paragraph(s, line)?))
-            .and_then(|section| section.lines.get(lane::local_of_paragraph(s, line)?))
+            .and_then(|song| song.lines.get(line))
             .and_then(|line| line.chords.get(index))
             .map(|chord| chord.at)
             .is_some_and(|at| set_chord(s, line, at, &name)),
@@ -896,8 +874,7 @@ pub(super) fn clear_popover(s: &mut AppState, tx: &mut Tx) {
             .doc
             .song
             .as_ref()
-            .and_then(|song| song.sections.get(lane::section_of_paragraph(s, line)?))
-            .and_then(|section| section.lines.get(lane::local_of_paragraph(s, line)?))
+            .and_then(|song| song.lines.get(line))
             .and_then(|line| line.chords.get(index))
             .map(|chord| chord.at)
             .is_some_and(|at| clear_chord(s, line, at)),
@@ -916,15 +893,13 @@ pub fn chord_names(s: &AppState) -> Vec<String> {
     let Some(song) = s.doc.song.as_ref() else {
         return names;
     };
-    for section in &song.sections {
-        for line in &section.lines {
-            for chord in &line.chords {
-                if !names
-                    .iter()
-                    .any(|name| name.eq_ignore_ascii_case(&chord.name))
-                {
-                    names.push(chord.name.clone());
-                }
+    for line in &song.lines {
+        for chord in &line.chords {
+            if !names
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(&chord.name))
+            {
+                names.push(chord.name.clone());
             }
         }
     }
@@ -975,8 +950,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 .doc
                 .song
                 .as_ref()
-                .and_then(|song| song.sections.get(lane::section_of_paragraph(s, line)?))
-                .and_then(|section| section.lines.get(lane::local_of_paragraph(s, line)?))
+                .and_then(|song| song.lines.get(line))
                 .and_then(|line| line.chords.get(index))
                 .map(|chord| chord.at);
             let Some(at) = at else {
@@ -1037,8 +1011,7 @@ pub fn scene_chords_drag(s: &mut AppState) {
         .doc
         .song
         .as_ref()
-        .and_then(|song| song.sections.first())
-        .and_then(|section| section.lines.first())
+        .and_then(|song| song.lines.first())
         .and_then(|line| line.chords.get(index))
         .map(|chord| chord.name.clone())
         .unwrap_or_else(|| "Amaj7".to_string());

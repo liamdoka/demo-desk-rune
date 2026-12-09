@@ -5,7 +5,7 @@
 
 use uuid::Uuid;
 
-use super::document::{Chord, Line, SCHEMA, Section, SectionKind, Song, SongId, Take, TakeId};
+use super::document::{Chord, Line, SCHEMA, SectionKind, SectionMark, Song, SongId, Take, TakeId};
 
 fn id(value: u128) -> Uuid {
     Uuid::from_u128(value)
@@ -14,7 +14,24 @@ fn id(value: u128) -> Uuid {
 const EMPTY_CREATED: &str = "2026-01-02T03:04:05Z";
 const SMALL_CREATED: &str = "2026-11-30T12:16:07Z";
 
-/// One `Verse 1` section, no lyrics, no takes.
+fn mark(section: u128, kind: SectionKind, title: &str) -> SectionMark {
+    SectionMark {
+        id: id(section),
+        kind,
+        title: title.to_string(),
+    }
+}
+
+fn line(line_id: u128, lyrics: &str, chords: Vec<Chord>, section: Option<SectionMark>) -> Line {
+    Line {
+        id: id(line_id),
+        lyrics: lyrics.to_string(),
+        chords,
+        section,
+    }
+}
+
+/// One `Verse 1` section, no lyrics, no takes: a single marked empty line.
 pub fn empty_song() -> Song {
     Song {
         schema: SCHEMA,
@@ -28,12 +45,12 @@ pub fn empty_song() -> Song {
         time_signature: Some("4/4".to_string()),
         notes: String::new(),
         main_take: None,
-        sections: vec![Section {
-            id: id(0x0000_0000_0000_00e1),
-            kind: SectionKind::Verse,
-            title: "Verse 1".to_string(),
-            lines: Vec::new(),
-        }],
+        lines: vec![line(
+            0x0000_0000_0000_00e2,
+            "",
+            Vec::new(),
+            Some(mark(0x0000_0000_0000_00e1, SectionKind::Verse, "Verse 1")),
+        )],
         takes: Vec::new(),
     }
 }
@@ -60,54 +77,61 @@ pub fn small_song() -> Song {
         time_signature: Some("4/4".to_string()),
         notes: "Capo 3. Let the last line hang.".to_string(),
         main_take: Some(take_two),
-        sections: vec![
-            Section {
-                id: verse,
-                kind: SectionKind::Verse,
-                title: "Verse 1".to_string(),
-                lines: vec![
-                    Line {
-                        lyrics: "Did you know when you came out,".to_string(),
-                        chords: vec![Chord::new(0, "E/B"), Chord::new(11, "Amaj7")],
-                    },
-                    Line::new("covered in silver,"),
-                ],
-            },
-            Section {
-                id: pre_chorus,
-                kind: SectionKind::PreChorus,
-                title: "Pre-Chorus".to_string(),
-                lines: vec![Line {
-                    lyrics: "Half light, half light —".to_string(),
-                    chords: vec![Chord::new(0, "C#m7")],
-                }],
-            },
-            Section {
-                id: chorus,
-                kind: SectionKind::Chorus,
-                title: "Chorus".to_string(),
-                lines: vec![
-                    Line {
-                        lyrics: "And the room keeps its own time.".to_string(),
-                        chords: vec![Chord::new(4, "A"), Chord::new(24, "E")],
-                    },
-                    Line {
-                        // "Hold " (5 bytes) + 👋 (4 bytes) + " on".
-                        lyrics: "Hold 👋 on".to_string(),
-                        chords: vec![Chord::new(9, "Bm"), Chord::new(10, "E")],
-                    },
-                ],
-            },
-            Section {
-                id: bridge,
-                kind: SectionKind::Bridge,
-                title: "Bridge".to_string(),
-                lines: vec![Line {
-                    // "e" + combining acute (2 bytes) + "very line".
-                    lyrics: "e\u{301}very line".to_string(),
-                    chords: vec![Chord::new(3, "Em")],
-                }],
-            },
+        lines: vec![
+            line(
+                0x0000_0000_0000_00a5,
+                "Did you know when you came out,",
+                vec![Chord::new(0, "E/B"), Chord::new(11, "Amaj7")],
+                Some(SectionMark {
+                    id: verse,
+                    kind: SectionKind::Verse,
+                    title: "Verse 1".to_string(),
+                }),
+            ),
+            line(
+                0x0000_0000_0000_00a6,
+                "covered in silver,",
+                Vec::new(),
+                None,
+            ),
+            line(
+                0x0000_0000_0000_00a7,
+                "Half light, half light —",
+                vec![Chord::new(0, "C#m7")],
+                Some(SectionMark {
+                    id: pre_chorus,
+                    kind: SectionKind::PreChorus,
+                    title: "Pre-Chorus".to_string(),
+                }),
+            ),
+            line(
+                0x0000_0000_0000_00a8,
+                "And the room keeps its own time.",
+                vec![Chord::new(4, "A"), Chord::new(24, "E")],
+                Some(SectionMark {
+                    id: chorus,
+                    kind: SectionKind::Chorus,
+                    title: "Chorus".to_string(),
+                }),
+            ),
+            line(
+                0x0000_0000_0000_00a9,
+                // "Hold " (5 bytes) + 👋 (4 bytes) + " on".
+                "Hold 👋 on",
+                vec![Chord::new(9, "Bm"), Chord::new(10, "E")],
+                None,
+            ),
+            line(
+                0x0000_0000_0000_00aa,
+                // "e" + combining acute (2 bytes) + "very line".
+                "e\u{301}very line",
+                vec![Chord::new(3, "Em")],
+                Some(SectionMark {
+                    id: bridge,
+                    kind: SectionKind::Bridge,
+                    title: "Bridge".to_string(),
+                }),
+            ),
         ],
         takes: vec![
             Take {
@@ -141,7 +165,7 @@ pub fn long_song() -> Song {
     const SECTION_COUNT: usize = 50;
     const LINES_PER_SECTION: usize = 40;
 
-    let mut sections = Vec::with_capacity(SECTION_COUNT);
+    let mut lines = Vec::with_capacity(SECTION_COUNT * LINES_PER_SECTION);
     for section_index in 0..SECTION_COUNT {
         let kind = if section_index % 4 == 2 {
             SectionKind::Chorus
@@ -153,24 +177,28 @@ pub fn long_song() -> Song {
         } else {
             format!("Verse {}", section_index / 4 + 1)
         };
-        let mut section = Section::new(
-            id(0x0000_0000_0001_0000 + section_index as u128),
+        let section_mark = SectionMark {
+            id: id(0x0000_0000_0001_0000 + section_index as u128),
             kind,
             title,
-        );
-        section.lines = (0..LINES_PER_SECTION)
-            .map(|line_index| {
-                let number = section_index * LINES_PER_SECTION + line_index;
-                let mut line = Line::new(format!(
-                    "Line {number} — hold the low end, let the chorus breathe"
-                ));
-                if number.is_multiple_of(7) {
-                    line.chords.push(Chord::new(0, "Em"));
-                }
-                line
-            })
-            .collect();
-        sections.push(section);
+        };
+        for line_index in 0..LINES_PER_SECTION {
+            let number = section_index * LINES_PER_SECTION + line_index;
+            let mut flat = Line {
+                id: id(0x0000_0000_0002_0000 + number as u128),
+                lyrics: format!("Line {number} — hold the low end, let the chorus breathe"),
+                chords: Vec::new(),
+                section: if line_index == 0 {
+                    Some(section_mark.clone())
+                } else {
+                    None
+                },
+            };
+            if number.is_multiple_of(7) {
+                flat.chords.push(Chord::new(0, "Em"));
+            }
+            lines.push(flat);
+        }
     }
 
     Song {
@@ -185,7 +213,7 @@ pub fn long_song() -> Song {
         time_signature: Some("6/8".to_string()),
         notes: String::new(),
         main_take: None,
-        sections,
+        lines,
         takes: Vec::new(),
     }
 }

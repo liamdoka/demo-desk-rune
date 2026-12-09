@@ -12,7 +12,12 @@ use super::document::{SectionKind, Song, Take, Timestamp};
 
 /// Section title for a new section of `kind`: `count(sections of kind) + 1`.
 pub fn next_section_title(song: &Song, kind: SectionKind) -> String {
-    let count = song.sections.iter().filter(|s| s.kind == kind).count() + 1;
+    let count = song
+        .sections()
+        .iter()
+        .filter(|section| section.kind == kind)
+        .count()
+        + 1;
     format!("{} {count}", kind.display_name())
 }
 

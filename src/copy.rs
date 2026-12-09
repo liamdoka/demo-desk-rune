@@ -36,6 +36,8 @@ pub const MISSING_AUDIO_HINT: &str = "The recording is not where this take expec
 pub const LIBRARY_LOAD_FAILED: &str = "The library didn't fully load";
 pub const RETRY: &str = "Retry";
 
+pub const SECTION_BOUNDARY_HINT: &str = "Sections meet here; add or remove a section instead.";
+
 pub const UNTITLED_SONG: &str = "Untitled Song";
 pub const UNTITLED_SECTION: &str = "Untitled";
 pub const NOTES_HEADING: &str = "Notes";
