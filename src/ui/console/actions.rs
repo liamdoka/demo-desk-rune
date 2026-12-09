@@ -21,6 +21,7 @@ use super::{apply, handle, metronome};
 /// The wake that keeps `poll` running while a take plays. Keyed so stopping playback can
 /// cancel the last deadline instead of letting one stale tick fire.
 pub(super) const PLAYBACK_WAKE: WakeKey = WakeKey::new(0x4445_4D4F_504C_4159);
+const CAPTURE_WAKE: WakeKey = WakeKey::new(0x4445_4D4F_5245_4321);
 
 /// Per-frame work the console owns: poll capture (which advances the live trace and returns the
 /// elapsed clock), catch a backend interruption, and poll the one player.
@@ -29,12 +30,17 @@ pub(super) const PLAYBACK_WAKE: WakeKey = WakeKey::new(0x4445_4D4F_504C_4159);
 /// (backend failure, playback ended); the timecode and waveform update through `Live` handles and
 /// deliberately do not rebuild the view.
 pub fn poll(s: &mut AppState, _now: f64) -> bool {
+    #[allow(unused_mut)]
+    let mut changed = false;
+    #[cfg(test)]
+    {
+        changed |= super::jobs::poll(s);
+    }
     let recording = matches!(s.console.capture, Capture::Recording { .. });
 
     // The player is independent of capture; poll it unless a live take owns the console clock.
-    let mut changed = false;
     if !recording && s.audio.playback.is_active() {
-        changed = s.audio.playback.poll();
+        changed |= s.audio.playback.poll();
         s.console
             .elapsed_text
             .set(super::view::clock(s.audio.playback.elapsed()));
@@ -60,15 +66,19 @@ pub fn poll(s: &mut AppState, _now: f64) -> bool {
                     },
                 );
         }
-        CaptureState::Failed(message) => {
-            let (error, interrupted) = super::machine::app_error(&CaptureError::Failed(message));
+        CaptureState::Failed(failure) => {
+            let (error, interrupted) = super::machine::app_error(&failure);
             return changed
                 | handle(
                     s,
-                    Event::Failed {
-                        attempt,
-                        error,
-                        interrupted,
+                    if matches!(failure, CaptureError::Write { .. }) {
+                        Event::WriterFailed { attempt, error }
+                    } else {
+                        Event::Failed {
+                            attempt,
+                            error,
+                            interrupted,
+                        }
                     },
                 );
         }
@@ -84,6 +94,12 @@ pub fn poll(s: &mut AppState, _now: f64) -> bool {
 /// U10's `ui::save::app_poll` in one frame callback).
 pub fn app_poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let changed = poll(s, now);
+    if s.console.capture.is_recording() {
+        // Writer faults may arrive when no input or animation is requesting frames.
+        tx.wake_after_key(CAPTURE_WAKE, std::time::Duration::from_millis(50));
+    } else {
+        tx.cancel_wake(CAPTURE_WAKE);
+    }
     // Keep one 250 ms tick armed only while a take is actually advancing. Polling observes
     // `Ended`/`DeviceLost` and advances the live playhead; paused or idle playback needs no
     // tick, so the last deadline is cancelled and the loop can rest.
@@ -119,7 +135,10 @@ pub fn start_recording(s: &mut AppState) {
         _ => {}
     }
     // While a switch is pending, the sheet still holds the outgoing song.
-    if s.doc.pending_song.is_some() || s.library.archive_write.is_some() {
+    if s.doc.pending_song.is_some()
+        || s.library.archive_write.is_some()
+        || !s.audio.capture.available()
+    {
         return;
     }
     let now = format_timestamp(time::OffsetDateTime::now_utc());
@@ -161,7 +180,7 @@ pub fn stop_recording(s: &mut AppState) {
 /// Tell assistive technology what the record key just did, if anything. Called by the key's own
 /// press handler and by ⌘R, so both routes announce once.
 pub fn announce_capture(s: &AppState, tx: &mut Tx) {
-    if s.doc.pending_song.is_some() {
+    if s.doc.pending_song.is_some() || (s.handle.is_some() && !rune::is_headless()) {
         return;
     }
     if s.console.capture.is_recording() {
@@ -255,24 +274,82 @@ pub fn open_review(s: &mut AppState, take_id: TakeId) {
 /// user-facing kind; a started take also becomes the console's selection so the strip's transport
 /// keeps playing it.
 pub fn play_take(s: &mut AppState, take_id: TakeId) {
-    let Some((path, trim)) = take_path_and_trim(s, take_id) else {
+    if s.doc.pending_song.is_some() || s.console.capture.attempt().is_some() {
+        return;
+    }
+    let Some(song) = s.doc.song.as_ref() else {
         return;
     };
-    // TODO(U15): audition decodes the clip synchronously inside `Playback`; move it to a worker
-    // once U06 can hand a pre-decoded `AudioClip` to the player. The menu deliberately does not
-    // call this from `view`, only from its press handler.
-    match s.audio.playback.audition(&path, trim) {
+    let Some(take) = song.takes.iter().find(|take| take.id == take_id) else {
+        return;
+    };
+    let song_id = song.id;
+    let file = take.file.clone();
+    let trim = (take.trim_start, take.playback_end());
+    let load_attempt = s.doc.load_attempt;
+    let Some(store) = s.console.store() else {
+        return;
+    };
+    let path = store.take_path(song_id, &file);
+
+    let Some(app) = s.handle.clone() else {
+        #[cfg(test)]
+        {
+            let result = s.audio.playback.audition(&path, trim);
+            report_audition(s, take_id, result);
+        }
+        return;
+    };
+    let (request, silent, old_player) = s.audio.playback.begin_audition(trim);
+    let spawned = rune::task::spawn("audition", move || {
+        drop(old_player);
+        let prepared = Playback::prepare(&path, trim, silent);
+        app.update_if(move |s, _| {
+            if !s.audio.playback.is_loading(request)
+                || s.doc.load_attempt != load_attempt
+                || !s.doc.song.as_ref().is_some_and(|song| {
+                    song.id == song_id
+                        && song.takes.iter().any(|take| {
+                            take.id == take_id
+                                && take.file == file
+                                && (take.trim_start, take.playback_end()) == trim
+                        })
+                })
+            {
+                // A paused, unclaimed output can still need native teardown.
+                if let Ok(player) = prepared {
+                    let _ = rune::task::spawn("discard-audition", move || drop(player));
+                }
+                return false;
+            }
+            s.audio.playback.set_waker(std::sync::Arc::new({
+                let app = s.handle.clone();
+                move || {
+                    if let Some(app) = &app {
+                        app.wake();
+                    }
+                }
+            }));
+            let result = s.audio.playback.finish_audition(request, prepared);
+            report_audition(s, take_id, result);
+            true
+        });
+    });
+    if let Err(error) = spawned {
+        let result = s
+            .audio
+            .playback
+            .finish_audition(request, Err(PlaybackError::Open(error.to_string())));
+        report_audition(s, take_id, result);
+    }
+}
+
+fn report_audition(s: &mut AppState, take_id: TakeId, result: Result<(), PlaybackError>) {
+    match result {
         Ok(()) => {
             s.console.selected_take = Some(take_id);
             if matches!(&s.error, Some(error) if error.kind == ErrorKind::NothingToPlay) {
                 s.error = None;
-            }
-            // Device changes and `Ended` are delivered from the audio thread; waking the app
-            // here means `poll` runs even when no frame is otherwise requested.
-            if let Some(handle) = s.handle.clone() {
-                s.audio
-                    .playback
-                    .set_waker(std::sync::Arc::new(move || handle.wake()));
             }
         }
         Err(error) => {

@@ -157,9 +157,11 @@ impl Inner {
 
 /// The growing peak history and its publication revision.
 ///
-/// Fed from the capture callback or a poll; read by the canvas. Every method takes `&self`
+/// Fed by the capture **drain worker** or a poll; read by the canvas. Every method takes `&self`
 /// (shared inner state), so a backend can own one and hand out `&Peaks`, and the console can
-/// hold a clone of the same trace.
+/// hold a clone of the same trace. Never call [`Self::push_samples`] from a real-time audio
+/// callback: it locks and may grow a `Vec`. The native callback only copies into the SPSC ring;
+/// the worker aggregates peaks off the real-time thread.
 #[derive(Clone, Default)]
 pub struct Peaks {
     inner: Arc<Mutex<Inner>>,
@@ -177,10 +179,11 @@ impl Peaks {
         self.revision.bump();
     }
 
-    /// Append interleaved `f32` PCM (the native capture path, and tests).
+    /// Append interleaved `f32` PCM (the native capture drain worker, and tests).
     ///
     /// Peaks are the loudest channel per frame, so planar and interleaved providers produce the
-    /// same shape. Buckets fill in frame order; a bucket already written is only raised.
+    /// same shape. Buckets fill in frame order; a bucket already written is only raised. This
+    /// takes a lock and may grow storage: it is deliberately off the real-time callback.
     pub fn push_samples(&self, samples: &[f32], channels: u16, rate: u32) {
         let channels = usize::from(channels.max(1));
         let frames = samples.len() / channels;

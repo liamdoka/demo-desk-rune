@@ -75,11 +75,19 @@ struct Slot {
     player: AudioClipPlayer,
 }
 
+/// Decoded and opened off-thread, paused until the request is accepted by the console.
+pub struct PreparedAudition {
+    player: AudioClipPlayer,
+    range: Range<u64>,
+    duration: f64,
+}
+
 /// The console's only player: one take, trimmed, with stale-callback fencing.
 pub struct Playback {
     slot: Option<Slot>,
     /// Bumped on every `audition`; events tagged with an older value are ignored.
     generation: u64,
+    loading: bool,
     state: PlaybackState,
     progress: Live<f32>,
     /// Last value handed to `progress`, kept to suppress duplicate publications.
@@ -110,6 +118,7 @@ impl Playback {
         Self {
             slot: None,
             generation: 0,
+            loading: false,
             state: PlaybackState::Idle,
             progress: Live::new(0.0),
             published: 0.0,
@@ -141,33 +150,44 @@ impl Playback {
     /// A missing file fails before any player is opened. A successful call replaces whatever was
     /// playing and invalidates every earlier callback generation.
     pub fn audition(&mut self, path: &Path, trim: (f64, f64)) -> Result<(), PlaybackError> {
+        let (request, silent, old_player) = self.begin_audition(trim);
+        drop(old_player);
+        self.finish_audition(request, Self::prepare(path, trim, silent))
+    }
+
+    /// Reset the transport first; the retired player can be dropped on the decode task.
+    pub fn begin_audition(&mut self, trim: (f64, f64)) -> (u64, bool, Option<AudioClipPlayer>) {
         self.generation = self.generation.wrapping_add(1);
-        self.slot = None;
+        self.loading = true;
+        let old_player = self.slot.take().map(|slot| {
+            slot.player.stop();
+            slot.player
+        });
         self.state = PlaybackState::Idle;
         self.trim = trim;
         self.range = 0..0;
         self.duration = 0.0;
         self.last_publish = None;
         self.set_progress(0.0);
+        (self.generation, self.silent, old_player)
+    }
 
+    pub fn prepare(
+        path: &Path,
+        trim: (f64, f64),
+        silent: bool,
+    ) -> Result<PreparedAudition, PlaybackError> {
         if Self::missing(path) {
-            let error = PlaybackError::Missing(path.to_path_buf());
-            return Err(self.fail_with(error));
+            return Err(PlaybackError::Missing(path.to_path_buf()));
         }
 
-        let clip = match AudioClip::from_file(path) {
-            Ok(clip) => clip,
-            Err(err) => {
-                let error = PlaybackError::Decode(err.to_string());
-                return Err(self.fail_with(error));
-            }
-        };
+        let clip =
+            AudioClip::from_file(path).map_err(|error| PlaybackError::Decode(error.to_string()))?;
 
         let rate = clip.sample_rate().max(1);
         let total = clip.total_frames();
         if total == 0 {
-            let error = PlaybackError::Decode("clip decoded to zero frames".into());
-            return Err(self.fail_with(error));
+            return Err(PlaybackError::Decode("clip decoded to zero frames".into()));
         }
         let start = seconds_to_frames(trim.0, rate).min(total - 1);
         let requested_end = if trim.1 > 0.0 {
@@ -178,23 +198,42 @@ impl Playback {
         // An inverted or sub-frame window still has to address at least one frame.
         let end = requested_end.clamp(start + 1, total);
 
-        let player = match self.open(clip) {
-            Ok(player) => player,
-            Err(error) => return Err(self.fail_with(error)),
-        };
+        let player = Self::open(clip, silent)?;
         let bounds = AudioLoopBounds::new().with_playable_range(start..end);
-        if let Err(err) = player.set_bounds(bounds) {
-            let error = PlaybackError::Bounds(err.to_string());
-            return Err(self.fail_with(error));
-        }
+        player
+            .set_bounds(bounds)
+            .map_err(|error| PlaybackError::Bounds(error.to_string()))?;
         player.seek_frame(start);
+        Ok(PreparedAudition {
+            player,
+            range: start..end,
+            duration: (end - start) as f64 / f64::from(rate),
+        })
+    }
+
+    pub fn is_loading(&self, request: u64) -> bool {
+        self.loading && self.generation == request
+    }
+
+    pub fn finish_audition(
+        &mut self,
+        request: u64,
+        prepared: Result<PreparedAudition, PlaybackError>,
+    ) -> Result<(), PlaybackError> {
+        debug_assert!(self.is_loading(request));
+        self.loading = false;
+        let PreparedAudition {
+            player,
+            range,
+            duration,
+        } = prepared.map_err(|error| self.fail_with(error))?;
         if let Some(waker) = &self.waker {
             player.set_waker(waker.clone());
         }
         player.play();
 
-        self.range = start..end;
-        self.duration = (end - start) as f64 / f64::from(rate);
+        self.range = range;
+        self.duration = duration;
         self.slot = Some(Slot {
             generation: self.generation,
             player,
@@ -205,6 +244,7 @@ impl Playback {
 
     /// Pause at the current position. Hook this to record start and system sleep.
     pub fn pause(&mut self) {
+        self.loading = false;
         if let Some(slot) = &self.slot {
             slot.player.pause();
         }
@@ -232,6 +272,7 @@ impl Playback {
     /// Stop, rewind to the trim start and zero progress. The decoded clip stays loaded so Space
     /// can replay it without another decode.
     pub fn stop(&mut self) {
+        self.loading = false;
         if let Some(slot) = &self.slot {
             slot.player.stop();
         }
@@ -400,8 +441,8 @@ impl Playback {
     }
 
     /// Open a player for `clip`; hardware unless headless or under test.
-    fn open(&self, clip: AudioClip) -> Result<AudioClipPlayer, PlaybackError> {
-        let opened = if self.silent {
+    fn open(clip: AudioClip, silent: bool) -> Result<AudioClipPlayer, PlaybackError> {
+        let opened = if silent {
             AudioClipPlayer::open_silent(clip)
         } else {
             // Issue #27: Rune's macOS sink is silent at its default 10 ms pull latency (160-frame

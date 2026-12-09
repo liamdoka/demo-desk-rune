@@ -92,7 +92,10 @@ mod tests {
         assert_ne!(other, owner);
 
         rt.click("record-key");
-        rt.frame(0.0);
+        // Starting runs on the capture worker so the frame paints immediately.
+        wait_for(&mut rt, "recording after start", |s| {
+            s.console.capture.is_recording()
+        });
         let Capture::Recording { plan, .. } = &rt.state.console.capture else {
             panic!("expected recording, got {:?}", rt.state.console.capture);
         };
@@ -119,11 +122,11 @@ mod tests {
         );
 
         rt.click("record-key");
-        assert!(
-            matches!(rt.state.console.capture, Capture::Review(_)),
-            "expected review after stopping, got {:?}",
-            rt.state.console.capture
-        );
+        // Finalise runs on the capture worker; wait for it so the take row exists before the
+        // one-second debounce can save it.
+        wait_for(&mut rt, "review after stopping", |s| {
+            matches!(s.console.capture, Capture::Review(_))
+        });
         // Navigate before the one-second debounce can write the newly finished row.
         let (release_read, wait) = std::sync::mpsc::channel::<()>();
         assert!(
@@ -178,7 +181,7 @@ mod tests {
         assert!(rt.state.doc.song_id().is_some());
 
         // Hold the outgoing song open with a pending load that cannot land between clicks.
-        rt.update(|s, _| s.doc.loading = true);
+        rt.update(|s, _| s.doc.pending_song = s.doc.song_id());
         rt.click("record-key");
         assert_eq!(
             rt.state.console.capture,

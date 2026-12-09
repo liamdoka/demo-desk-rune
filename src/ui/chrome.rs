@@ -421,9 +421,12 @@ pub fn error_banner(s: &AppState, k: &Kit) -> Option<El> {
         ),
         ErrorKind::PlaybackBounds => ("Can't play this trim".to_owned(), error.detail.clone()),
         ErrorKind::NothingToPlay => ("Nothing to play".to_owned(), error.detail.clone()),
-        ErrorKind::MicInUse | ErrorKind::DiskFull | ErrorKind::Store | ErrorKind::Export => {
-            (error.detail.clone(), String::new())
-        }
+        ErrorKind::MicInUse
+        | ErrorKind::DiskFull
+        | ErrorKind::CaptureEncode
+        | ErrorKind::CaptureOverflow
+        | ErrorKind::Store
+        | ErrorKind::Export => (error.detail.clone(), String::new()),
     };
     let mut callout = Callout::danger().title(title).role("alert");
     if !description.is_empty() {

@@ -10,25 +10,23 @@
 //!   [`scenes`] — the five fixtures.
 //! * this module — state (`Console`) and effect application.
 //!
-//! Handlers never decode audio or touch take files: the only CPU-heavy paths (opening a review's
-//! peaks) go to a worker through [`rune::AppHandle`], and capture's own stop/finalise is a
-//! documented seam (see [`apply_one`]).
+//! Capture lifecycle jobs, review peaks and audition decoding run on workers.
 //!
 //! The console reads the open song through `s.doc.song` and never writes `SheetDoc::revision`,
 //! so a take edit cannot rebuild the chord editor (M10 hard-won rule).
 
 mod actions;
 mod document;
+mod jobs;
 pub mod machine;
 pub mod metronome;
 mod scenes;
 mod view;
 
 use rune::{LiveText, MicPermission, PointerPress, TextEdit};
-use uuid::Uuid;
 
 use crate::app::{AppError, AppState, ErrorKind};
-use crate::audio::capture::{CaptureConfig, CaptureError, ChannelMode, InputDevice};
+use crate::audio::capture::{CaptureConfig, ChannelMode, InputDevice};
 use crate::domain::{SongId, Take, TakeId, format_timestamp};
 use crate::store::{Store, StoreError};
 
@@ -109,6 +107,7 @@ pub struct Console {
     /// Set by any document edit; U10/U15 flush it through the save machine.
     pub pending_save: bool,
     metronome: metronome::Metronome,
+    capture_jobs: jobs::Jobs,
 }
 
 impl Default for Console {
@@ -132,6 +131,7 @@ impl Default for Console {
             store: None,
             pending_save: false,
             metronome: metronome::Metronome::default(),
+            capture_jobs: jobs::Jobs::default(),
         }
     }
 }
@@ -189,49 +189,17 @@ fn apply_one(s: &mut AppState, effect: Effect) {
         Effect::StartCapture { attempt } => start_capture(s, attempt),
 
         Effect::StopCapture { attempt } => {
-            // TODO(U15): run this on a worker once the capture handle is shareable. `Capture` is
-            // owned by `AudioState`, and `stop` finalises + measures the file; today the backend
-            // is the only owner that can do it, so this is the one deliberate synchronous I/O
-            // seam in the console.
-            match s.audio.capture.stop() {
-                Ok(captured) => {
-                    let take_id = Uuid::new_v4();
-                    let _ = handle(
-                        s,
-                        Event::Stopped {
-                            attempt,
-                            take_id,
-                            captured,
-                        },
-                    );
-                }
-                Err(CaptureError::Interrupted(message)) => {
-                    let (error, _) = machine::app_error(&CaptureError::Interrupted(message));
-                    let _ = handle(
-                        s,
-                        Event::Failed {
-                            attempt,
-                            error,
-                            interrupted: true,
-                        },
-                    );
-                }
-                Err(error) => {
-                    let (error, interrupted) = machine::app_error(&error);
-                    let _ = handle(
-                        s,
-                        Event::Failed {
-                            attempt,
-                            error,
-                            interrupted,
-                        },
-                    );
-                }
-            }
+            s.console.metronome.stop();
+            jobs::submit(s, jobs::Job::Stop(attempt));
+        }
+
+        Effect::RecoverCapture { attempt } => {
+            s.console.metronome.stop();
+            jobs::submit(s, jobs::Job::Recover(attempt));
         }
 
         Effect::CancelCapture => {
-            s.audio.capture.cancel();
+            jobs::submit(s, jobs::Job::Cancel(None));
             if s.console.click && !s.console.metronome.is_running() {
                 start_click(s);
             }
@@ -397,22 +365,7 @@ fn start_capture(s: &mut AppState, attempt: u64) {
     config.device = s.console.device.clone();
     config.channels = s.console.channels;
     config.bpm_hint = Some(song_bpm(s));
-    match s.audio.capture.start(&config) {
-        Ok(()) => {
-            let _ = handle(s, Event::Started { attempt });
-        }
-        Err(error) => {
-            let (error, interrupted) = machine::app_error(&error);
-            let _ = handle(
-                s,
-                Event::Failed {
-                    attempt,
-                    error,
-                    interrupted,
-                },
-            );
-        }
-    }
+    jobs::submit(s, jobs::Job::Start(attempt, config));
 }
 
 fn active_plan(capture: &Capture, attempt: u64) -> Option<TakePlan> {

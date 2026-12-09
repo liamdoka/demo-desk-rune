@@ -646,6 +646,11 @@ fn failure(s: &AppState, k: &Kit) -> Option<El> {
             error.detail.clone(),
         ),
         ErrorKind::DiskFull => ("Disk full".to_string(), error.detail.clone()),
+        ErrorKind::CaptureEncode => (
+            copy::CAPTURE_ENCODE_FAILED.to_string(),
+            error.detail.clone(),
+        ),
+        ErrorKind::CaptureOverflow => (copy::CAPTURE_OVERFLOW.to_string(), error.detail.clone()),
         ErrorKind::MissingFile => (copy::MISSING_FILE.to_string(), error.detail.clone()),
         ErrorKind::DecodeFailed => ("Couldn't decode take".to_string(), error.detail.clone()),
         ErrorKind::AudioOpen => (

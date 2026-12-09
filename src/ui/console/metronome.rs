@@ -9,7 +9,6 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use rune::{AudioOutput, AudioOutputSpec, SampleFormat};
@@ -82,17 +81,12 @@ pub fn click_bar(bpm: u16, beats: usize, rate: u32) -> Vec<f32> {
 /// One looping click stream.
 #[derive(Default)]
 pub struct Metronome {
-    running: Option<Running>,
-}
-
-struct Running {
-    stop: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
+    stop: Option<Arc<AtomicBool>>,
 }
 
 impl Metronome {
     pub fn is_running(&self) -> bool {
-        self.running.is_some()
+        self.stop.is_some()
     }
 
     /// Start (or restart) the click. A second call replaces the running stream so a BPM or
@@ -109,7 +103,7 @@ impl Metronome {
         output.play();
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
-        let worker = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("demo-desk-click".to_string())
             .spawn(move || {
                 let bar = click_bar(bpm, beats, output.sample_rate());
@@ -125,21 +119,14 @@ impl Metronome {
                 output.flush();
             })
             .map_err(|error| error.to_string())?;
-        self.running = Some(Running {
-            stop,
-            worker: Some(worker),
-        });
+        self.stop = Some(stop);
         Ok(())
     }
 
-    /// Silence the click. Joining is bounded by the worker's 4 ms sleep.
+    /// Signal the worker to silence the click and release the output on its next tick.
     pub fn stop(&mut self) {
-        let Some(mut running) = self.running.take() else {
-            return;
-        };
-        running.stop.store(true, Ordering::Relaxed);
-        if let Some(worker) = running.worker.take() {
-            let _ = worker.join();
+        if let Some(stop) = self.stop.take() {
+            stop.store(true, Ordering::Relaxed);
         }
     }
 }

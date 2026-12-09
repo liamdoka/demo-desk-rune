@@ -114,6 +114,9 @@ pub fn toggle_playback(s: &mut AppState, _tx: &mut Tx) {
 
 /// [`toggle_playback`] without a `Tx`, for the key map and tests.
 pub(crate) fn toggle_transport(s: &mut AppState) {
+    if s.console.capture.attempt().is_some() {
+        return;
+    }
     if s.audio.playback.is_active() {
         s.audio.playback.toggle();
         return;

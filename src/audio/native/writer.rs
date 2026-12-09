@@ -110,7 +110,7 @@ pub struct M4aWriter {
     raw: ExtAudioFileRef,
     channels: u16,
     path: PathBuf,
-    finished: bool,
+    keep_file: bool,
 }
 
 // SAFETY: the raw `ExtAudioFileRef` is only used through `&mut self` (single owner). ExtAudioFile
@@ -172,7 +172,7 @@ impl M4aWriter {
             raw,
             channels,
             path: path.to_path_buf(),
-            finished: false,
+            keep_file: false,
         };
         writer.set_client_format(rate)?;
         writer.request_bitrate(kbps);
@@ -232,7 +232,20 @@ impl M4aWriter {
     /// Dispose the file, which writes the `moov` index and the gapless `iTunSMPB` tag. Call this
     /// **before** moving the `.part` to its final take path. Consumes the writer; a failure leaves
     /// the file for [`Drop`] to delete.
+    #[cfg(test)]
     pub fn finish(mut self) -> Result<(), AudioError> {
+        self.close()?;
+        self.keep_file = true;
+        Ok(())
+    }
+
+    /// Close the container, preserving its bytes even if disposal reports a write failure.
+    pub fn finish_retaining(mut self) -> Result<(), AudioError> {
+        self.keep_file = true;
+        self.close()
+    }
+
+    fn close(&mut self) -> Result<(), AudioError> {
         let raw = std::mem::replace(&mut self.raw, ptr::null_mut());
         if raw.is_null() {
             return Err(AudioError::Closed);
@@ -246,7 +259,6 @@ impl M4aWriter {
                 status,
             });
         }
-        self.finished = true;
         Ok(())
     }
 
@@ -328,7 +340,7 @@ impl Drop for M4aWriter {
             // is its single dispose. The status is irrelevant on the abort path.
             let _ = unsafe { ExtAudioFileDispose(raw) };
         }
-        if !self.finished {
+        if !self.keep_file {
             // A file without a `moov` box cannot be played, so the abort path removes it rather
             // than leaving a plausible-looking unplayable take behind.
             let _ = std::fs::remove_file(&self.path);

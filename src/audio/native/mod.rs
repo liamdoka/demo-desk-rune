@@ -44,6 +44,8 @@ pub mod backend;
 #[cfg(all(feature = "native-capture", target_os = "macos"))]
 pub mod hotplug;
 #[cfg(all(feature = "native-capture", target_os = "macos"))]
+mod pipeline;
+#[cfg(all(feature = "native-capture", target_os = "macos"))]
 pub mod writer;
 
 // Re-exported for the app's backend selection (`Capture::set_backend`). Unused inside the crate
