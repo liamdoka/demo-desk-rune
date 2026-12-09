@@ -27,6 +27,15 @@ Visible differences from the shipped SwiftUI app (M9 + M10), and why. Every entr
 11. **Native capture reports writer failures immediately.** Encoder failures and a full audio
    buffer end the take with a specific callout. Any retained recording data is moved to
    `Songs/_recovery/`, outside the launch sweep; it is not inserted as a take. (U05/U12, #45)
+12. **Sections are marks on flat lines, not containers.** The sheet is one ordered line list and a
+   line carries its section start (schema v2; v1 documents convert on read). A Backspace/Delete
+   that would join two lines across a section boundary is refused with a hint instead of silently
+   shifting every later section; an empty section is one marked empty line, so export includes its
+   blank lyric line. A paragraph inserted at the boundary belongs to the section above because the
+   mark stays on its line — the text alone cannot distinguish Return at the end of the previous
+   line from Return at the start of the marked line. This is the permanent B+C model chosen for
+   #75, not a staging patch; dropping take attribution later is still possible without changing
+   the line model. (U10/U11)
 
 ## Pending deliberate fixes
 

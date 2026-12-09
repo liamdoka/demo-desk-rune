@@ -15,18 +15,22 @@
 //! **Blank lines** are preserved (decision D2): an empty paragraph is an empty [`Line`], not a
 //! gap that collapses on save.
 //!
-//! **Scale.** Edits diff the paragraph list, then touch only the changed lines; the whole document
-//! is rebuilt only when a change crosses a section boundary (a huge paste or a cross-section
-//! delete), which is the one case where the text alone cannot say which section owns a line.
+//! **Scale.** Edits diff the paragraph list against the flat `Song::lines`, then touch only the
+//! changed lines. A Backspace/Delete that would join across a section boundary is refused
+//! ([`guard_section_boundary`]), so a join never has to guess which section owns the merged line.
 
 use std::ops::ControlFlow;
 
-use rune::{Cx, El, ScrollSpec, TextEdit, Tx, col, el, task, text_input};
+use rune::{
+    Cx, El, Key, KeyEvent, LiveRegion, ScrollSpec, TextEdit, Tx, col, el, task, text_input,
+};
 use rune_kit::Kit;
 
 use crate::app::{AppError, AppState, ErrorKind, Selection};
 use crate::copy;
-use crate::domain::{Chord, Line, Section, SectionId, SectionKind, Song, SongId, rebase_chords};
+use crate::domain::{
+    Chord, Line, LineId, SectionId, SectionKind, SectionMark, Song, SongId, rebase_chords,
+};
 use crate::store::{Store, StoreError};
 use crate::theme::{self, metrics};
 use crate::ui::{chrome, save};
@@ -86,12 +90,6 @@ impl SheetDoc {
     /// section anchors, and put the caret after the first section's anchor character.
     pub fn open(&mut self, mut song: Song) {
         song.ensure_one_section();
-        for section in &mut song.sections {
-            // An empty section needs a paragraph, or it could not carry an anchor.
-            if section.lines.is_empty() {
-                section.lines.push(Line::new(""));
-            }
-        }
         let (text, anchors) = build_text(&song);
         let caret = anchors
             .first()
@@ -291,7 +289,7 @@ fn sync_text(s: &mut AppState) -> bool {
     }
     let next = edit.text.clone();
     song.ensure_one_section();
-    apply_text(song, anchors, text, &next);
+    apply_text(song, text, &next);
     // A Return before a materialised anchor leaves it at the start of the *next* paragraph,
     // where it is no longer display-only: the editor would keep it while `lyric` strips it, so
     // the next keystroke would embed U+200B. Strip every stray one before the editor and the
@@ -322,19 +320,10 @@ fn sync_structure(s: &mut AppState) -> bool {
     };
     song.ensure_one_section();
 
-    let mut materialised = false;
-    for section in &mut song.sections {
-        // A new section needs a paragraph, or it could not carry an anchor.
-        if section.lines.is_empty() {
-            section.lines.push(Line::new(""));
-            materialised = true;
-        }
-    }
-
-    if !materialised && structure_matches(song, anchors) {
+    if structure_matches(song, anchors) {
         // Only a kind change can reach here: recolour the rule without rebuilding the editor.
         let mut changed = false;
-        for (section, anchor) in song.sections.iter().zip(anchors.iter_mut()) {
+        for (section, anchor) in song.sections().iter().zip(anchors.iter_mut()) {
             if anchor.kind != section.kind {
                 anchor.kind = section.kind;
                 changed = true;
@@ -355,14 +344,16 @@ fn sync_structure(s: &mut AppState) -> bool {
     true
 }
 
-/// Whether the anchors still describe the song's sections, in order.
+/// Whether the anchors still describe the song's section marks, in order. A title or kind
+/// rename leaves the marks where they are, so it never counts as a structural change.
 fn structure_matches(song: &Song, anchors: &[SectionAnchor]) -> bool {
-    song.sections.len() == anchors.len()
-        && song
-            .sections
-            .iter()
-            .zip(anchors)
-            .all(|(section, anchor)| section.id == anchor.id && section.lines.len() == anchor.lines)
+    let sections = song.sections();
+    sections.len() == anchors.len()
+        && sections.iter().zip(anchors).all(|(section, anchor)| {
+            section.id == anchor.id
+                && section.start == anchor.line
+                && (section.end - section.start) == anchor.lines
+        })
 }
 
 // --- text ⇄ document --------------------------------------------------------
@@ -370,25 +361,30 @@ fn structure_matches(song: &Song, anchors: &[SectionAnchor]) -> bool {
 /// The sheet text for `song`, plus where each section starts.
 fn build_text(song: &Song) -> (String, Vec<SectionAnchor>) {
     let mut text = String::new();
-    let mut anchors = Vec::with_capacity(song.sections.len());
-    let mut line = 0usize;
-    for section in &song.sections {
-        anchors.push(SectionAnchor {
-            id: section.id,
-            line,
-            lines: section.lines.len(),
-            start: text.len(),
-            kind: section.kind,
-        });
-        for index in 0..section.lines.len() {
-            let lyrics = &section.lines[index].lyrics;
-            if index == 0 && lyrics.is_empty() {
-                text.push(ANCHOR);
-            }
-            text.push_str(lyrics);
-            text.push('\n');
+    let mut anchors = Vec::new();
+    for (index, line) in song.lines.iter().enumerate() {
+        if let Some(mark) = &line.section {
+            let end = song
+                .lines
+                .iter()
+                .enumerate()
+                .skip(index + 1)
+                .find(|(_, candidate)| candidate.section.is_some())
+                .map(|(at, _)| at)
+                .unwrap_or(song.lines.len());
+            anchors.push(SectionAnchor {
+                id: mark.id,
+                line: index,
+                lines: end - index,
+                start: text.len(),
+                kind: mark.kind,
+            });
         }
-        line += section.lines.len();
+        if line.section.is_some() && line.lyrics.is_empty() {
+            text.push(ANCHOR);
+        }
+        text.push_str(&line.lyrics);
+        text.push('\n');
     }
     // The last paragraph has no separator after it.
     text.pop();
@@ -406,22 +402,17 @@ fn paragraph_starts(text: &str) -> Vec<usize> {
     starts
 }
 
-/// Section anchors derived from the song's line counts and the current text.
+/// Section anchors derived from the song's marks and the current text.
 fn anchors_for(song: &Song, text: &str) -> Vec<SectionAnchor> {
     let starts = paragraph_starts(text);
-    let mut line = 0usize;
-    song.sections
+    song.sections()
         .iter()
-        .map(|section| {
-            let anchor = SectionAnchor {
-                id: section.id,
-                line,
-                lines: section.lines.len(),
-                start: starts.get(line).copied().unwrap_or(text.len()),
-                kind: section.kind,
-            };
-            line += section.lines.len();
-            anchor
+        .map(|section| SectionAnchor {
+            id: section.id,
+            line: section.start,
+            lines: section.end - section.start,
+            start: starts.get(section.start).copied().unwrap_or(text.len()),
+            kind: section.kind,
         })
         .collect()
 }
@@ -470,20 +461,6 @@ fn sanitize_anchors(text: &str, anchors: &[SectionAnchor]) -> String {
     clean
 }
 
-/// The section anchor owning paragraph `line`, if that paragraph exists.
-fn locate(anchors: &[SectionAnchor], line: usize) -> Option<&SectionAnchor> {
-    let index = anchors
-        .partition_point(|anchor| anchor.line <= line)
-        .checked_sub(1)?;
-    let anchor = anchors.get(index)?;
-    (line < anchor.line + anchor.lines).then_some(anchor)
-}
-
-/// The index in `song.sections` of the section an anchor names (ids survive reordering).
-fn section_index(song: &Song, id: SectionId) -> Option<usize> {
-    song.sections.iter().position(|section| section.id == id)
-}
-
 /// Length of the common line prefix.
 fn common_prefix(old: &[&str], next: &[&str]) -> usize {
     old.iter()
@@ -503,108 +480,113 @@ fn common_suffix(old: &[&str], next: &[&str], prefix: usize) -> usize {
         .count()
 }
 
-/// Rebase the changed lines of `song` onto `next`, keeping the untouched ones.
-fn apply_text(song: &mut Song, anchors: &[SectionAnchor], old: &str, next: &str) {
+/// Rebase `song.lines` from `old` text onto `next` text: one flat reconciliation over the
+/// paragraph diff. Untouched prefix/suffix lines keep their `Line` objects (ids, marks,
+/// chords); the changed middle clones old lines positionally and rebases their chords, lines
+/// created by a split take a fresh id and no mark, and a join keeps the first line's mark.
+/// The old first line's mark is preserved on the new first line when the edit replaces line 0,
+/// so a select-all paste cannot silently drop the document's first section.
+fn apply_text(song: &mut Song, old: &str, next: &str) {
     let old_lines: Vec<&str> = old.split('\n').collect();
     let next_lines: Vec<&str> = next.split('\n').collect();
-    let prefix = common_prefix(&old_lines, &next_lines);
-    let suffix = common_suffix(&old_lines, &next_lines, prefix);
-    let old_end = old_lines.len() - suffix;
-    let next_end = next_lines.len() - suffix;
+    let old_first_mark = song.lines.first().and_then(|line| line.section.clone());
 
-    if old_lines.len() == next_lines.len() {
-        // Same paragraph count: rebase each changed line against its own previous text.
-        for index in prefix..old_end {
-            let Some(anchor) = locate(anchors, index) else {
+    if song.lines.len() == old_lines.len() {
+        let prefix = common_prefix(&old_lines, &next_lines);
+        let suffix = common_suffix(&old_lines, &next_lines, prefix);
+        let old_end = old_lines.len() - suffix;
+        let next_end = next_lines.len() - suffix;
+
+        // Build only the changed middle, then splice it in: untouched prefix/suffix lines
+        // keep their `Line` objects in place (no whole-document clone per keystroke).
+        let mut replacement: Vec<Line> = Vec::new();
+        let mut old_index = 0usize;
+        let mut next_index = prefix;
+        while next_index < next_end {
+            let text = next_lines[next_index];
+            // Only the changed middle may be cloned positionally; lines at or after `old_end`
+            // are the untouched suffix and stay put.
+            let Some(old_line) = song
+                .lines
+                .get(prefix + old_index)
+                .filter(|_| prefix + old_index < old_end)
+            else {
+                replacement.push(fresh_line(text));
+                next_index += 1;
                 continue;
             };
-            let Some(section) = section_index(song, anchor.id) else {
+            let previous = old_lines[prefix + old_index];
+            // A mid-line Return: this new paragraph is the old line's head and the next one its
+            // tail, so the split sits at the head's byte length. The head keeps the old line
+            // (mark included); the tail is a fresh unmarked line.
+            if let Some(tail) = next_lines
+                .get(next_index + 1)
+                .filter(|_| next_index + 1 < next_end)
+                && text.len() < previous.len()
+                && previous.starts_with(text)
+                && &previous[text.len()..] == *tail
+            {
+                let (head, moved) = split_line(old_line, text, tail);
+                replacement.push(head);
+                replacement.push(moved);
+                old_index += 1;
+                next_index += 2;
                 continue;
-            };
-            let Some(line) = song.sections[section].lines.get_mut(index - anchor.line) else {
-                continue;
-            };
-            line.chords = rebase_chords(old_lines[index], next_lines[index], &line.chords);
-            line.lyrics = lyric(next_lines[index]);
+            }
+            let mut line = old_line.clone();
+            line.chords = rebase_chords(previous, text, &line.chords);
+            line.lyrics = lyric(text);
+            replacement.push(line);
+            old_index += 1;
+            next_index += 1;
         }
+        song.lines.splice(prefix..old_end, replacement);
+        apply_first_mark(song, old_first_mark);
         return;
     }
 
-    // Line count changed. When the whole change sits inside one section, splice that section
-    // only; otherwise the text can no longer say which section owns a line, so rebuild.
-    let owner = locate(anchors, prefix.min(old_lines.len().saturating_sub(1)));
-    if let Some(anchor) = owner
-        && prefix >= anchor.line
-        && old_end <= anchor.line + anchor.lines
-        && let Some(section) = section_index(song, anchor.id)
-    {
-        let local_start = prefix - anchor.line;
-        let local_end = old_end - anchor.line;
-        let merged = merge_window(
-            &song.sections[section],
-            local_start,
-            local_end,
-            &old_lines[prefix..old_end],
-            &next_lines[prefix..next_end],
-        );
-        song.sections[section]
-            .lines
-            .splice(local_start..local_end, merged);
-        return;
+    // The model and the synced text disagree on paragraph count (a degenerate document the
+    // invariants normally prevent). Reconcile positionally over the whole text instead of
+    // trusting the prefix/suffix alignment.
+    let mut new_lines: Vec<Line> = Vec::with_capacity(next_lines.len());
+    for (index, text) in next_lines.iter().enumerate() {
+        match song.lines.get(index) {
+            Some(old_line) => {
+                let mut line = old_line.clone();
+                let previous = old_lines.get(index).copied().unwrap_or("");
+                line.chords = rebase_chords(previous, text, &line.chords);
+                line.lyrics = lyric(text);
+                new_lines.push(line);
+            }
+            None => new_lines.push(fresh_line(text)),
+        }
     }
-    rebuild(song, &next_lines);
+
+    song.lines = new_lines;
+    apply_first_mark(song, old_first_mark);
 }
 
-/// The replacement lines for `old_window` → `next_window` inside one section.
-///
-/// Paired lines rebase their chords; chords in the part of the window with no counterpart are
-/// dropped (ADR-3: chords inside the changed span die with their characters). A line split by a
-/// Return keeps the chords to the right of the caret: they ride the character that moved down.
-fn merge_window(
-    section: &Section,
-    local_start: usize,
-    local_end: usize,
-    old_window: &[&str],
-    next_window: &[&str],
-) -> Vec<Line> {
-    let old = section.lines.get(local_start..local_end).unwrap_or(&[]);
-    let mut merged = Vec::with_capacity(next_window.len().max(1));
-    let mut old_index = 0usize;
-    let mut next_index = 0usize;
-    while next_index < next_window.len() {
-        let text = next_window[next_index];
-        let Some(line) = old.get(old_index) else {
-            merged.push(Line::new(lyric(text)));
-            next_index += 1;
-            continue;
-        };
-        let previous = old_window.get(old_index).copied().unwrap_or("");
-        // A mid-line Return: this new paragraph is the old line's head and the next one its tail,
-        // so the split sits at the head's byte length. (A Return at either end of the line never
-        // reaches the window: the common prefix/suffix trims it to an inserted empty paragraph.)
-        if let Some(tail) = next_window.get(next_index + 1)
-            && text.len() < previous.len()
-            && previous.starts_with(text)
-            && &previous[text.len()..] == *tail
-        {
-            let (head, moved) = split_line(line, text, tail);
-            merged.push(head);
-            merged.push(moved);
-            old_index += 1;
-            next_index += 2;
-            continue;
-        }
-        let mut line = line.clone();
-        line.chords = rebase_chords(previous, text, &line.chords);
-        line.lyrics = lyric(text);
-        merged.push(line);
-        old_index += 1;
-        next_index += 1;
+/// Preserve the old first line's mark on the new first line when an edit replaced line 0
+/// without keeping it (a fresh line, or a suffix line that slid up), then restore the
+/// first-line invariant.
+fn apply_first_mark(song: &mut Song, old_first_mark: Option<SectionMark>) {
+    if let Some(mark) = old_first_mark
+        && let Some(first) = song.lines.first_mut()
+        && first.section.is_none()
+    {
+        first.section = Some(mark);
     }
-    if merged.is_empty() {
-        merged.push(Line::new(""));
+    song.ensure_one_section();
+}
+
+/// A brand-new line for a paragraph with no old counterpart: fresh id, no mark.
+fn fresh_line(text: &str) -> Line {
+    Line {
+        id: LineId::new_v4(),
+        lyrics: lyric(text),
+        chords: Vec::new(),
+        section: None,
     }
-    merged
 }
 
 /// Split one line at the head paragraph `head`, keeping the chords before the caret on the head
@@ -617,7 +599,7 @@ fn split_line(line: &Line, head: &str, tail: &str) -> (Line, Line) {
     let caret = head.len().saturating_sub(anchor_width(head, 0));
     let mut first = line.clone();
     first.lyrics = lyric(head);
-    let mut moved = Line::new(lyric(tail));
+    let mut moved = fresh_line(tail);
     let (before, after): (Vec<Chord>, Vec<Chord>) = line
         .chords
         .iter()
@@ -633,39 +615,55 @@ fn split_line(line: &Line, head: &str, tail: &str) -> (Line, Line) {
     (first, moved)
 }
 
-/// Rebuild every section's lines from the text, keeping each section's old line count (the last
-/// section absorbs the remainder). Chords survive by position where the line still exists.
-fn rebuild(song: &mut Song, next_lines: &[&str]) {
-    let mut at = 0usize;
-    let last = song.sections.len().saturating_sub(1);
-    for (index, section) in song.sections.iter_mut().enumerate() {
-        let old = std::mem::take(&mut section.lines);
-        let remaining = next_lines.len().saturating_sub(at);
-        let count = if index == last {
-            remaining
-        } else {
-            old.len().min(remaining)
-        };
-        let mut lines = Vec::with_capacity(count.max(1));
-        for offset in 0..count {
-            let text = next_lines[at + offset];
-            let mut line = old.get(offset).cloned().unwrap_or_default();
-            line.chords = rebase_chords(
-                old.get(offset)
-                    .map(|line| line.lyrics.as_str())
-                    .unwrap_or(""),
-                text,
-                &line.chords,
-            );
-            line.lyrics = lyric(text);
-            lines.push(line);
-        }
-        if lines.is_empty() {
-            lines.push(Line::new(""));
-        }
-        section.lines = lines;
-        at += count;
+/// Guard a Backspace/Delete that would join two lines across a section boundary (#75 + C).
+///
+/// Returns `true` (consuming the key) when the caret sits at the visible start of a marked line
+/// (Backspace), at the end of the line before one (Delete), or when a non-empty selection covers
+/// the boundary newline. Both lines are left intact and the refusal is announced. Ordinary
+/// joins inside a section — including the newline after a marked line — are untouched.
+fn guard_section_boundary(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !matches!(ev.key, Key::Backspace | Key::Delete) {
+        return false;
     }
+    let text = &s.doc.edit.text;
+    let starts = paragraph_starts(text);
+    let lo = s.doc.edit.anchor.min(s.doc.edit.focus);
+    let hi = s.doc.edit.anchor.max(s.doc.edit.focus);
+    let collapsed = lo == hi;
+    let mut refused = false;
+    for anchor in s.doc.anchors.iter().skip(1) {
+        let Some(&para_start) = starts.get(anchor.line) else {
+            continue;
+        };
+        let boundary = para_start.saturating_sub(1);
+        let visible_start = para_start + anchor_width(text, para_start);
+        refused = match ev.key {
+            Key::Backspace => {
+                (collapsed && lo == visible_start)
+                    || (!collapsed && lo <= boundary && boundary < hi)
+            }
+            Key::Delete => {
+                (collapsed && lo == boundary) || (!collapsed && lo <= boundary && boundary < hi)
+            }
+            _ => false,
+        };
+        if refused {
+            break;
+        }
+    }
+    if !refused {
+        return false;
+    }
+    tx.announce(copy::SECTION_BOUNDARY_HINT, LiveRegion::Polite);
+    if !s
+        .overlays
+        .toasts
+        .last()
+        .is_some_and(|toast| toast.text == copy::SECTION_BOUNDARY_HINT)
+    {
+        s.overlays.toast(copy::SECTION_BOUNDARY_HINT);
+    }
+    true
 }
 
 // --- view -------------------------------------------------------------------
@@ -712,6 +710,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
         // still submits (and Shift/Option+Return break too).
         .return_inserts_newline(true)
         .on_edit(|s: &mut AppState| &mut s.doc.edit)
+        .on_input_key(guard_section_boundary)
         .on_input_change(on_edit)
         .on_focus_change(|s: &mut AppState, focused: bool, tx: &mut Tx| {
             if !focused {
@@ -826,7 +825,7 @@ mod tests {
     use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Runtime, Tx};
 
     use super::*;
-    use crate::domain::{Chord, Line, Section, SectionKind, fixtures};
+    use crate::domain::{Chord, Line, SectionKind, SectionMark, fixtures};
     use crate::testsupport::TempRoot;
     use crate::ui::save::{self, SaveMachine};
 
@@ -1013,7 +1012,7 @@ mod tests {
         );
 
         let saved = read_song(&store, id);
-        let last = saved.sections.last().and_then(|s| s.lines.last());
+        let last = saved.lines.last();
         assert!(
             last.is_some_and(|line| line.lyrics.ends_with('!')),
             "the edit round-trips through the store: {last:?}"
@@ -1033,7 +1032,7 @@ mod tests {
             Some(song) => song,
             None => panic!("the fixture is open"),
         };
-        let line = &song.sections[0].lines[0];
+        let line = &song.lines[0];
         assert_eq!(line.lyrics, "Did you you know when you came out,");
         assert_eq!(
             line.chords,
@@ -1042,7 +1041,7 @@ mod tests {
         );
         // Every other line is untouched (the handler rebases only the changed line).
         assert_eq!(
-            song.sections[2].lines[1].chords,
+            song.lines[4].chords,
             vec![Chord::new(9, "Bm"), Chord::new(10, "E")]
         );
     }
@@ -1094,14 +1093,8 @@ mod tests {
             "still one write per quiet period"
         );
         let saved = read_song(&store, id);
-        assert_eq!(
-            saved.sections[0].lines[0].lyrics, "Did ",
-            "the store keeps the split"
-        );
-        assert_eq!(
-            saved.sections[0].lines[1].lyrics,
-            "you know when you came out,"
-        );
+        assert_eq!(saved.lines[0].lyrics, "Did ", "the store keeps the split");
+        assert_eq!(saved.lines[1].lyrics, "you know when you came out,");
     }
 
     #[test]
@@ -1127,9 +1120,9 @@ mod tests {
         );
         assert_eq!(rt.state.doc.edit.focus, 5);
         assert_ne!(text, before, "nothing was submitted instead of inserted");
-        let section = &rt.state.doc.song.as_ref().expect("open").sections[0];
-        assert_eq!(section.lines[0].lyrics, "Did ");
-        assert_eq!(section.lines[1].lyrics, "you know when you came out,");
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines[0].lyrics, "Did ");
+        assert_eq!(song.lines[1].lyrics, "you know when you came out,");
 
         // Option+Return is the other document-style break (the acceptance scope names it).
         press(
@@ -1140,9 +1133,9 @@ mod tests {
                 ..Mods::default()
             },
         );
-        let section = &rt.state.doc.song.as_ref().expect("open").sections[0];
-        assert_eq!(section.lines[1].lyrics, "", "Option+Return broke the line");
-        assert_eq!(section.lines[2].lyrics, "you know when you came out,");
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines[1].lyrics, "", "Option+Return broke the line");
+        assert_eq!(song.lines[2].lyrics, "you know when you came out,");
     }
 
     #[test]
@@ -1166,34 +1159,33 @@ mod tests {
             "⌘Return is the submit chord, not a paragraph break"
         );
         assert_eq!(rt.state.doc.edit.focus, 4, "the caret never moved");
-        let section = &rt.state.doc.song.as_ref().expect("open").sections[0];
-        assert_eq!(section.lines.len(), 2, "the document is untouched");
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines.len(), 6, "the document is untouched");
+        assert_eq!(song.sections().len(), 4);
     }
 
     #[test]
     fn return_mid_line_keeps_the_chords_after_the_caret() {
         let root = TempRoot::new("sheet-return-chords");
         let mut song = fixtures::empty_song();
-        song.sections[0].lines = vec![Line {
-            lyrics: "abcdefgh".to_string(),
-            chords: vec![Chord::new(0, "C"), Chord::new(2, "G"), Chord::new(6, "Am")],
-        }];
+        song.lines[0].lyrics = "abcdefgh".to_string();
+        song.lines[0].chords = vec![Chord::new(0, "C"), Chord::new(2, "G"), Chord::new(6, "Am")];
         let mut rt = headless(&root, Some(song));
 
         // "abcd | efgh": the two chords before the caret stay, the one after rides the tail.
         caret_at(&mut rt, 4);
         press(&mut rt, Key::Enter, Mods::default());
 
-        let section = &rt.state.doc.song.as_ref().expect("open").sections[0];
-        assert_eq!(section.lines[0].lyrics, "abcd");
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines[0].lyrics, "abcd");
         assert_eq!(
-            section.lines[0].chords,
+            song.lines[0].chords,
             vec![Chord::new(0, "C"), Chord::new(2, "G")],
             "chords left of the caret stay on the first line"
         );
-        assert_eq!(section.lines[1].lyrics, "efgh");
+        assert_eq!(song.lines[1].lyrics, "efgh");
         assert_eq!(
-            section.lines[1].chords,
+            song.lines[1].chords,
             vec![Chord::new(2, "Am")],
             "the chord right of the caret moves down, rebased by the caret byte"
         );
@@ -1205,6 +1197,7 @@ mod tests {
         let line = Line {
             lyrics: "abcd".to_string(),
             chords: vec![Chord::new(0, "C"), Chord::new(4, "Am")],
+            ..Line::default()
         };
         let (head, tail) = split_line(&line, "abcd", "");
         assert_eq!(head.lyrics, "abcd");
@@ -1221,10 +1214,11 @@ mod tests {
     fn return_before_a_section_anchor_leaves_no_zero_width_space_in_the_model() {
         let root = TempRoot::new("sheet-return-anchor");
         let mut song = fixtures::empty_song();
-        song.sections[0].lines = vec![Line::new("first")];
-        let mut second = Section::new(uuid::Uuid::from_u128(0xd1), SectionKind::Verse, "Verse 2");
-        second.lines = vec![Line::new("")];
-        song.sections.push(second);
+        song.lines[0].lyrics = "first".to_string();
+        song.add_section(
+            SectionMark::new(uuid::Uuid::from_u128(0xd1), SectionKind::Verse, "Verse 2"),
+            uuid::Uuid::from_u128(0xd2),
+        );
         let mut rt = headless(&root, Some(song));
         assert!(
             rt.state.doc.edit.text.ends_with(&format!("\n{ANCHOR}")),
@@ -1237,27 +1231,29 @@ mod tests {
         press(&mut rt, Key::Enter, Mods::default());
 
         let sheet = &rt.state.doc;
+        let song = sheet.song.as_ref().expect("open");
         assert!(
-            !sheet.edit.text.contains(ANCHOR),
-            "no zero-width space survives in the editor: {:?}",
-            sheet.edit.text
+            song.lines.iter().all(|line| !line.lyrics.contains(ANCHOR)),
+            "the anchor never reached the model: {:?}",
+            song.lines
         );
         assert!(
-            !sheet.text.contains(ANCHOR),
-            "nor in the synced text: {:?}",
+            !sheet.text.contains(ANCHOR) || sheet.text.ends_with(ANCHOR),
+            "the only anchor left is the marked empty line's own: {:?}",
             sheet.text
         );
-        let section = &sheet.song.as_ref().expect("open").sections[1];
-        assert_eq!(section.lines.len(), 2, "the section gained the blank line");
-        assert!(
-            section.lines.iter().all(|line| line.lyrics.is_empty()),
-            "the anchor never reached the model: {:?}",
-            section.lines
-        );
+        // Flat ownership: the inserted blank paragraph belongs to the section above the mark;
+        // the marked empty line keeps its mark (and its display-only anchor character).
+        assert_eq!(sheet.edit.text, format!("first\n\n{ANCHOR}"));
+        let sections = song.sections();
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].lines.len(), 2, "Verse 1 gained the blank line");
+        assert_eq!(sections[1].lines.len(), 1);
         assert_eq!(
-            sheet.edit.text, "first\n\n",
-            "the stray anchor is gone; the blank paragraph above the section is kept"
+            sections[1].start, 2,
+            "the Verse 2 mark stayed on its own line"
         );
+        assert_eq!(sheet.anchors[1].line, 2);
     }
 
     #[test]
@@ -1347,9 +1343,8 @@ mod tests {
         let saved = read_song(&store, id);
         assert!(
             saved
-                .sections
+                .lines
                 .last()
-                .and_then(|s| s.lines.last())
                 .is_some_and(|line| line.lyrics.ends_with('z')),
             "the newest text reached the store"
         );
@@ -1399,12 +1394,11 @@ mod tests {
         let saved = read_song(&store, id);
         assert!(
             saved
-                .sections
+                .lines
                 .last()
-                .and_then(|s| s.lines.last())
                 .is_some_and(|line| line.lyrics.ends_with("bq")),
             "the close hook flushed the newest edit: {:?}",
-            saved.sections.last().and_then(|s| s.lines.last())
+            saved.lines.last()
         );
     }
 
@@ -1427,9 +1421,8 @@ mod tests {
         assert!(
             wait_for(&mut rt, "the previous song's write", |_| {
                 read_song(&store, first.id)
-                    .sections
+                    .lines
                     .last()
-                    .and_then(|s| s.lines.last())
                     .is_some_and(|line| line.lyrics.ends_with('w'))
             }),
             "switching songs flushes the one being left"
@@ -1438,24 +1431,24 @@ mod tests {
 
     #[test]
     fn blank_lines_survive_round_trip() {
-        use crate::domain::{Line, Section};
+        use crate::domain::Line;
 
         let root = TempRoot::new("sheet-blanks");
         let store = songs_root(&root);
         let mut song = fixtures::empty_song();
         let id = song.id;
-        song.sections[0].lines = vec![
-            Line::new("first"),
-            Line::new(""),
-            Line::new(""),
-            Line::new("last"),
-        ];
-        song.sections.push(Section::new(
-            uuid::Uuid::from_u128(0xb1),
-            crate::domain::SectionKind::Chorus,
-            "Chorus",
-        ));
-        song.sections[1].lines = vec![Line::new("")];
+        song.lines[0].lyrics = "first".to_string();
+        song.lines.push(Line::new(""));
+        song.lines.push(Line::new(""));
+        song.lines.push(Line::new("last"));
+        song.add_section(
+            SectionMark::new(
+                uuid::Uuid::from_u128(0xb1),
+                crate::domain::SectionKind::Chorus,
+                "Chorus",
+            ),
+            uuid::Uuid::from_u128(0xb2),
+        );
         ok(store.create(&song));
 
         let mut rt = headless(&root, None);
@@ -1475,17 +1468,21 @@ mod tests {
         assert_eq!(rt.state.doc.writes, 1, "the round-trip write completed");
 
         let saved = read_song(&store, id);
+        let lyrics: Vec<&str> = saved
+            .lines
+            .iter()
+            .map(|line| line.lyrics.as_str())
+            .collect();
         assert_eq!(
-            saved.sections[0].lines,
-            vec![
-                Line::new("first"),
-                Line::new(""),
-                Line::new(""),
-                Line::new("last")
-            ],
+            lyrics,
+            ["first", "", "", "last", ""],
             "empty lines are preserved (D2), not dropped like the Swift codec"
         );
-        assert_eq!(saved.sections[1].lines, vec![Line::new("")]);
+        let sections = saved.sections();
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].lines.len(), 4);
+        assert_eq!(sections[1].lines.len(), 1);
+        assert_eq!(sections[1].title, "Chorus");
 
         // Reopening the same document reproduces the same text.
         let mut again = headless(&root, None);
@@ -1517,11 +1514,16 @@ mod tests {
         let revision = s.doc.revision;
 
         match s.doc.song.as_mut() {
-            Some(song) => song.sections.push(Section::new(
-                uuid::Uuid::from_u128(0xc1),
-                crate::domain::SectionKind::Custom,
-                "Custom",
-            )),
+            Some(song) => {
+                song.add_section(
+                    SectionMark::new(
+                        uuid::Uuid::from_u128(0xc1),
+                        crate::domain::SectionKind::Custom,
+                        "Custom",
+                    ),
+                    uuid::Uuid::from_u128(0xc9),
+                );
+            }
             None => panic!("the fixture is open"),
         }
         assert!(refresh(&mut s), "a structural change rebuilds the text");
@@ -1547,11 +1549,14 @@ mod tests {
         // paragraph's lane strip instead of vanishing.
         let root = TempRoot::new("sheet-empty-section-rule");
         let mut song = fixtures::small_song();
-        song.sections.push(Section::new(
-            uuid::Uuid::from_u128(0xc2),
-            crate::domain::SectionKind::Custom,
-            "Custom",
-        ));
+        song.add_section(
+            SectionMark::new(
+                uuid::Uuid::from_u128(0xc2),
+                crate::domain::SectionKind::Custom,
+                "Custom",
+            ),
+            uuid::Uuid::from_u128(0xc8),
+        );
         let mut rt = headless(&root, Some(song));
         rt.frame(0.0);
 
@@ -1625,6 +1630,217 @@ mod tests {
             "the deleted section's lines leave the sheet"
         );
         assert!(!s.doc.anchors.iter().any(|anchor| anchor.id == removed));
+    }
+
+    // --- #75 + C: the section-boundary join guard ---------------------------
+
+    fn boundary_snapshot(rt: &Runtime<AppState>) -> (String, Vec<Line>, Vec<SectionAnchor>) {
+        (
+            rt.state.doc.edit.text.clone(),
+            rt.state.doc.song.as_ref().expect("open").lines.clone(),
+            rt.state.doc.anchors.clone(),
+        )
+    }
+
+    fn boundary_toasts(rt: &Runtime<AppState>) -> usize {
+        rt.state
+            .overlays
+            .toasts
+            .iter()
+            .filter(|toast| toast.text == copy::SECTION_BOUNDARY_HINT)
+            .count()
+    }
+
+    #[test]
+    fn backspace_at_start_of_marked_line_is_refused() {
+        // #75 repro: caret at the start of the Pre-Chorus line, Backspace. The container model
+        // shifted every later section; the flat model plus the C guard leaves all intact.
+        let root = TempRoot::new("sheet-boundary-backspace");
+        let mut rt = headless(&root, Some(fixtures::small_song()));
+        let before = boundary_snapshot(&rt);
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+        let pre_chorus_start = starts[2];
+
+        caret_at(&mut rt, pre_chorus_start);
+        press(&mut rt, Key::Backspace, Mods::default());
+
+        assert_eq!(
+            boundary_snapshot(&rt),
+            before,
+            "text, lines and anchors unchanged"
+        );
+        assert_eq!(
+            rt.state.doc.edit.focus, pre_chorus_start,
+            "the caret never moved"
+        );
+        assert_eq!(boundary_toasts(&rt), 1, "the refusal is explained once");
+        press(&mut rt, Key::Backspace, Mods::default());
+        assert_eq!(
+            boundary_toasts(&rt),
+            1,
+            "repeated refusals do not stack toasts"
+        );
+        assert_eq!(boundary_snapshot(&rt), before);
+    }
+
+    #[test]
+    fn delete_at_end_of_line_before_a_marked_line_is_refused() {
+        let root = TempRoot::new("sheet-boundary-delete");
+        let mut rt = headless(&root, Some(fixtures::small_song()));
+        let before = boundary_snapshot(&rt);
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+        let end_of_verse = starts[2] - 1;
+
+        caret_at(&mut rt, end_of_verse);
+        press(&mut rt, Key::Delete, Mods::default());
+
+        assert_eq!(
+            boundary_snapshot(&rt),
+            before,
+            "Delete must not join across the boundary"
+        );
+        assert_eq!(rt.state.doc.edit.focus, end_of_verse);
+        assert_eq!(boundary_toasts(&rt), 1);
+    }
+
+    #[test]
+    fn selection_spanning_a_section_boundary_is_refused() {
+        let root = TempRoot::new("sheet-boundary-selection");
+        let mut rt = headless(&root, Some(fixtures::small_song()));
+        let before = boundary_snapshot(&rt);
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+
+        caret_at(&mut rt, starts[1]);
+        rt.state.doc.edit.set_selection(starts[1], starts[2] + 2);
+        rt.invalidate();
+        rt.frame(0.0);
+        press(&mut rt, Key::Backspace, Mods::default());
+        assert_eq!(
+            boundary_snapshot(&rt),
+            before,
+            "Backspace over a spanning selection"
+        );
+
+        rt.state.doc.edit.set_selection(starts[1], starts[2] + 2);
+        rt.invalidate();
+        rt.frame(0.0);
+        press(&mut rt, Key::Delete, Mods::default());
+        assert_eq!(
+            boundary_snapshot(&rt),
+            before,
+            "Delete over a spanning selection"
+        );
+        assert_eq!(
+            boundary_toasts(&rt),
+            1,
+            "one deduped explanation for both keys"
+        );
+    }
+
+    #[test]
+    fn joining_lines_inside_a_section_is_allowed() {
+        // Backspace at the start of an unmarked line joins it onto the line above.
+        let root = TempRoot::new("sheet-join-backspace");
+        let mut rt = headless(&root, Some(fixtures::small_song()));
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+        caret_at(&mut rt, starts[1]);
+        press(&mut rt, Key::Backspace, Mods::default());
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines.len(), 5);
+        assert_eq!(
+            song.lines[0].lyrics, "Did you know when you came out,covered in silver,",
+            "the Verse lines joined"
+        );
+        assert_eq!(song.sections().len(), 4, "every mark survived the join");
+        assert_eq!(
+            rt.state.doc.anchors[1].line, 1,
+            "Pre-Chorus moved up one paragraph"
+        );
+
+        // Delete at the end of the Verse's first line does the same join.
+        let root = TempRoot::new("sheet-join-delete");
+        let mut rt = headless(&root, Some(fixtures::small_song()));
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+        caret_at(&mut rt, starts[1] - 1);
+        press(&mut rt, Key::Delete, Mods::default());
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines.len(), 5);
+        assert_eq!(
+            song.lines[0].lyrics,
+            "Did you know when you came out,covered in silver,"
+        );
+        assert_eq!(boundary_toasts(&rt), 0, "ordinary joins are never refused");
+    }
+
+    #[test]
+    fn splitting_a_marked_line_keeps_its_mark_on_the_first_half() {
+        let root = TempRoot::new("sheet-split-marked");
+        let mut rt = headless(&root, Some(fixtures::small_song()));
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+        caret_at(&mut rt, starts[2] + 5);
+        press(&mut rt, Key::Enter, Mods::default());
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines.len(), 7);
+        let mark = song.lines[2]
+            .section
+            .as_ref()
+            .expect("first half keeps the mark");
+        assert_eq!(mark.kind, SectionKind::PreChorus);
+        assert_eq!(song.lines[2].lyrics, "Half ");
+        assert!(song.lines[3].section.is_none(), "the tail is unmarked");
+        assert_eq!(song.lines[3].lyrics, "light, half light —");
+        let marked: Vec<usize> = song
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.section.is_some())
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(marked, [0, 2, 4, 6]);
+        assert_eq!(
+            rt.state.doc.anchors[2].line, 4,
+            "Chorus followed the split down"
+        );
+    }
+
+    #[test]
+    fn apply_text_preserves_the_first_mark_when_line_zero_is_replaced() {
+        // Select-all paste: the replacement keeps line 0's id, mark and (rebased) chords.
+        let mut song = fixtures::small_song();
+        let (old, _) = build_text(&song);
+        let verse_id = song.sections()[0].id;
+        apply_text(&mut song, &old, "brand new first line");
+        assert_eq!(song.lines.len(), 1);
+        assert_eq!(song.lines[0].lyrics, "brand new first line");
+        assert_eq!(
+            song.lines[0]
+                .section
+                .as_ref()
+                .expect("first mark survives")
+                .id,
+            verse_id
+        );
+        assert!(
+            song.lines[0].chords.is_empty(),
+            "replaced text drops its chords"
+        );
+
+        // Deleting the whole first line: the Verse mark transfers to the line that now
+        // leads the document, and the later marks are untouched.
+        let mut song = fixtures::small_song();
+        let (old, _) = build_text(&song);
+        let mut paragraphs = old.split('\n');
+        let _ = paragraphs.next();
+        let next = paragraphs.collect::<Vec<_>>().join("\n");
+        apply_text(&mut song, &old, &next);
+        assert_eq!(song.lines[0].lyrics, "covered in silver,");
+        assert_eq!(
+            song.lines[0].section.as_ref().expect("mark transferred").id,
+            verse_id
+        );
+        assert_eq!(song.sections().len(), 4);
+        assert_eq!(song.sections()[1].title, "Pre-Chorus");
     }
 
     #[test]

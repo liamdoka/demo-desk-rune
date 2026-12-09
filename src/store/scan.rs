@@ -109,7 +109,7 @@ pub fn summary(song: &Song) -> SongSummary {
         name: song.name.clone(),
         created_at: song.created_at.clone(),
         archived_at: song.archived_at.clone(),
-        section_count: song.sections.len(),
+        section_count: song.sections().len(),
         take_count: song.takes.len(),
     }
 }

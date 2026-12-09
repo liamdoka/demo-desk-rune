@@ -173,7 +173,7 @@ fn begin_recording(s: &mut AppState) -> bool {
     let section = match s.selection {
         Selection::Section { song: id, section } if id == song.id => section,
         _ => song
-            .sections
+            .sections()
             .first()
             .map(|section| section.id)
             .unwrap_or_default(),
@@ -184,7 +184,7 @@ fn begin_recording(s: &mut AppState) -> bool {
         section,
         section_title: song
             .section(section)
-            .map(|section| section.title.clone())
+            .map(|section| section.title.to_string())
             .filter(|title| !title.trim().is_empty())
             .unwrap_or_else(|| crate::copy::UNTITLED_SECTION.to_string()),
         number,

@@ -1,8 +1,13 @@
-//! Document value model — `Song` → `Section` → `Line` → `Chord`, plus `Take`.
+//! Document value model — `Song` → flat `Line`s carrying optional section marks → `Chord`, plus
+//! `Take`.
 //!
-//! This is the M9 shape from the Swift app (`Domain/Document/SongDocument.swift`) with one
-//! representation change: chord offsets are **UTF-8 byte** offsets into `Line::lyrics`, not
-//! UTF-16 code units. Conversions happen once, in the store migration (see [`super::chords`]).
+//! Schema v2 replaced the v1 container tree (`Section { lines }`) with flat lines: every line has
+//! exactly one owner, and the line that starts a section carries a [`SectionMark`]. The text
+//! buffer can therefore be authoritative — joining or splitting paragraphs inside a section never
+//! shifts a later section's lines, because there are no per-section line counts to rebuild.
+//!
+//! Chord offsets are **UTF-8 byte** offsets into `Line::lyrics`, not UTF-16 code units.
+//! Conversions happen once, in the store migration (see [`super::chords`]).
 //!
 //! Pure values only: no filesystem, no clock, no Rune types. Every derived rule lives in a
 //! sibling module (`naming`, `trim`, `export`, `chords`) so each rule plus its test reads as one
@@ -13,13 +18,14 @@ use uuid::Uuid;
 
 pub type SongId = Uuid;
 pub type SectionId = Uuid;
+pub type LineId = Uuid;
 pub type TakeId = Uuid;
 
 /// RFC3339 timestamp. Time is data here; the clock is injected by the caller.
 pub type Timestamp = String;
 
 /// Document schema version, written on every [`Song`]. A bump needs a converter and a fixture.
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 
 const fn default_schema() -> u32 {
     SCHEMA
@@ -70,6 +76,87 @@ impl SectionKind {
     }
 }
 
+/// Where a section starts: carried on exactly the line that opens the section.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SectionMark {
+    pub id: SectionId,
+    #[serde(default)]
+    pub kind: SectionKind,
+    #[serde(default)]
+    pub title: String,
+}
+
+impl SectionMark {
+    pub fn new(id: SectionId, kind: SectionKind, title: impl Into<String>) -> Self {
+        Self {
+            id,
+            kind,
+            title: title.into(),
+        }
+    }
+}
+
+/// One lyric line with its chord anchors and, on a section's first line, its section mark.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Line {
+    #[serde(default)]
+    pub id: LineId,
+    #[serde(default)]
+    pub lyrics: String,
+    #[serde(default)]
+    pub chords: Vec<Chord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<SectionMark>,
+}
+
+impl Default for Line {
+    fn default() -> Self {
+        Self {
+            id: LineId::nil(),
+            lyrics: String::new(),
+            chords: Vec::new(),
+            section: None,
+        }
+    }
+}
+
+impl Line {
+    /// An unmarked line with the nil id: the domain owns no randomness, so callers that need a
+    /// stable id assign `LineId::new_v4()` at the edit/store boundary.
+    pub fn new(lyrics: impl Into<String>) -> Self {
+        Self {
+            id: LineId::nil(),
+            lyrics: lyrics.into(),
+            chords: Vec::new(),
+            section: None,
+        }
+    }
+
+    /// A line carrying `mark` (and therefore starting a section).
+    pub fn marked(lyrics: impl Into<String>, mark: SectionMark) -> Self {
+        Self {
+            id: LineId::nil(),
+            lyrics: lyrics.into(),
+            chords: Vec::new(),
+            section: Some(mark),
+        }
+    }
+}
+
+/// A read-only view of one section: the range from its marked line to the line before the next
+/// mark. Views are derived, never serialized as the document.
+#[derive(Debug, PartialEq)]
+pub struct SectionView<'a> {
+    pub id: SectionId,
+    pub kind: SectionKind,
+    pub title: &'a str,
+    /// Index of the marked (first) line.
+    pub start: usize,
+    /// One past the section's last line.
+    pub end: usize,
+    pub lines: &'a [Line],
+}
+
 /// One song document. The store writes exactly one of these per song as `song.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Song {
@@ -99,8 +186,9 @@ pub struct Song {
     pub notes: String,
     #[serde(default)]
     pub main_take: Option<TakeId>,
+    /// Flat lyric lines in document order. At least one line, and the first carries a mark.
     #[serde(default)]
-    pub sections: Vec<Section>,
+    pub lines: Vec<Line>,
     #[serde(default)]
     pub takes: Vec<Take>,
 }
@@ -122,14 +210,15 @@ impl Song {
             time_signature: Some("4/4".to_string()),
             notes: String::new(),
             main_take: None,
-            sections: Vec::new(),
+            lines: Vec::new(),
             takes: Vec::new(),
         };
         song.ensure_one_section();
         song
     }
 
-    /// Invariant: a document always has at least one section. Empty → `Verse 1`.
+    /// Invariant: a document always has at least one line, and its first line carries a section
+    /// mark. Empty → one marked empty `Verse 1` line.
     ///
     /// The synthesized section uses the nil id because the domain does not own randomness; call
     /// [`Song::ensure_one_section_with`] when the caller can supply a stable id.
@@ -138,30 +227,162 @@ impl Song {
     }
 
     pub fn ensure_one_section_with(&mut self, id: SectionId) {
-        if self.sections.is_empty() {
-            self.sections.push(Section {
+        if self.lines.is_empty() {
+            self.lines.push(Line::marked(
+                "",
+                SectionMark {
+                    id,
+                    kind: SectionKind::Verse,
+                    title: "Verse 1".to_string(),
+                },
+            ));
+            return;
+        }
+        if self.lines[0].section.is_some() {
+            return;
+        }
+        // The first line is unmarked. If a later line carries the earliest mark, move that mark
+        // to line 0 (the orphan prefix joins that section) rather than inventing a `Verse 1`
+        // above it; otherwise mark line 0 with the supplied id.
+        if let Some((later, _)) = self
+            .lines
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, line)| line.section.is_some())
+        {
+            let mark = self.lines[later].section.take();
+            self.lines[0].section = mark;
+        } else {
+            self.lines[0].section = Some(SectionMark {
                 id,
                 kind: SectionKind::Verse,
                 title: "Verse 1".to_string(),
-                lines: Vec::new(),
             });
         }
     }
 
-    pub fn section(&self, id: SectionId) -> Option<&Section> {
-        self.sections.iter().find(|section| section.id == id)
+    /// Every section, in document order, as a range view over [`Song::lines`].
+    pub fn sections(&self) -> Vec<SectionView<'_>> {
+        let starts: Vec<usize> = self
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.section.is_some())
+            .map(|(index, _)| index)
+            .collect();
+        starts
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &start)| {
+                let end = starts.get(index + 1).copied().unwrap_or(self.lines.len());
+                let mark = self.lines[start].section.as_ref()?;
+                Some(SectionView {
+                    id: mark.id,
+                    kind: mark.kind,
+                    title: &mark.title,
+                    start,
+                    end,
+                    lines: &self.lines[start..end],
+                })
+            })
+            .collect()
     }
 
-    pub fn section_mut(&mut self, id: SectionId) -> Option<&mut Section> {
-        self.sections.iter_mut().find(|section| section.id == id)
+    /// The section with `id`, as a range view.
+    pub fn section(&self, id: SectionId) -> Option<SectionView<'_>> {
+        self.sections().into_iter().find(|view| view.id == id)
+    }
+
+    /// The section owning `line` (a flat line index), if that line belongs to one.
+    pub fn section_at(&self, line: usize) -> Option<SectionView<'_>> {
+        let start = self
+            .lines
+            .iter()
+            .enumerate()
+            .take(line + 1)
+            .filter(|(_, candidate)| candidate.section.is_some())
+            .map(|(index, _)| index)
+            .next_back()?;
+        let end = self
+            .lines
+            .iter()
+            .enumerate()
+            .skip(start + 1)
+            .find(|(_, candidate)| candidate.section.is_some())
+            .map(|(index, _)| index)
+            .unwrap_or(self.lines.len());
+        if line >= end {
+            return None;
+        }
+        let mark = self.lines[start].section.as_ref()?;
+        Some(SectionView {
+            id: mark.id,
+            kind: mark.kind,
+            title: &mark.title,
+            start,
+            end,
+            lines: &self.lines[start..end],
+        })
+    }
+
+    /// The id of the section owning `line`, if any.
+    pub fn section_of_line(&self, line: usize) -> Option<SectionId> {
+        self.section_at(line).map(|view| view.id)
+    }
+
+    /// The mark with `id`, wherever its line currently sits.
+    pub fn section_mark(&self, id: SectionId) -> Option<&SectionMark> {
+        self.lines
+            .iter()
+            .filter_map(|line| line.section.as_ref())
+            .find(|mark| mark.id == id)
+    }
+
+    fn section_mark_mut(&mut self, id: SectionId) -> Option<&mut SectionMark> {
+        self.lines
+            .iter_mut()
+            .filter_map(|line| line.section.as_mut())
+            .find(|mark| mark.id == id)
+    }
+
+    /// Append a new section: a marked empty line at the end of the document. `line_id` is minted
+    /// by the caller (the domain owns no randomness). Returns the new line's index.
+    pub fn add_section(&mut self, mark: SectionMark, line_id: LineId) -> usize {
+        self.lines.push(Line {
+            id: line_id,
+            lyrics: String::new(),
+            chords: Vec::new(),
+            section: Some(mark),
+        });
+        self.lines.len() - 1
+    }
+
+    /// Insert a new section at the end of section `after`: a marked empty line just before the
+    /// next section (or at the end). Returns the new line's index.
+    pub fn add_section_after(
+        &mut self,
+        after: SectionId,
+        mark: SectionMark,
+        line_id: LineId,
+    ) -> Option<usize> {
+        let view = self.section(after)?;
+        let at = view.end;
+        self.lines.insert(
+            at,
+            Line {
+                id: line_id,
+                lyrics: String::new(),
+                chords: Vec::new(),
+                section: Some(mark),
+            },
+        );
+        Some(at)
     }
 
     /// True when no line has lyrics and the notes are blank after trimming.
     pub fn is_empty(&self) -> bool {
-        self.sections
-            .iter()
-            .all(|section| section.lines.iter().all(|line| line.lyrics.is_empty()))
-            && self.notes.trim().is_empty()
+        self.lines.iter().all(|line| line.lyrics.is_empty()) && self.notes.trim().is_empty()
     }
 
     /// Rename a section and rewrite the snapshot on every take that starts there.
@@ -173,10 +394,10 @@ impl Song {
         if clean.is_empty() {
             return false;
         }
-        let Some(section) = self.section_mut(id) else {
+        let Some(mark) = self.section_mark_mut(id) else {
             return false;
         };
-        section.title = clean.to_string();
+        mark.title = clean.to_string();
         for take in &mut self.takes {
             if take.section == Some(id) {
                 take.section_snapshot = clean.to_string();
@@ -185,17 +406,29 @@ impl Song {
         true
     }
 
-    /// Delete a section. The last section is refused; takes anchored there lose their anchor but
-    /// keep their snapshot, so the derived name survives (`M9Store.deleteSection`).
+    /// Change a section's kind. Metadata only: takes keep their snapshots, as the shipped kind
+    /// picker renamed nothing.
+    pub fn set_section_kind(&mut self, id: SectionId, kind: SectionKind) -> bool {
+        let Some(mark) = self.section_mark_mut(id) else {
+            return false;
+        };
+        mark.kind = kind;
+        true
+    }
+
+    /// Delete a section: its marked line and every line the section owns. The last section is
+    /// refused; takes anchored there lose their anchor but keep their snapshot, so the derived
+    /// name survives (`M9Store.deleteSection`). When the first section goes, the next marked
+    /// line becomes line 0 already carrying its own mark.
     pub fn delete_section(&mut self, id: SectionId) -> bool {
-        if self.sections.len() <= 1 {
+        let view = self.section(id);
+        let Some(view) = view else {
+            return false;
+        };
+        if self.sections().len() <= 1 {
             return false;
         }
-        let before = self.sections.len();
-        self.sections.retain(|section| section.id != id);
-        if self.sections.len() == before {
-            return false;
-        }
+        self.lines.drain(view.start..view.end);
         for take in &mut self.takes {
             if take.section == Some(id) {
                 take.section = None;
@@ -206,54 +439,8 @@ impl Song {
 
     /// Normalize every line's chords. Editors run this before persisting.
     pub fn normalize(&mut self) {
-        for section in &mut self.sections {
-            section.normalize();
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Section {
-    pub id: SectionId,
-    #[serde(default)]
-    pub kind: SectionKind,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub lines: Vec<Line>,
-}
-
-impl Section {
-    pub fn new(id: SectionId, kind: SectionKind, title: impl Into<String>) -> Self {
-        Self {
-            id,
-            kind,
-            title: title.into(),
-            lines: Vec::new(),
-        }
-    }
-
-    pub fn normalize(&mut self) {
         for line in &mut self.lines {
             line.normalize_chords();
-        }
-    }
-}
-
-/// One lyric line with its chord anchors.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Line {
-    #[serde(default)]
-    pub lyrics: String,
-    #[serde(default)]
-    pub chords: Vec<Chord>,
-}
-
-impl Line {
-    pub fn new(lyrics: impl Into<String>) -> Self {
-        Self {
-            lyrics: lyrics.into(),
-            chords: Vec::new(),
         }
     }
 }

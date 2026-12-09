@@ -14,7 +14,7 @@ use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::domain::{
-    Chord, Line, SCHEMA, SectionKind, Song, SongId, Take, TakeId, format_timestamp, parse_timestamp,
+    Chord, SCHEMA, SectionKind, Song, SongId, Take, TakeId, format_timestamp, parse_timestamp,
 };
 use crate::testsupport::TempRoot;
 
@@ -64,11 +64,9 @@ fn read_file(path: &Path) -> Vec<u8> {
 
 fn sample_song(id: SongId, name: &str, created: OffsetDateTime) -> Song {
     let mut song = Song::new(id, name, format_timestamp(created));
-    if let Some(section) = song.sections.first_mut() {
-        section.lines.push(Line {
-            lyrics: "one two".to_string(),
-            chords: vec![Chord::new(4, "G")],
-        });
+    if let Some(line) = song.lines.first_mut() {
+        line.lyrics = "one two".to_string();
+        line.chords = vec![Chord::new(4, "G")];
     }
     song
 }
@@ -104,7 +102,7 @@ fn save_load_round_trip() {
 
     let loaded = ok(store.load(song.id));
     assert_eq!(loaded, song);
-    assert_eq!(loaded.sections[0].lines[0].chords, vec![Chord::new(4, "G")]);
+    assert_eq!(loaded.lines[0].chords, vec![Chord::new(4, "G")]);
 }
 
 #[test]
@@ -250,6 +248,141 @@ fn future_schema_is_rejected_by_load_scan_and_sweep_without_rewriting() {
         sweep.problems
     );
     assert_eq!(read_file(&path), bytes, "sweep never rewrites the document");
+}
+
+#[test]
+fn v1_song_json_converts_to_flat_lines_on_read_without_rewriting() {
+    let temp = TempRoot::new("store-v1-conversion");
+    let store = store_for(&temp);
+    let id = uid(77);
+    let verse = uid(78);
+    let chorus = uid(79);
+    let pre_chorus = uid(80);
+    let take_id = uid(81);
+    let v1 = format!(
+        r#"{{"schema":1,"id":"{id}","name":"Legacy","created_at":"2026-01-02T03:04:05Z","archived_at":null,"bpm":88,"key":"C","capo":null,"time_signature":"4/4","notes":"","main_take":null,"sections":[{{"id":"{verse}","kind":"Verse","title":"Verse 1","lines":[{{"lyrics":"Hi 👋","chords":[{{"at":3,"name":"C"}}]}},{{"lyrics":"second","chords":[]}}]}},{{"id":"{chorus}","kind":"Chorus","title":"Chorus","lines":[]}},{{"id":"{pre_chorus}","kind":"Pre-Chorus","title":"Pre-Chorus","lines":[{{"lyrics":"every line","chords":[{{"at":0,"name":"Em"}}]}}]}}],"takes":[{{"id":"{take_id}","section":"{chorus}","section_snapshot":"Chorus","number":1,"created_at":"2026-01-02T03:05:05Z","file":"Takes/Take_1_x.m4a","duration":10.0,"trim_start":0.0,"trim_end":0.0}}]}}"#
+    );
+    let path = store.song_file(id);
+    write_file(&path, v1.as_bytes());
+
+    let song = ok(store.load(id));
+    assert_eq!(song.schema, 2, "v1 converts in memory to schema 2");
+    assert_eq!(
+        read_file(&path),
+        v1.as_bytes(),
+        "reading never rewrites the file"
+    );
+
+    assert_eq!(
+        song.lines.len(),
+        4,
+        "lines flatten in order; the empty section adds one"
+    );
+    let lyrics: Vec<&str> = song.lines.iter().map(|line| line.lyrics.as_str()).collect();
+    assert_eq!(lyrics, ["Hi 👋", "second", "", "every line"]);
+    assert_eq!(song.lines[0].chords, vec![Chord::new(3, "C")]);
+    assert_eq!(song.lines[3].chords, vec![Chord::new(0, "Em")]);
+
+    let sections = song.sections();
+    assert_eq!(sections.len(), 3);
+    assert_eq!(sections[0].id, verse);
+    assert_eq!(sections[0].kind, SectionKind::Verse);
+    assert_eq!(sections[0].title, "Verse 1");
+    assert_eq!((sections[0].start, sections[0].end), (0, 2));
+    assert_eq!(sections[1].id, chorus);
+    assert_eq!(
+        (sections[1].start, sections[1].end),
+        (2, 3),
+        "empty section = marked empty line"
+    );
+    assert_eq!(sections[1].lines[0].lyrics, "");
+    assert_eq!(sections[2].id, pre_chorus);
+    assert_eq!(sections[2].kind, SectionKind::PreChorus);
+    assert_eq!((sections[2].start, sections[2].end), (3, 4));
+
+    let marked: Vec<usize> = song
+        .lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.section.is_some())
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(marked, [0, 2, 3], "marks sit on each section's first line");
+    let line_ids: std::collections::HashSet<_> = song.lines.iter().map(|line| line.id).collect();
+    assert_eq!(line_ids.len(), 4, "conversion mints a fresh id per line");
+    assert!(song.lines.iter().all(|line| !line.id.is_nil()));
+
+    assert_eq!(song.takes.len(), 1);
+    assert_eq!(song.takes[0].id, take_id);
+    assert_eq!(song.takes[0].section, Some(chorus));
+    assert_eq!(song.takes[0].section_snapshot, "Chorus");
+
+    let rows = ok(store.scan());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].section_count, 3,
+        "the scan counts marks, not containers"
+    );
+    assert_eq!(
+        read_file(&path),
+        v1.as_bytes(),
+        "scanning never rewrites either"
+    );
+
+    // The next save writes v2, and the conversion round-trips from there.
+    ok(store.save(&song));
+    let raw = String::from_utf8_lossy(&read_file(&path)).into_owned();
+    assert!(raw.contains("\"schema\":2"), "{raw}");
+    assert!(raw.contains("\"lines\""), "{raw}");
+    assert!(!raw.contains("\"sections\""), "{raw}");
+    assert_eq!(ok(store.load(id)), song);
+}
+
+#[test]
+fn v2_document_round_trips_through_the_store() {
+    let temp = TempRoot::new("store-v2-roundtrip");
+    let store = store_for(&temp);
+    let song = sample_song(uid(91), "Current", at(1_700_000_000));
+    ok(store.create(&song));
+
+    let raw: serde_json::Value =
+        serde_json::from_slice(&read_file(&store.song_file(song.id))).expect("v2 json");
+    assert_eq!(raw["schema"], 2);
+    let lines = raw["lines"].as_array().expect("flat lines array");
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["section"]["kind"], "Verse");
+    assert_eq!(lines[0]["lyrics"], "one two");
+    assert_eq!(ok(store.load(song.id)), song);
+}
+
+#[test]
+fn schema_three_is_refused_and_left_untouched() {
+    let temp = TempRoot::new("store-schema-three");
+    let store = store_for(&temp);
+    let id = uid(93);
+    let path = store.song_file(id);
+    let bytes = br#"{"schema":3,"id":"00000000-0000-0000-0000-00000000005d","lines":[]}"#;
+    write_file(&path, bytes);
+
+    let error = store.load(id).expect_err("schema 3 must refuse");
+    assert!(
+        matches!(
+            error,
+            StoreError::FutureSchema {
+                found: 3,
+                supported: 2,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        read_file(&path),
+        bytes,
+        "the future document is never rewritten"
+    );
+    assert!(ok(store.scan_report()).songs.is_empty());
+    assert_eq!(read_file(&path), bytes);
 }
 
 #[test]
@@ -748,8 +881,10 @@ fn migrate_imports_fixture_store() {
         Some(1_794_000_000)
     );
 
-    assert_eq!(song.sections.len(), 1);
-    let section = &song.sections[0];
+    assert_eq!(song.schema, SCHEMA, "the migration writes v2 documents");
+    assert_eq!(song.sections().len(), 1);
+    let sections = song.sections();
+    let section = &sections[0];
     assert_eq!(section.id, uuid_of(SECTION_A));
     assert_eq!(section.kind, SectionKind::PreChorus);
     assert_eq!(section.title, "Chorus 1");
@@ -761,6 +896,20 @@ fn migrate_imports_fixture_store() {
         vec![Chord::new(0, "C"), Chord::new(5, "E/B")]
     );
     assert_eq!(section.lines[1].lyrics, "oh");
+    assert!(
+        song.lines[0].section.is_some(),
+        "the Swift section became a mark"
+    );
+    assert!(song.lines[1].section.is_none());
+    let raw = String::from_utf8_lossy(&read_file(&store.song_file(song.id))).into_owned();
+    assert!(
+        raw.contains("\"schema\":2"),
+        "song.json on disk is schema 2: {raw}"
+    );
+    assert!(
+        !raw.contains("\"sections\""),
+        "v2 documents have no sections container"
+    );
 
     assert_eq!(song.takes.len(), 2);
     let take = &song.takes[0];
@@ -978,7 +1127,7 @@ fn migrate_the_real_store_when_it_is_present() {
     assert!(report.songs_imported > 0, "{report:?}");
     for row in rows {
         let song = ok(store.load(row.id));
-        assert!(!song.sections.is_empty(), "{} has no section", song.name);
+        assert!(!song.sections().is_empty(), "{} has no section", song.name);
         for take in &song.takes {
             assert!(
                 take.file.starts_with("Takes/"),

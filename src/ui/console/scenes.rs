@@ -133,7 +133,7 @@ fn scene_song(s: &mut AppState) -> Song {
         name: song.name.clone(),
         created_at: song.created_at.clone(),
         archived_at: None,
-        section_count: song.sections.len(),
+        section_count: song.sections().len(),
         take_count: song.takes.len(),
     }];
     s.library.loaded = true;
@@ -167,14 +167,14 @@ pub fn scene_armed(s: &mut AppState) {
 pub fn scene_recording(s: &mut AppState) {
     let song = scene_song(s);
     let section = song
-        .sections
+        .sections()
         .first()
         .map(|section| section.id)
         .unwrap_or_default();
     let title = song
-        .sections
+        .sections()
         .first()
-        .map(|section| section.title.clone())
+        .map(|section| section.title.to_string())
         .unwrap_or_default();
     let plan = TakePlan {
         song: song.id,

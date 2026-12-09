@@ -26,8 +26,8 @@ use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::domain::{
-    Chord, Line, SCHEMA, Section, SectionId, SectionKind, Song, Take, Timestamp, format_timestamp,
-    normalize_chords, utf16_to_byte_offset,
+    Chord, Line, SCHEMA, SectionId, SectionKind, SectionMark, Song, Take, Timestamp,
+    format_timestamp, normalize_chords, utf16_to_byte_offset,
 };
 
 use super::{Store, StoreError, paths, write};
@@ -411,10 +411,17 @@ fn convert_song(legacy: LegacySong, takes: Vec<Take>, store: &Path) -> Result<So
         time_signature: non_empty(legacy.time_signature),
         notes: document.notes,
         main_take,
-        sections: document.sections,
+        lines: document.lines,
         takes,
     };
     song.ensure_one_section_with(Uuid::new_v4());
+    // `ensure_one_section_with` mints its fallback line with the nil id (domain purity); the
+    // migration is the store boundary, so give any such line a fresh stable id.
+    for line in &mut song.lines {
+        if line.id.is_nil() {
+            line.id = Uuid::new_v4();
+        }
+    }
     song.normalize();
     Ok(song)
 }
@@ -533,10 +540,10 @@ struct LegacyChord {
     name: String,
 }
 
-/// Decoded sections, ready for [`convert_song`].
+/// Decoded flat lines, ready for [`convert_song`].
 struct DecodedDocument {
     notes: String,
-    sections: Vec<Section>,
+    lines: Vec<Line>,
 }
 
 fn decode_document(bytes: Option<&[u8]>, store: &Path) -> Result<DecodedDocument, StoreError> {
@@ -545,7 +552,7 @@ fn decode_document(bytes: Option<&[u8]>, store: &Path) -> Result<DecodedDocument
     let Some(bytes) = bytes.filter(|bytes| !bytes.is_empty()) else {
         return Ok(DecodedDocument {
             notes: String::new(),
-            sections: Vec::new(),
+            lines: Vec::new(),
         });
     };
     let document: LegacyDocument = serde_json::from_slice(bytes).map_err(|source| {
@@ -553,17 +560,32 @@ fn decode_document(bytes: Option<&[u8]>, store: &Path) -> Result<DecodedDocument
     })?;
     Ok(DecodedDocument {
         notes: document.notes,
-        sections: document.sections.into_iter().map(convert_section).collect(),
+        lines: document
+            .sections
+            .into_iter()
+            .flat_map(convert_section)
+            .collect(),
     })
 }
 
-fn convert_section(legacy: LegacySection) -> Section {
-    Section {
+fn convert_section(legacy: LegacySection) -> Vec<Line> {
+    let mark = SectionMark {
         id: legacy.id.unwrap_or_else(Uuid::new_v4),
         kind: section_kind(&legacy.kind),
         title: legacy.title,
-        lines: legacy.lines.into_iter().map(convert_line).collect(),
+    };
+    let mut lines: Vec<Line> = legacy.lines.into_iter().map(convert_line).collect();
+    if lines.is_empty() {
+        lines.push(Line {
+            id: Uuid::new_v4(),
+            lyrics: String::new(),
+            chords: Vec::new(),
+            section: Some(mark),
+        });
+    } else {
+        lines[0].section = Some(mark);
     }
+    lines
 }
 
 fn section_kind(raw: &str) -> SectionKind {
@@ -593,7 +615,12 @@ fn convert_line(legacy: LegacyLine) -> Line {
             name: name.to_string(),
         });
     }
-    let mut line = Line { lyrics, chords };
+    let mut line = Line {
+        id: Uuid::new_v4(),
+        lyrics,
+        chords,
+        section: None,
+    };
     // Clamp, sort, drop duplicates and blanks — the same rule the editor applies.
     normalize_chords(&mut line);
     line

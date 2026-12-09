@@ -95,10 +95,8 @@ fn source_at(s: &AppState, line: usize, index: usize) -> Option<u32> {
     s.doc
         .song
         .as_ref()?
-        .sections
-        .get(slot.section)?
         .lines
-        .get(slot.local)?
+        .get(slot.line)?
         .chords
         .get(index)
         .map(|chord| chord.at)
@@ -403,15 +401,7 @@ fn context_menu(s: &AppState, scheme: usize, dark: bool, layer: &mut Vec<El>) {
         .doc
         .song
         .as_ref()
-        .and_then(|song| {
-            song.sections
-                .get(lane::section_of_paragraph(s, context.line)?)
-        })
-        .and_then(|section| {
-            section
-                .lines
-                .get(lane::local_of_paragraph(s, context.line)?)
-        })
+        .and_then(|song| song.lines.get(context.line))
         .and_then(|line| line.chords.get(context.index))
         .map(|chord| chord.at)
     else {

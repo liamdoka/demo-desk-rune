@@ -72,16 +72,12 @@ fn chord_offsets(s: &AppState, paragraph: usize) -> Vec<(usize, Chord)> {
         Some(slot) => slot,
         None => panic!("paragraph {paragraph} exists"),
     };
-    let section = match s
+    let line = match s
         .doc
         .song
         .as_ref()
-        .and_then(|song| song.sections.get(slot.section))
+        .and_then(|song| song.lines.get(slot.line))
     {
-        Some(section) => section,
-        None => panic!("section exists"),
-    };
-    let line = match section.lines.get(slot.local) {
         Some(line) => line,
         None => panic!("line exists"),
     };
@@ -179,11 +175,11 @@ fn drag_moves_the_chip_to_the_target_byte() {
 fn drag_to_occupied_column_does_not_mutate() {
     let mut s = AppState::default();
     let mut song = fixtures::empty_song();
-    song.sections[0].lines = vec![Line::new("abc"), Line::new("x")];
+    song.lines[0].lyrics = "abc".to_string();
+    song.lines.push(Line::new("x"));
     // Every character on the first line already carries a chip.
-    song.sections[0].lines[0].chords =
-        vec![Chord::new(0, "E"), Chord::new(1, "A"), Chord::new(2, "B")];
-    song.sections[0].lines[1].chords = vec![Chord::new(0, "C")];
+    song.lines[0].chords = vec![Chord::new(0, "E"), Chord::new(1, "A"), Chord::new(2, "B")];
+    song.lines[1].chords = vec![Chord::new(0, "C")];
     s.doc.open(song);
     let mut rt = runtime(s);
     let before = chord_offsets(&rt.state, 0);
@@ -359,16 +355,13 @@ fn chip_x_matches_the_character() {
     let rt = runtime(state);
 
     for slot in &slots {
-        let Some(section) = rt
+        let Some(line) = rt
             .state
             .doc
             .song
             .as_ref()
-            .and_then(|song| song.sections.get(slot.section))
+            .and_then(|song| song.lines.get(slot.line))
         else {
-            continue;
-        };
-        let Some(line) = section.lines.get(slot.local) else {
             continue;
         };
         for (index, chord) in line.chords.iter().enumerate() {
@@ -485,10 +478,10 @@ fn nudge_stops_at_line_end() {
 fn drag_to_occupied_column_is_rejected() {
     let mut s = AppState::default();
     let mut song = fixtures::empty_song();
-    song.sections[0].lines = vec![Line::new("abc"), Line::new("x")];
-    song.sections[0].lines[0].chords =
-        vec![Chord::new(0, "E"), Chord::new(1, "A"), Chord::new(2, "B")];
-    song.sections[0].lines[1].chords = vec![Chord::new(0, "C")];
+    song.lines[0].lyrics = "abc".to_string();
+    song.lines.push(Line::new("x"));
+    song.lines[0].chords = vec![Chord::new(0, "E"), Chord::new(1, "A"), Chord::new(2, "B")];
+    song.lines[1].chords = vec![Chord::new(0, "C")];
     s.doc.open(song);
     s.chords.drag = Some(DragState {
         line: 1,
@@ -636,7 +629,8 @@ fn blank_line_chord_is_seen_and_editable() {
     // exactly empty in the sheet text, and its pill lives on a `line_widget` lane.
     let mut s = AppState::default();
     let mut song = fixtures::empty_song();
-    song.sections[0].lines = vec![Line::new("first"), Line::new("")];
+    song.lines[0].lyrics = "first".to_string();
+    song.lines.push(Line::new(""));
     s.doc.open(song);
     let caret = s.doc.edit.text.len();
     assert!(
@@ -746,8 +740,9 @@ fn char_centre(lyrics: &str, rect: [f32; 4], rel: usize, dy: f32) -> (f32, f32) 
 fn one_chip_song(lyrics: &str, at: usize) -> AppState {
     let mut s = AppState::default();
     let mut song = fixtures::empty_song();
-    song.sections[0].lines = vec![Line::new(lyrics), Line::new("second line")];
-    song.sections[0].lines[0].chords = vec![Chord::new(at as u32, "C")];
+    song.lines[0].lyrics = lyrics.to_string();
+    song.lines.push(Line::new("second line"));
+    song.lines[0].chords = vec![Chord::new(at as u32, "C")];
     s.doc.open(song);
     s
 }
@@ -1186,6 +1181,59 @@ fn popover_escape_closes_without_committing() {
         "the popover surface unmounted"
     );
     assert_eq!(chord_offsets(&rt.state, 0), before, "no chord changed");
+}
+
+#[test]
+fn chords_after_an_ordinary_join_hit_the_following_section_line() {
+    // Regression (#75): joining the Verse's two lines shifts every later paragraph up one.
+    // A chord set on the Pre-Chorus line afterwards must land on that flat line (its mark
+    // intact), not on whichever line a stale section/local mapping names.
+    let mut s = fixture();
+    let joined = s.doc.edit.text.replacen(
+        "Did you know when you came out,\ncovered in silver,",
+        "Did you know when you came out,covered in silver,",
+        1,
+    );
+    s.doc.edit.amend_text(joined);
+    assert!(
+        crate::ui::sheet::refresh(&mut s),
+        "the join reconciles into the song"
+    );
+    let song = s.doc.song.as_ref().expect("fixture song");
+    assert_eq!(song.lines.len(), 5);
+    assert_eq!(song.lines[1].lyrics, "Half light, half light —");
+    assert_eq!(
+        song.lines[1].section.as_ref().expect("mark").kind,
+        crate::domain::SectionKind::PreChorus
+    );
+    let slot = lane::slot_for(&s, 1).expect("pre-chorus paragraph");
+    assert_eq!((slot.line, slot.section, slot.local), (1, 1, 0));
+
+    assert!(
+        chords::set_chord(&mut s, 1, 0, "F#m"),
+        "set on the joined sheet"
+    );
+    let song = s.doc.song.as_ref().expect("fixture song");
+    assert!(
+        song.lines[1].chords.contains(&Chord::new(0, "F#m")),
+        "the chord landed on the Pre-Chorus line: {:?}",
+        song.lines[1].chords
+    );
+    assert_eq!(
+        song.lines[2].chords,
+        vec![Chord::new(4, "A"), Chord::new(24, "E")],
+        "the Chorus line is untouched"
+    );
+    assert_eq!(
+        s.doc
+            .song
+            .as_ref()
+            .expect("fixture")
+            .section_at(2)
+            .map(|v| v.title),
+        Some("Chorus"),
+        "section colour/rule ownership follows the marks after the join"
+    );
 }
 
 #[test]
