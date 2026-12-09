@@ -55,7 +55,12 @@ pub fn read_song(path: &Path) -> Result<Song, StoreError> {
     }
     let has_lines = value.get("lines").is_some();
     let song = if has_lines {
-        serde_json::from_value::<Song>(value).map_err(|source| StoreError::json(path, source))?
+        let mut song = serde_json::from_value::<Song>(value)
+            .map_err(|source| StoreError::json(path, source))?;
+        // The flat shape is schema 2 even when a hand-edited file omitted the version; saving
+        // must always write the current schema.
+        song.schema = SCHEMA;
+        song
     } else {
         let legacy: SongV1 =
             serde_json::from_value(value).map_err(|source| StoreError::json(path, source))?;
