@@ -599,10 +599,10 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
     // section anchor the flag uses.
     if !composing && field_width > 0.0 {
         for (anchor_index, anchor) in s.doc.anchors.iter().enumerate() {
-            let Some(rect) = cx.layout(&format!("section-{anchor_index}")) else {
+            let Some(top) = section_top(cx, anchor_index, anchor.line) else {
                 continue;
             };
-            let y = rect[1] - field_y - metrics::RULE_OFFSET;
+            let y = top - field_y - metrics::RULE_OFFSET;
             let color = theme::section_color(anchor.kind, dark);
             // One full-width rule in the section colour. The shipped 28 pt stub read as a stray
             // mark at the left of the line; a full rule separates sections instead.
@@ -633,11 +633,16 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
             else {
                 continue;
             };
-            let Some(rect) = cx.layout(&format!("section-{anchor_index}")) else {
+            let Some(top) = s
+                .doc
+                .anchors
+                .get(anchor_index)
+                .and_then(|anchor| section_top(cx, anchor_index, anchor.line))
+            else {
                 continue;
             };
             let x = field_width - metrics::TAKE_FLAG_TRAILING;
-            let y = rect[1] - field_y - 4.0;
+            let y = top - field_y - 4.0;
             overlay = overlay.child(take_flag(flag, section_index, x, y, dark));
         }
     }
@@ -845,6 +850,21 @@ fn pill(
 /// Whether the take flag fits: below 600 pt the sheet has no right margin to speak of.
 pub(super) fn take_flag_visible(width: f32) -> bool {
     width >= metrics::TAKE_FLAG_MIN_W
+}
+
+/// The window-space top of a section's first line.
+///
+/// The keyed `section-{index}` highlight is the anchor: it covers the line's first character.
+/// A section that opens with an empty line holds only the zero-width [`ANCHOR`], which shapes to
+/// no glyph, so its highlight has no rect — a section added from Song Details would then draw no
+/// rule and no take flag. The paragraph's lane strip always exists and sits one lane above the
+/// line, so it answers the same y.
+fn section_top(cx: &Cx<AppState>, index: usize, line: usize) -> Option<f32> {
+    if let Some(rect) = cx.layout(&format!("section-{index}")) {
+        return Some(rect[1]);
+    }
+    cx.layout(&format!("chord-strip-{line}"))
+        .map(|rect| rect[1] + metrics::LANE_OFFSET)
 }
 
 struct TakeFlag {

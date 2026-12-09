@@ -1453,6 +1453,43 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_section_draws_its_rule() {
+        // A section added from Song Details starts with no lines; `sync_structure` gives it one
+        // empty paragraph. That paragraph holds only the zero-width anchor, which shapes to no
+        // glyph, so the keyed section highlight has no rect — the rule and flag fall back to the
+        // paragraph's lane strip instead of vanishing.
+        let root = TempRoot::new("sheet-empty-section-rule");
+        let mut song = fixtures::small_song();
+        song.sections.push(Section::new(
+            uuid::Uuid::from_u128(0xc2),
+            crate::domain::SectionKind::Custom,
+            "Custom",
+        ));
+        let mut rt = headless(&root, Some(song));
+        rt.frame(0.0);
+
+        let rule = rt
+            .find("section-rule-4")
+            .expect("an empty section still draws its rule");
+        let previous = rt
+            .find("section-rule-3")
+            .expect("the section above draws its rule");
+        assert!(rule.1 > previous.1, "the new rule sits below the last one");
+
+        let anchor = rt.state.doc.anchors.last().expect("the new anchor").clone();
+        let line = rt
+            .text_line("lyrics", anchor.start)
+            .expect("the anchor line is laid out");
+        assert!(
+            (rule.1 - (line.rect[1] - metrics::RULE_OFFSET + 0.5)).abs() < 1.0,
+            "the rule sits {} above the section's first line: {} vs {}",
+            metrics::RULE_OFFSET,
+            rule.1,
+            line.rect[1]
+        );
+    }
+
+    #[test]
     fn section_rename_keeps_the_editor_and_its_undo() {
         let mut s = AppState::default();
         s.doc.open(fixtures::small_song());
