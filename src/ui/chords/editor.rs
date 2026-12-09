@@ -85,9 +85,7 @@ pub(super) fn drag_chip(
             let Some(from_at) = source_at(s, drag.line, drag.index) else {
                 return;
             };
-            if crate::ui::chords::move_chord(s, drag.line, from_at, to_line, to_at) {
-                crate::ui::save::mark_dirty(s, tx);
-            }
+            super::move_chord(s, drag.line, from_at, to_line, to_at, tx);
         }
     }
 }

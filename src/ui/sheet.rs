@@ -59,6 +59,9 @@ pub struct SheetDoc {
     pub edit: TextEdit,
     /// Bumped on load and on every accepted edit, for `memo` versions.
     pub revision: u64,
+    /// Bumped when lyrics change or the editor is replaced. Chord deltas only address this
+    /// generation's lines and byte offsets.
+    pub(crate) text_generation: u64,
     /// Section start offsets into [`Self::edit`], rebuilt when paragraph counts change.
     pub anchors: Vec<SectionAnchor>,
     /// The text [`Self::song`] was last synchronised with (the diff's left side).
@@ -108,6 +111,7 @@ impl SheetDoc {
         self.text = text;
         self.anchors = anchors;
         self.revision = self.revision.wrapping_add(1);
+        self.text_generation = self.text_generation.wrapping_add(1);
     }
 
     /// The id of the open song, if any.
@@ -263,6 +267,7 @@ fn sync_text(s: &mut AppState) -> bool {
         edit,
         anchors,
         text,
+        text_generation,
         ..
     } = &mut s.doc;
     let Some(song) = song.as_mut() else {
@@ -284,6 +289,7 @@ fn sync_text(s: &mut AppState) -> bool {
     }
     *anchors = anchors_for(song, &next);
     *text = next;
+    *text_generation = text_generation.wrapping_add(1);
     true
 }
 
@@ -295,6 +301,7 @@ fn sync_structure(s: &mut AppState) -> bool {
         anchors,
         text,
         revision,
+        text_generation,
         ..
     } = &mut s.doc;
     let Some(song) = song.as_mut() else {
@@ -331,6 +338,7 @@ fn sync_structure(s: &mut AppState) -> bool {
     *text = next;
     *anchors = next_anchors;
     *revision = (*revision).wrapping_add(1);
+    *text_generation = text_generation.wrapping_add(1);
     true
 }
 

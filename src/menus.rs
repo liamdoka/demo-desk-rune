@@ -9,9 +9,9 @@
 //!
 //! Edit's Undo ⌘Z / Redo ⇧⌘Z are **not** items here. Rune's supported way to defer to the focused
 //! field is `App::standard_menus()`, which installs the standard Edit items and routes their key
-//! through the window, so a focused `TextEdit` undoes its own history and
-//! [`crate::keys::on_key`] sees the chord only when nothing else took it. A custom ⌘Z item would
-//! claim the equivalent from that standard item and bypass the field.
+//! through the window. [`crate::keys::on_key_capture`] first offers ⌘Z to current sheet chord
+//! history when the sheet is focused; otherwise a focused `TextEdit` handles its own history.
+//! A custom ⌘Z item would claim the equivalent from the standard item and bypass the field.
 
 use rune::{MenuItem, Shortcut, Tx};
 
