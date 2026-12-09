@@ -137,7 +137,7 @@ fn scene_song(s: &mut AppState) -> Song {
 }
 
 fn scene_store() -> Store {
-    Store::with_root(std::env::temp_dir().join("demo-desk-console-scene-Songs"))
+    Store::for_scene("console")
 }
 
 /// A 160-bar fixture trace for the review scene.

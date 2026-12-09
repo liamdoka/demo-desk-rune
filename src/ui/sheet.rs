@@ -772,7 +772,7 @@ fn paragraph_gaps(s: &AppState) -> Vec<(usize, f32)> {
 /// A scratch store for scenes. A dev typing into `--scene sheet` must never write a fixture over
 /// a real song, and quitting a scene must not flush one into the library.
 fn scene_store() -> Store {
-    Store::with_root(std::env::temp_dir().join("demo-desk-sheet-scene"))
+    Store::for_scene("sheet")
 }
 
 /// `sheet`: the shipped four-section fixture, chords and all.

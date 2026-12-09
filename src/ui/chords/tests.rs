@@ -511,11 +511,190 @@ fn drag_to_occupied_column_is_rejected() {
     );
 }
 
+// --- Empty-line chips (#52) --------------------------------------------------
+
+/// An empty section line keeps one chord slot at byte 0. `set_near` (the Add Chord path) places
+/// a chord there on purpose; the pill must paint at lane x 0 so the chord can be seen, selected,
+/// edited and cleared again.
+#[test]
+fn empty_line_chord_is_seen_selected_edited_and_cleared() {
+    let mut s = AppState::default();
+    s.doc.open(fixtures::empty_song());
+    let caret = s.doc.edit.focus;
+    assert!(
+        chords::set_near(&mut s, caret, "Em").is_some(),
+        "the Add Chord path places a chord on an empty line"
+    );
+    assert_eq!(offsets_of(&s, 0), vec![("Em".to_string(), 0)]);
+    let mut rt = runtime(s);
+
+    let field = rect(&rt, "lyrics");
+    let pill = rect(&rt, "chord-pill-0-0");
+    assert!(
+        (pill[0] - field[0]).abs() <= 1.0,
+        "the empty line's pill paints at lane x 0: pill {pill:?}, field {field:?}"
+    );
+    assert!(
+        pill[1] < field[1],
+        "the pill sits in the lane above the empty line: pill {pill:?}, field {field:?}"
+    );
+
+    // Select the pill by clicking it, as a user would.
+    rt.update(|s, _| s.chords.selected = None);
+    rt.frame(0.0);
+    rt.click("chord-pill-0-0");
+    assert_eq!(
+        rt.state.chords.selected,
+        Some((0, 0)),
+        "clicking the empty-line pill selects it"
+    );
+    assert!(rt.find("inline-chord-field").is_none());
+
+    // Enter opens the inline editor over the pill; type and commit a new name.
+    key(&mut rt, Key::Enter);
+    assert!(
+        rt.state.chords.editing.is_some(),
+        "Enter edits the selected empty-line chip"
+    );
+    assert!(
+        rt.find("inline-chord-field").is_some(),
+        "the inline editor is anchored over the empty line"
+    );
+    rt.frame(0.0);
+    key(&mut rt, Key::Text("7".to_string()));
+    key(&mut rt, Key::Enter);
+    assert_eq!(
+        offsets_of(&rt.state, 0),
+        vec![("7".to_string(), 0)],
+        "the edited chord keeps its empty-line slot"
+    );
+    assert!(
+        rt.find("chord-pill-0-0").is_some(),
+        "the renamed pill is still mounted"
+    );
+
+    // The commit leaves the renamed chip selected. Delete goes through the app key map, which
+    // owns the selected chip even while the lyrics field holds focus.
+    assert_eq!(
+        rt.state.chords.selected,
+        Some((0, 0)),
+        "the renamed chip is still selected"
+    );
+    let delete = KeyEvent {
+        key: Key::Delete,
+        mods: Mods::default(),
+    };
+    rt.update(|s, tx| {
+        assert!(
+            crate::keys::on_key_capture(s, &delete, tx),
+            "the app key map consumes Delete for the selected chip"
+        );
+    });
+    rt.frame(0.0);
+    assert!(
+        offsets_of(&rt.state, 0).is_empty(),
+        "Delete clears the empty-line chord"
+    );
+    assert!(
+        rt.find("chord-pill-0-0").is_none(),
+        "the pill unmounts after clearing"
+    );
+}
+
+#[test]
+fn empty_section_line_lane_marker_resolves_byte_zero() {
+    let mut s = AppState::default();
+    s.doc.open(fixtures::empty_song());
+    let mut rt = runtime(s);
+    let (lyrics, rect) = line_at(&rt, 0);
+    assert!(lyrics.is_empty(), "the section's only line is empty");
+    // The lane marker sits at lane x 0, the empty line's one chord slot.
+    rt.pointer_move(rect[0] + 2.0, rect[1] - 8.0);
+    rt.frame(0.0);
+    assert!(
+        rt.find("chord-marker-0").is_some(),
+        "an empty line's lane offers the insertion marker at byte 0"
+    );
+
+    click(&mut rt, rect[0] + 2.0, rect[1] - 8.0);
+    assert!(
+        rt.state.chords.editing.is_some(),
+        "the empty line's marker opens the inline editor"
+    );
+    key(&mut rt, Key::Text("D".to_string()));
+    key(&mut rt, Key::Enter);
+    assert_eq!(
+        offsets_of(&rt.state, 0),
+        vec![("D".to_string(), 0)],
+        "a chord added from the empty-line marker lands at byte 0"
+    );
+}
+
+#[test]
+fn blank_line_chord_is_seen_and_editable() {
+    // A blank line inside a section has no materialised anchor character: its paragraph is
+    // exactly empty in the sheet text, and its pill lives on a `line_widget` lane.
+    let mut s = AppState::default();
+    let mut song = fixtures::empty_song();
+    song.sections[0].lines = vec![Line::new("first"), Line::new("")];
+    s.doc.open(song);
+    let caret = s.doc.edit.text.len();
+    assert!(
+        chords::set_near(&mut s, caret, "G").is_some(),
+        "the Add Chord path places a chord on the blank line"
+    );
+    assert_eq!(offsets_of(&s, 1), vec![("G".to_string(), 0)]);
+    let mut rt = runtime(s);
+
+    let field = rect(&rt, "lyrics");
+    let pill = rect(&rt, "chord-pill-1-0");
+    assert!(
+        (pill[0] - field[0]).abs() <= 1.0,
+        "the blank line's pill paints at lane x 0: pill {pill:?}, field {field:?}"
+    );
+
+    rt.update(|s, _| s.chords.selected = None);
+    rt.frame(0.0);
+    rt.click("chord-pill-1-0");
+    assert_eq!(
+        rt.state.chords.selected,
+        Some((1, 0)),
+        "clicking the blank line's pill selects it"
+    );
+    key(&mut rt, Key::Enter);
+    assert!(
+        rt.find("inline-chord-field").is_some(),
+        "the inline editor is anchored on the blank line"
+    );
+}
+
 #[test]
 fn take_flag_hidden_below_600() {
     assert!(!lane::take_flag_visible(599.0));
     assert!(lane::take_flag_visible(600.0));
     assert!(lane::take_flag_visible(680.0));
+}
+
+// --- Themed drag target (#53) ------------------------------------------------
+
+#[test]
+fn drop_target_tint_uses_the_theme_accent() {
+    let tokyonight = crate::schemes::index("tokyonight");
+    assert_ne!(tokyonight, crate::schemes::DEFAULT);
+    for dark in [true, false] {
+        let accent = theme::accent(tokyonight, dark);
+        let tint = lane::drop_tint(tokyonight, dark);
+        assert_eq!(
+            tint,
+            accent.alpha(0.18),
+            "the target tint is the theme accent's 18% wash (dark={dark})"
+        );
+        assert_ne!(
+            accent.hex(),
+            theme::accent(crate::schemes::DEFAULT, dark).hex(),
+            "Tokyonight's accent differs from the built-in system accent (dark={dark})"
+        );
+    }
 }
 
 #[test]

@@ -228,8 +228,9 @@ pub(super) fn is_placement_free(
     let lyrics = line_text(text, &slot);
     let rel = at as usize;
     // `rel == lyrics.len()` is the append slot past the last character: no glyph to sit on, but a
-    // measured x (the line's width) and the same collision rules.
-    if lyrics.is_empty() || rel > lyrics.len() || !lyrics.is_char_boundary(rel) {
+    // measured x (the line's width) and the same collision rules. An empty line has that same
+    // single slot at 0; `set_near` deliberately puts a chord there right after Add section.
+    if rel > lyrics.len() || !lyrics.is_char_boundary(rel) {
         return false;
     }
     if rel < lyrics.len() && char_at(lyrics, rel).is_none() {
@@ -410,7 +411,7 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
             {
                 let start = slot.lyrics_start + target_rel as usize;
                 field = field.text_highlight(
-                    TextHighlight::new(start..start + len, rune::tok::accent(0, dark).alpha(0.18))
+                    TextHighlight::new(start..start + len, drop_tint(scheme, dark))
                         .pad(0.0)
                         .radius(2.0)
                         .vpad(0.0)
@@ -509,7 +510,8 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
                 Some(rect) => rect[0] - field_x,
                 // A chord past the last character has no glyph to key a highlight to; its pill
                 // sits at the measured end of the line, the x the drop and collision rules use.
-                None if at >= lyrics.len() && !lyrics.is_empty() => chip_x(lyrics, at, style),
+                // An empty line's only slot is byte 0, so its pill paints at lane x 0.
+                None if at >= lyrics.len() => chip_x(lyrics, at, style),
                 // The first frame has no highlight layout yet; the next sees it.
                 None => continue,
             };
@@ -684,9 +686,6 @@ fn marker_at(s: &AppState, paragraph: usize, offset: usize, x: f32) -> Option<u3
     }
     let slot = slot_for(s, paragraph)?;
     let lyrics = line_text(text, &slot).to_string();
-    if lyrics.is_empty() {
-        return None;
-    }
     let rel = column_at(
         &lyrics,
         x,
@@ -780,6 +779,13 @@ fn drop_target(paragraph: usize, lyrics: &str, rel: usize, color: Color, style: 
         .radius(1.0)
         .fill(color)
         .a11y_hidden()
+}
+
+/// The character tint under a drag's snapped target: the theme accent at the shipped 18% wash.
+/// It follows the same scheme as the chip outline and hover rail, so a non-default theme does
+/// not leave a macOS-blue tint under a themed chip.
+pub(super) fn drop_tint(scheme: usize, dark: bool) -> Color {
+    theme::accent(scheme, dark).alpha(0.18)
 }
 
 /// How a lane pill paints: the shipped selection ring and the drag's invisible source.

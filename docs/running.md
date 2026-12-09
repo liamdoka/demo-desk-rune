@@ -37,9 +37,26 @@ RUNE_DIRS_ROOT=out/dirs target/debug/demo-desk --theme dark --scale 2 --size 118
 scripts/screens.sh out                        # every scene → PNG + element tree
 ```
 
+`screens.sh` renders the registered scenes in both appearances. The default captures land in `out/`
+and the light counterparts in `out/light/`; scenes that explicitly select light keep their usual
+paths in `out/`. The script uses fresh data roots and exits with the scene name and Rune's diagnostics
+if a render fails. Set `BIN` to use an existing app binary instead of building.
+
 `--settle` finishes springs; use `--at 2.0` for timed states. Prefer `--tree` assertions over pixels.
 `tests/scripts/journey.json` is the scripted interaction contract; `--tree-at mark:NAME`
 dumps the tree at a mark.
+
+## One instance per songs directory
+
+The app locks `<songs>/.demo-desk.lock` before Rune starts, so a second launch against the same
+`RUNE_DIRS_ROOT` never runs the `.part` sweep or writes `song.json`. A windowed second launch brings
+the owner forward and exits; a headless one exits nonzero with Rune's diagnostics. This is keyed by
+the songs directory (not Rune's app id), so it also covers `open -n` on a bundled macOS app and does
+not take over an owner that has hung. Use a different `RUNE_DIRS_ROOT` to run side by side.
+
+```sh
+scripts/instance-guard.sh                    # headless refusal + active-recording proof
+```
 
 ## Scripted journey
 

@@ -22,6 +22,8 @@ Visible differences from the shipped SwiftUI app (M9 + M10), and why. Every entr
    the take is stopped or cancelled, keeping the recording and take row together. (U09/U12, #31)
 9. **Lyrics export reports its result at the window level.** A successful export shows a toast;
    a failure shows a dismissible callout even when Song Details is closed. (U08/U13, #37)
+10. **One process owns the songs directory.** A forced second launch brings the first forward,
+   protecting in-flight takes and song edits from a second writer. (U03, #57)
 
 ## Pending deliberate fixes
 

@@ -18,6 +18,7 @@
 //! [`Store::migrate`] are blocking and belong on a worker, never in `view`.
 
 pub mod paths;
+pub mod session;
 
 mod migrate;
 mod scan;
@@ -131,6 +132,18 @@ pub struct Store {
 }
 
 impl Store {
+    /// A fixture store outside the actual library. Script runners supply a separate data root;
+    /// interactive scenes without one use a private scratch directory.
+    pub fn for_scene(name: &str) -> Self {
+        let base = rune::dirs::AppDirs::new(paths::APP_ID)
+            .filter(|dirs| !cfg!(test) && dirs.is_rooted())
+            .map_or_else(
+                || std::env::temp_dir().join(format!("demo-desk-scene-{}", Uuid::new_v4())),
+                |dirs| dirs.data().join("Scenes"),
+            );
+        Self::with_root(base.join(name).join(paths::SONGS_DIR))
+    }
+
     /// The production store: `<AppDirs::data("liamdoka.demo-desk")>/Songs`.
     ///
     /// Resolves through `RUNE_DIRS_ROOT`, so a headless run or a test script is isolated without

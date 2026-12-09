@@ -59,9 +59,12 @@ const SCENES: &[Scene] = &[
     ("console-recording", ui::console::scene_recording),
     ("console-review", ui::console::scene_review),
     ("details", ui::details::scene_details),
-    ("focus", |s| s.focus_mode = true),
+    ("focus", |s| {
+        ui::library::scene_empty(s);
+        ui::shell::set_focus_mode(s, true);
+    }),
     ("light", |s| {
-        ui::sheet::scene_sheet(s);
+        ui::library::scene_library(s);
         s.appearance = rune::ColorScheme::Light;
     }),
     ("settings-light", |s| {
@@ -122,8 +125,32 @@ fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-fn main() {
-    rune::set_app_id("liamdoka.demo-desk");
+fn main() -> std::process::ExitCode {
+    use std::process::ExitCode;
+    use store::session::{self, Claim};
+
+    rune::set_app_id(store::paths::APP_ID);
+    let headless = rune::is_headless();
+    // Claim the actual songs directory before Rune initializes the app or starts the launch sweep.
+    // This also covers a forced new bundle instance and never takes over from a hung process.
+    let _songs_lock = match session::claim() {
+        Ok(Claim::Acquired(lock)) => lock,
+        Ok(Claim::Occupied(pid)) if !headless => {
+            #[cfg(target_os = "macos")]
+            if let Some(pid) = pid {
+                session::activate_owner(pid);
+            }
+            return ExitCode::SUCCESS;
+        }
+        Ok(Claim::Occupied(_)) => {
+            eprintln!("Demo Desk: the songs directory is in use; choose a separate RUNE_DIRS_ROOT");
+            return ExitCode::FAILURE;
+        }
+        Err(error) => {
+            eprintln!("Demo Desk: could not lock the songs directory: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let spec = AppSpec::<AppState> {
         scenes: SCENES,
         min_size: Some((1140.0, 640.0)),
@@ -182,6 +209,8 @@ fn main() {
     .on_close_request(crate::ui::save::on_close_request)
     .on_power(crate::ui::save::on_power)
     .run();
+    // Leave release to the OS so even a worker still winding down cannot outlive the lock.
+    std::process::exit(0);
 }
 
 #[cfg(test)]
@@ -197,6 +226,41 @@ mod tests {
         assert_eq!(names.len(), SCENES.len(), "duplicate scene name");
         assert!(names.contains("console-review"));
         assert!(names.contains("chords"));
+    }
+
+    fn scene_runtime(name: &str) -> rune::Runtime<AppState> {
+        let (_, build) = SCENES
+            .iter()
+            .find(|(scene, _)| *scene == name)
+            .unwrap_or_else(|| panic!("{name} is not registered"));
+        let mut state = AppState::default();
+        build(&mut state);
+        let env = rune::Env {
+            system_dark: true,
+            scale: 2.0,
+        };
+        let mut rt = rune::Runtime::new(state, ui::view, (1180.0, 760.0), env);
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn focus_scene_collapses_panes_instead_of_only_setting_a_flag() {
+        let empty = scene_runtime("empty");
+        let focus = scene_runtime("focus");
+
+        assert!(empty.state.overlays.sidebar_pane.is_open());
+        assert!(empty.state.overlays.console_pane.is_open());
+        assert!(focus.state.focus_mode);
+        assert!(!focus.state.overlays.sidebar_pane.is_open());
+        assert!(!focus.state.overlays.console_pane.is_open());
+
+        let (empty_sheet_x, _) = empty.find("sheet").unwrap_or((0.0, 0.0));
+        let (focus_sheet_x, _) = focus.find("sheet").unwrap_or((0.0, 0.0));
+        assert!(
+            focus_sheet_x > empty_sheet_x + 80.0,
+            "the sheet takes the collapsed space: empty {empty_sheet_x}, focus {focus_sheet_x}"
+        );
     }
 
     #[test]
