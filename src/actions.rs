@@ -76,6 +76,14 @@ pub fn add_chord(s: &mut AppState, tx: &mut Tx) {
     crate::ui::chords::add_chord(s, tx);
 }
 
+pub fn open_settings(s: &mut AppState, _tx: &mut Tx) {
+    crate::ui::settings::open(s);
+}
+
+pub fn song_details(s: &mut AppState, _tx: &mut Tx) {
+    crate::ui::details::open(s);
+}
+
 pub fn find_in_library(_s: &mut AppState, tx: &mut Tx) {
     crate::ui::library::focus_search(tx);
 }

@@ -10,6 +10,7 @@ pub mod details;
 pub mod library;
 pub mod overlays;
 pub mod save;
+pub mod settings;
 pub mod sheet;
 pub mod shell;
 

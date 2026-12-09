@@ -26,6 +26,7 @@ pub enum OverlayKey {
     AddChord,
     InputMix,
     More,
+    Settings,
     ConfirmArchive,
     ConfirmDeleteSection,
 }
@@ -39,6 +40,7 @@ impl OverlayKey {
             Self::AddChord => "add-chord",
             Self::InputMix => "input-mix",
             Self::More => "more",
+            Self::Settings => "settings",
             Self::ConfirmArchive => "confirm-archive",
             Self::ConfirmDeleteSection => "confirm-delete-section",
         }
@@ -53,6 +55,7 @@ impl OverlayKey {
             Self::AddChord => "toolbar-add-chord",
             Self::InputMix => "console-input",
             Self::More => "toolbar-more",
+            Self::Settings => "toolbar-details",
             Self::ConfirmArchive | Self::ConfirmDeleteSection => "sidebar",
         }
     }
@@ -65,6 +68,7 @@ impl OverlayKey {
             Self::AddChord => "Add Chord",
             Self::InputMix => "Input & Mix",
             Self::More => "More",
+            Self::Settings => "Settings",
             Self::ConfirmArchive => "Archive song?",
             Self::ConfirmDeleteSection => "Delete section?",
         }
@@ -73,6 +77,14 @@ impl OverlayKey {
     /// True for the confirms, which render as a modal [`Dialog`] rather than a popover.
     pub fn is_confirm(self) -> bool {
         matches!(self, Self::ConfirmArchive | Self::ConfirmDeleteSection)
+    }
+
+    /// Dialog width: Settings is a form and needs more room than a confirm.
+    fn dialog_width(self) -> f32 {
+        match self {
+            Self::Settings => 420.0,
+            _ => 360.0,
+        }
     }
 
     /// The popover surface's pinned `(width, padding)`, when the body is a fixed-width form.
@@ -211,7 +223,7 @@ impl Overlays {
         Dialog::new(key.key(), key.title())
             .open(true)
             .fit()
-            .width(360.0)
+            .width(key.dialog_width())
             .click_outside(click_outside)
             .on_close(|s: &mut AppState| s.overlays.close())
             .child(body)
@@ -271,7 +283,15 @@ pub fn layer(s: &AppState, k: &Kit) -> Vec<El> {
     let mut layer = Vec::new();
     let overlays = &s.overlays;
     if let Some(key) = overlays.open {
-        if key.is_confirm() {
+        if key == OverlayKey::Settings {
+            overlays.dialog(
+                k,
+                &mut layer,
+                key,
+                crate::ui::settings::body(s, k),
+                crate::ui::settings::footer(s, k),
+            );
+        } else if key.is_confirm() {
             overlays.confirm(k, &mut layer, key);
         } else {
             let body = body(s, k, key);

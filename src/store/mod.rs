@@ -318,6 +318,7 @@ const KEY_CHANNEL_MODE: &str = "channel_mode";
 const KEY_TEXT_SIZE: &str = "text_size";
 const KEY_FOCUS_MODE: &str = "focus_mode";
 const KEY_MONO_LYRICS: &str = "mono_lyrics";
+const KEY_CLICK: &str = "click_enabled";
 
 /// The app's small settings, via [`rune::prefs::Prefs`].
 ///
@@ -331,8 +332,19 @@ impl Prefs {
     /// Preferences for `liamdoka.demo-desk` in the platform config folder
     /// (`RUNE_DIRS_ROOT`/`RUNE_PREFS_DIR` aware).
     pub fn open() -> Self {
-        Self {
-            inner: rune::prefs::Prefs::open(paths::APP_ID),
+        // Tests must never write the developer's real preferences. Persistence itself is covered
+        // by `Prefs::at(temp)`; UI tests only need the in-memory store.
+        #[cfg(test)]
+        {
+            Self {
+                inner: rune::prefs::Prefs::memory(),
+            }
+        }
+        #[cfg(not(test))]
+        {
+            Self {
+                inner: rune::prefs::Prefs::open(paths::APP_ID),
+            }
         }
     }
 
@@ -406,6 +418,15 @@ impl Prefs {
 
     pub fn set_mono_lyrics(&mut self, on: bool) -> Result<(), StoreError> {
         self.set(KEY_MONO_LYRICS, &on)
+    }
+
+    /// Whether the metronome click is on by default for a new take.
+    pub fn click_enabled(&self) -> bool {
+        self.inner.get(KEY_CLICK).unwrap_or(false)
+    }
+
+    pub fn set_click_enabled(&mut self, on: bool) -> Result<(), StoreError> {
+        self.set(KEY_CLICK, &on)
     }
 
     fn set<T: Serialize + ?Sized>(&mut self, key: &str, value: &T) -> Result<(), StoreError> {

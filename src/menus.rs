@@ -52,6 +52,13 @@ pub const COMMANDS: &[Command] = &[
         keys_first: false,
     },
     Command {
+        title: "Settings…",
+        menu: "File",
+        shortcut: "cmd+,",
+        action: crate::actions::open_settings,
+        keys_first: false,
+    },
+    Command {
         title: "Export Lyrics…",
         menu: "File",
         shortcut: "cmd+e",
@@ -70,6 +77,13 @@ pub const COMMANDS: &[Command] = &[
         menu: "View",
         shortcut: "cmd+f",
         action: search_songs,
+        keys_first: false,
+    },
+    Command {
+        title: "Song Details…",
+        menu: "Song",
+        shortcut: "cmd+i",
+        action: crate::actions::song_details,
         keys_first: false,
     },
     Command {
@@ -142,9 +156,11 @@ mod tests {
     const SHIPPED: &[(&str, &str, &str)] = &[
         ("File", "New Song", "cmd+n"),
         ("File", "Save", "cmd+s"),
+        ("File", "Settings…", "cmd+,"),
         ("File", "Export Lyrics…", "cmd+e"),
         ("View", "Focus Mode", "shift+cmd+f"),
         ("View", "Search Songs", "cmd+f"),
+        ("Song", "Song Details…", "cmd+i"),
         ("Song", "Add Chord…", "cmd+k"),
         ("Song", "Record", "cmd+r"),
     ];

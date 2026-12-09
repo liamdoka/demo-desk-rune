@@ -382,10 +382,12 @@ fn prefs_round_trip_the_last_selection_and_display_choices() {
         ok(prefs.set_text_size(1.25));
         ok(prefs.set_focus_mode(true));
         ok(prefs.set_mono_lyrics(false));
+        ok(prefs.set_click_enabled(true));
     }
 
     let prefs = Prefs::at(&path);
     assert!(!prefs.mono_lyrics(), "mono lyrics round-trips");
+    assert!(prefs.click_enabled(), "click round-trips");
     assert_eq!(prefs.last_song(), Some(uid(71)));
     assert_eq!(prefs.last_section(), Some(uid(72)));
     assert_eq!(prefs.channel_mode().as_deref(), Some("mix"));

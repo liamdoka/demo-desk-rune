@@ -59,6 +59,7 @@ const SCENES: &[Scene] = &[
     ("console-review", ui::console::scene_review),
     ("details", ui::details::scene_details),
     ("focus", |s| s.focus_mode = true),
+    ("settings", |s| crate::ui::settings::open(s)),
     ("error-mic-denied", ui::console::scene_error_mic),
     ("error-missing-file", ui::console::scene_error_missing),
     ("theme-swatches", ui::chrome::scene_theme_swatches),
@@ -92,7 +93,16 @@ fn main() {
             handle: Some(handle.clone()),
             ..AppState::default()
         };
-        state.mono_lyrics = crate::store::Prefs::open().mono_lyrics();
+        let prefs = crate::store::Prefs::open();
+        state.mono_lyrics = prefs.mono_lyrics();
+        state.text_scale = prefs.text_size().unwrap_or(1.0);
+        state.console.click = prefs.click_enabled();
+        if let Some(mode) = prefs
+            .channel_mode()
+            .and_then(|m| crate::audio::capture::ChannelMode::from_pref(&m))
+        {
+            state.console.channels = mode;
+        }
         // U05: per-device capture with channel selection and the ExtAudioFile AAC writer.
         #[cfg(feature = "native-capture")]
         state

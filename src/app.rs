@@ -65,6 +65,8 @@ pub struct AppState {
     pub focus_mode: bool,
     /// Monospace lyric sheet (default on; chords are character-anchored).
     pub mono_lyrics: bool,
+    /// App-wide text scale (0.9 / 1.0 / 1.1 from Settings).
+    pub text_scale: f32,
     pub error: Option<AppError>,
 }
 
@@ -83,6 +85,7 @@ impl Default for AppState {
             save: SaveMachine::default(),
             focus_mode: false,
             mono_lyrics: true,
+            text_scale: 1.0,
             error: None,
         }
     }

@@ -636,12 +636,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
 
     // Body 15 / line height 22 comes from the theme; vertical rhythm comes from paragraph gaps,
     // never from line spacing (a taller line inflates the caret).
-    let body_style = if s.mono_lyrics {
-        theme::type_::BODY.mono()
-    } else {
-        theme::type_::BODY
-    };
-    let mut field = text_input(&s.doc.edit, body_style)
+    let mut field = text_input(&s.doc.edit, theme::body_style(s.text_scale, s.mono_lyrics))
         .key("lyrics")
         .label("Lyrics")
         .w_full()

@@ -224,6 +224,18 @@ static KIT_DARK: OnceLock<Kit> = OnceLock::new();
 /// The cache key is the appearance only, so a live accent change does not rebuild it. A caller
 /// that must follow the OS live (U08's shell) uses `KitTheme::new(|env| theme::kit_for(env))`
 /// instead, whose own LRU caches per environment.
+/// The sheet's body style at a text scale, optionally monospaced.
+///
+/// `TextStyle` has no size setter, so the scale is applied when the style is built.
+pub fn body_style(scale: f32, mono: bool) -> rune::TextStyle {
+    let scale = scale.clamp(0.8, 1.3);
+    let mut style = rune::TextStyle::new(15.0 * scale, 400.0).lh(22.0 * scale);
+    if mono {
+        style = style.mono();
+    }
+    style
+}
+
 pub fn kit(dark: bool) -> &'static Kit {
     let cell = if dark { &KIT_DARK } else { &KIT_LIGHT };
     cell.get_or_init(|| {

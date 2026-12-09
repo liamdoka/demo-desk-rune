@@ -37,7 +37,7 @@ const MORE_LABEL: &str = "More";
 
 /// The root view: the shell, then the overlay layer above it.
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let k = kit(cx.system_dark());
+    let k = kit_scaled(cx.system_dark(), s.text_scale);
 
     let split = SplitView::new(sheet::view(s, cx, k))
         .sidebar(
@@ -78,14 +78,32 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 /// and a popover must close on Escape (the components own the dismissal). `theme.rs` is a Phase-0
 /// file, so the shell keeps its own cached pair: the same tokens with that one flag set.
 pub fn kit(dark: bool) -> &'static Kit {
-    static LIGHT: OnceLock<Kit> = OnceLock::new();
-    static DARK: OnceLock<Kit> = OnceLock::new();
-    let cell = if dark { &DARK } else { &LIGHT };
-    cell.get_or_init(|| {
-        let mut k = theme::kit(dark).clone();
-        k.popover_escape = true;
-        k
-    })
+    kit_scaled(dark, 1.0)
+}
+
+/// The shell kit at one of the three Settings text sizes (0.9 / 1.0 / 1.1), cached per
+/// appearance and step. `theme::kit` is cached per appearance only; scaling a cached kit per
+/// frame would allocate.
+pub fn kit_scaled(dark: bool, scale: f32) -> &'static Kit {
+    static CACHE: OnceLock<[[Kit; 3]; 2]> = OnceLock::new();
+    let step = if scale < 0.95 {
+        0
+    } else if scale > 1.05 {
+        2
+    } else {
+        1
+    };
+    let all = CACHE.get_or_init(|| {
+        let scales = [0.9_f32, 1.0, 1.1];
+        std::array::from_fn(|appearance| {
+            std::array::from_fn(|index| {
+                let mut k = theme::kit(appearance == 1).clone();
+                k.popover_escape = true;
+                theme::with_text_scale(&k, scales[index])
+            })
+        })
+    });
+    &all[usize::from(dark)][step]
 }
 
 /// Focus Mode: collapse both panes on one spring, leaving the sheet (and the strip) full width.
