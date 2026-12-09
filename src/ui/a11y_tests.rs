@@ -317,6 +317,81 @@ mod tests {
         );
     }
 
+    /// Settings' rail and theme picker are groups of radios with one checked selection each,
+    /// not five unrelated buttons. This is the tree VoiceOver reads (issue #49).
+    #[test]
+    fn settings_rail_and_theme_grid_announce_their_selection() {
+        use crate::app::SettingsTab;
+
+        let mut rt = Runtime::new(
+            AppState::default(),
+            crate::ui::shell::view,
+            (1180.0, 760.0),
+            Env {
+                system_dark: true,
+                scale: 2.0,
+            },
+        );
+        rt.update(crate::actions::open_settings);
+        rt.frame(0.0);
+
+        let tree = rt.accessibility_json();
+        let rail = node(&tree, "settings-rail").expect("the rail is in the tree");
+        assert_eq!(rail["role"], "radio-group", "the five pages are one group");
+        assert_eq!(name(rail), "Settings pages");
+
+        let selected = node(&tree, "settings-tab-appearance").expect("the selected page");
+        assert_eq!(selected["role"], "radio-button");
+        assert_eq!(name(selected), "Appearance");
+        assert!(
+            states(selected).contains(&"checked"),
+            "the selected page announces its selection"
+        );
+        for tab in SettingsTab::ALL.iter().skip(1) {
+            let row = node(&tree, &format!("settings-tab-{}", tab.key()))
+                .unwrap_or_else(|| panic!("{} is in the group", tab.title()));
+            assert_eq!(row["role"], "radio-button");
+            assert!(
+                states(row).contains(&"unchecked"),
+                "{} is not the selected page",
+                tab.title()
+            );
+        }
+
+        let themes = node(&tree, "settings-themes").expect("the theme grid is a group");
+        assert_eq!(themes["role"], "radio-group");
+        assert_eq!(name(themes), "Theme");
+        let default = crate::schemes::id_at(crate::schemes::DEFAULT);
+        let card = node(&tree, &format!("settings-theme-{default}")).expect("the default card");
+        assert_eq!(card["role"], "radio-button");
+        assert!(
+            states(card).contains(&"checked"),
+            "the selected theme is checked"
+        );
+
+        rt.click("settings-theme-gruvbox");
+        rt.frame(0.0);
+        let tree = rt.accessibility_json();
+        let gruvbox = node(&tree, "settings-theme-gruvbox").expect("the picked card");
+        assert!(
+            states(gruvbox).contains(&"checked"),
+            "the picked theme is checked"
+        );
+        let old = node(&tree, &format!("settings-theme-{default}")).expect("the old card");
+        assert!(states(old).contains(&"unchecked"));
+
+        rt.click("settings-tab-lyrics");
+        rt.frame(0.0);
+        let tree = rt.accessibility_json();
+        let lyrics = node(&tree, "settings-tab-lyrics").expect("the new page");
+        assert!(
+            states(lyrics).contains(&"checked"),
+            "the rail follows the page"
+        );
+        let appearance = node(&tree, "settings-tab-appearance").expect("the old page");
+        assert!(states(appearance).contains(&"unchecked"));
+    }
+
     fn tab_through(rt: &mut Runtime<AppState>, presses: usize) -> Vec<String> {
         let mut seen = Vec::new();
         for _ in 0..presses {

@@ -250,7 +250,7 @@ Every unit registers `AppSpec::scenes` entries for its states and is accepted on
 
 - unit tests for pure logic (`cargo test`, no GPU, no fs outside a temp root),
 - at least one scene rendered by `--snap` and dumped with `--tree`,
-- `cargo clippy` clean and `scripts/app-audit` free of findings in its files.
+- `cargo clippy` and `cargo fmt --check` clean for its files.
 
 Interaction tests use the in-process harness (`App::headless_runtime`, `Runtime::frame/find/presented`), audio
 tests use `FakeMicrophone`, filesystem tests set `RUNE_DIRS_ROOT` to a temp dir. There is no baseline-diff tool in

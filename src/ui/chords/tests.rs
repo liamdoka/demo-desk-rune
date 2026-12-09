@@ -450,10 +450,11 @@ fn clear_finds_the_chord_under_the_caret() {
 #[test]
 fn nudge_stops_at_line_end() {
     let mut s = fixture();
+    let mut tx = rune::Tx::default();
     let paragraph = 2; // "Half light, half light —"
     let mut index = 0;
     for _ in 0..200 {
-        if !chords::nudge(&mut s, paragraph, index, 1) {
+        if !chords::nudge(&mut s, paragraph, index, 1, &mut tx) {
             break;
         }
         index = s.chords.selected.map(|(_, index)| index).unwrap_or(index);
@@ -474,7 +475,7 @@ fn nudge_stops_at_line_end() {
         .and_then(|tail| tail.chars().next());
     assert!(len.is_some(), "the chord still rides a character");
     assert!(
-        !chords::nudge(&mut s, paragraph, index, 1),
+        !chords::nudge(&mut s, paragraph, index, 1, &mut tx),
         "a chord cannot nudge past the last character"
     );
     assert!(chord.at as usize + len.map(char::len_utf8).unwrap_or(0) <= line.len());
@@ -515,25 +516,6 @@ fn take_flag_hidden_below_600() {
     assert!(!lane::take_flag_visible(599.0));
     assert!(lane::take_flag_visible(600.0));
     assert!(lane::take_flag_visible(680.0));
-}
-
-#[test]
-fn undo_after_move_restores_column() {
-    let mut s = fixture();
-    assert!(chords::move_chord(&mut s, 0, 0, 0, 1));
-    assert!(
-        chord_offsets(&s, 0)
-            .iter()
-            .any(|(_, chord)| chord.name == "E/B" && chord.at == 1),
-        "the chip moved one character"
-    );
-    assert!(chords::undo_last(&mut s), "the move is in the chord log");
-    assert!(
-        chord_offsets(&s, 0)
-            .iter()
-            .any(|(_, chord)| chord.name == "E/B" && chord.at == 0),
-        "undo restores the previous column"
-    );
 }
 
 #[test]

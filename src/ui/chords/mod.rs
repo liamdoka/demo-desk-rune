@@ -12,17 +12,14 @@
 //! composition just as the chip does.
 //!
 //! **Undo.** Chord mutations are app state, not text attributes, so `TextEdit`'s history cannot
-//! see them. [`undo`] pops a [`ChordDelta`] when [`ChordUi::last_op`] is `Chord` *and* the text is
-//! still the text the chord op saw. A text edit after a chord op changes the fingerprint, so ⌘Z
-//! goes back to the field's own history instead of undoing an older chord.
+//! see them. [`undo`] reverses chord edits from the current sheet text generation. A later text edit
+//! can rebase or remove chords, so earlier deltas stay unavailable even if the lyrics return to
+//! the same text.
 
 mod editor;
 mod lane;
 #[cfg(test)]
 mod tests;
-
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 
 use rune::{Key, KeyEvent, Mods, PointerPress, TextEdit, Tx};
 
@@ -124,8 +121,8 @@ pub struct ChordUi {
     pub hover_line: Option<usize>,
     /// The insertion marker's slot: `(paragraph, absolute byte)` chosen by the hovered lane.
     pub hover_marker: Option<(usize, u32)>,
-    /// The text the newest chord op saw; a later text edit makes ⌘Z a text undo.
-    pub(crate) text_fingerprint: u64,
+    /// The sheet text generation shared by all deltas in this log.
+    text_generation: u64,
     pub(crate) scratch: TextEdit,
 }
 
@@ -141,7 +138,7 @@ impl Default for ChordUi {
             context: None,
             hover_line: None,
             hover_marker: None,
-            text_fingerprint: 0,
+            text_generation: 0,
             scratch: TextEdit::default(),
         }
     }
@@ -166,12 +163,6 @@ impl ChordUi {
 }
 
 const UNDO_LIMIT: usize = 64;
-
-fn fingerprint(text: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    text.hash(&mut hasher);
-    hasher.finish()
-}
 
 /// Rebase a chord offset to a scalar boundary inside `line`. `line.len()` is kept: it is the
 /// append slot past the last character, which a drop to the right of the line targets.
@@ -200,18 +191,17 @@ fn previous_boundary(line: &str, at: usize) -> Option<usize> {
         .map(|(index, _)| index)
 }
 
-fn touch(s: &mut AppState) {
-    s.doc.revision = s.doc.revision.wrapping_add(1);
-    s.chords.text_fingerprint = fingerprint(&s.doc.edit.text);
-}
-
 fn record(s: &mut AppState, delta: ChordDelta) {
+    if s.chords.last_op == OpKind::Text || s.chords.text_generation != s.doc.text_generation {
+        s.chords.undo.clear();
+        s.chords.text_generation = s.doc.text_generation;
+    }
     if s.chords.undo.len() >= UNDO_LIMIT {
         s.chords.undo.remove(0);
     }
     s.chords.undo.push(delta);
     s.chords.last_op = OpKind::Chord;
-    touch(s);
+    s.doc.revision = s.doc.revision.wrapping_add(1);
 }
 
 // --- mutations --------------------------------------------------------------
@@ -367,14 +357,15 @@ pub fn clear_under_caret(s: &mut AppState, caret: usize) -> Option<usize> {
     clear_chord(s, line, found).then_some(line)
 }
 
-/// Move a chord from one line/byte to another, refusing occupied targets. Returns whether it
-/// moved.
+/// Move a chord from one line/byte to another, refusing occupied targets. A successful move
+/// records undo and arms autosave.
 pub fn move_chord(
     s: &mut AppState,
     from_line: usize,
     from_at: u32,
     to_line: usize,
     to_at: u32,
+    tx: &mut Tx,
 ) -> bool {
     if from_line == to_line && from_at == to_at {
         return false;
@@ -491,12 +482,13 @@ pub fn move_chord(
         .unwrap_or(0);
     s.chords.selected = Some((to_line, index));
     s.chords.hover_line = Some(to_line);
+    crate::ui::save::mark_dirty(s, tx);
     true
 }
 
 /// Nudge the selected chord `delta` characters (`-1` or `1`) inside its line. Stops at the line
 /// edge and refuses an occupied slot.
-pub fn nudge(s: &mut AppState, line: usize, index: usize, delta: isize) -> bool {
+pub fn nudge(s: &mut AppState, line: usize, index: usize, delta: isize, tx: &mut Tx) -> bool {
     if delta == 0 {
         return false;
     }
@@ -525,7 +517,7 @@ pub fn nudge(s: &mut AppState, line: usize, index: usize, delta: isize) -> bool 
     let Some(target) = target else {
         return false;
     };
-    move_chord(s, line, chord, line, target as u32)
+    move_chord(s, line, chord, line, target as u32, tx)
 }
 
 /// Set a chord near `caret`: the caret's own character if free, else the nearest free character on
@@ -560,12 +552,12 @@ pub fn set_near(s: &mut AppState, caret: usize, name: &str) -> Option<usize> {
 }
 
 /// Reverse the newest chord mutation. Returns whether one was reversed.
-pub fn undo_last(s: &mut AppState) -> bool {
+fn undo_last(s: &mut AppState) -> bool {
     if s.chords.last_op != OpKind::Chord {
         return false;
     }
-    if s.chords.text_fingerprint != fingerprint(&s.doc.edit.text) {
-        // A text edit happened after the chord op: its own history is newer.
+    if s.chords.text_generation != s.doc.text_generation {
+        s.chords.last_op = OpKind::Text;
         return false;
     }
     let Some(delta) = s.chords.undo.pop() else {
@@ -591,14 +583,16 @@ pub fn undo_last(s: &mut AppState) -> bool {
         } => move_without_log(s, to_line, to_at, from_line, from_at, &name),
     };
     if changed {
-        touch(s);
+        s.doc.revision = s.doc.revision.wrapping_add(1);
+        s.chords.selected = None;
         if s.chords.undo.is_empty() {
             s.chords.last_op = OpKind::Text;
         }
     } else {
-        // Put it back so a failed reversal does not silently eat history. Failure means the
-        // line structure changed under the delta (a section delete, a rebuild).
+        // The delta no longer matches the document. Yield to text history instead of retrying
+        // the same entry on every ⌘Z.
         s.chords.undo.push(delta);
+        s.chords.last_op = OpKind::Text;
     }
     changed
 }
@@ -978,8 +972,8 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             tx.focus("lyrics", false);
             true
         }
-        Key::Left => nudge(s, line, index, -1),
-        Key::Right => nudge(s, line, index, 1),
+        Key::Left => nudge(s, line, index, -1, tx),
+        Key::Right => nudge(s, line, index, 1, tx),
         Key::Enter => {
             begin_edit(s, line, index, None, tx);
             true

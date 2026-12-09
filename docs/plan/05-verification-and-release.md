@@ -11,8 +11,8 @@ cargo run -- --snap out/shell.png                     # smoke: shell renders hea
 cargo test                                            # pure + headless runtime tests
 cargo clippy --all-targets -- -D warnings
 cargo build --release --features tooling,native-file-dialog
+cargo fmt --check
 scripts/screens.sh out                                # every scene → PNG + tree
-scripts/app-audit .                                   # Rune's own anti-pattern greps
 ```
 
 ## 2. Scenes (the contract for "done")

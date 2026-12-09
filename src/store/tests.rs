@@ -415,6 +415,23 @@ fn prefs_round_trip_the_last_selection_and_display_choices() {
     assert!(Prefs::memory().last_song().is_none());
 }
 
+#[test]
+fn unreadable_prefs_are_quarantined_whole_not_treated_as_missing_values() {
+    let temp = TempRoot::new("store-prefs-corrupt");
+    let path = temp.path().join("prefs.json");
+    let bad = temp.path().join("prefs.json.bad");
+    write_file(&path, br#"{"last_song":"#);
+
+    let prefs = Prefs::at(&path);
+    assert_eq!(prefs.last_song(), None, "the store starts empty");
+    assert!(!path.exists(), "the unreadable file is moved aside");
+    assert_eq!(
+        read_file(&bad),
+        br#"{"last_song":"#,
+        "the quarantined bytes are kept"
+    );
+}
+
 // --- migration fixture ------------------------------------------------------
 
 const SONG_A: &str = "AB7EA3C8-297D-4AA4-833E-C9F1916CDCED";

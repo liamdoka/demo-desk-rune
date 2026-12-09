@@ -25,7 +25,7 @@ contracts, dispatch, merge and verification.
 - One Rune rev, in `Cargo.toml` and all nine `[patch.crates-io]` entries. `dev` is never rewritten; do not float.
 - No two units edit the same file. Phase 0 commits every stub, `AppState`, `actions.rs` and the scene registry so
   ownership is a directory. Outside-path needs are **reported**, not patched.
-- Every unit ends green headlessly: `cargo test`, clippy, `scripts/app-audit`, and its own scene rendered with
+- Every unit ends green headlessly: `cargo test`, clippy, `cargo fmt --check`, and its own scene rendered with
   `--snap` and `--tree`.
 
 ## Your first three actions

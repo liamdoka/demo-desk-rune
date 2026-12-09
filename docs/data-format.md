@@ -101,13 +101,17 @@ name is reported as corrupt and left untouched.
 | `takes[].duration` | Measured from the finished audio file, not the wall clock. |
 | `takes[].trim_start`, `trim_end` | Absolute seconds in the file. `trim_end <= 0` means "to the end". A version shares the file with its source. |
 
-Writes are atomic: temp file in the same folder → `flush` → `sync_all` → rename → directory `sync`.
-A crash therefore leaves either the old document or the new one, never a half-written JSON file.
+Document writes are atomic: temp file in the same folder → `flush` → `sync_all` → rename → directory
+`sync`. A crash therefore leaves either the old document or the new one, never a half-written JSON
+file. Lyrics export uses the same temp → `flush` → `sync_all` → rename sequence; a directory-`sync`
+failure after the rename is reported as a warning because the new file is already in place.
 
 ## Takes
 
-- **File name:** `Takes/Take_<number>_<created_at with `:`→`-`>.m4a`. A filename collision gets a
-  numeric suffix before the extension, and the *uniquified* name is what `song.json` stores.
+- **File name:** `Takes/Take_<number>_<created_at with `:`→`-`>.m4a`. The path is derived from the
+  take number and whole-second timestamp; a name clash is not uniquified yet, so a same-number,
+  same-second write can replace an earlier file. Making the stored path the *actually written,
+  uniquified* name is deliberate fix 2 in [`plan/00-charter.md`](plan/00-charter.md).
 - **Format:** AAC/M4A in the shipped build (U05's `ExtAudioFile` writer). Under the fake microphone
   in headless runs the bytes are 16-bit mono WAV even though the path ends `.m4a`; this is a test
   facility only and both the peaks decoder and the player accept it.
@@ -176,5 +180,6 @@ intact and the marker absent, so the next launch retries.
 ## Preferences
 
 `Prefs` (Rune's `prefs.json`, bundle id `liamdoka.demo-desk`) holds only UI state: last song, last
-section, channel mode, text size, Focus Mode. Documents never live there. An unreadable or older
-value reads as `None` and is rewritten on the next save.
+section, channel mode, text size, Focus Mode. Documents never live there. A file that does not parse
+as JSON is moved to `prefs.json.bad` and the store starts empty (Rune quarantines the whole file). A
+single value with an older or unexpected type reads as `None` and is rewritten on the next save.

@@ -2,8 +2,7 @@
 //!
 //! Bare keys (Space, Esc, arrows, Return, Delete) are capture-guarded: typing always wins. Command
 //! combinations live in the native menu instead ([`crate::menus`]); the one exception is ⌘Z/⇧⌘Z,
-//! whose standard Edit items route the chord through the window as a key, so the app hears it here
-//! after a focused field has had its turn.
+//! whose standard Edit items route through the window as keys.
 //!
 //! Wiring (owned by `main.rs`, not this file):
 //!
@@ -15,9 +14,8 @@
 //! Two orders matter and are the reason this module exists (Swift's `firstResponder is NSText`
 //! analogue):
 //!
-//! * **Capture first, typing always.** `on_key_capture` hears every key before the focused field
-//!   can, so every binding starts with [`Tx::text_focused`]. None of these keys is a menu
-//!   equivalent: AppKit would give a menu item the chord before any view.
+//! * **Capture first.** A current chord edit can be undone before the sheet handles ⌘Z.
+//!   A selected chip also owns its editing keys. Other bare bindings yield to focused fields.
 //! * **Esc: overlay, then the console.** The topmost surface closes before playback stops; the
 //!   shipped app's Esc only stopped an audition, and closing what is on top is what users reach
 //!   for first.
@@ -28,23 +26,59 @@ use crate::actions;
 use crate::app::{AppState, Selection};
 use crate::ui::details::SectionDraft;
 
-/// `AppSpec::on_key`: the unfocused window map (and the focused field's fallback).
+/// A bare-key row for Settings › Shortcuts.
 ///
-/// Only ⌘Z/⇧⌘Z live here — the standard Edit items are their menu owners, and they route the key
-/// through the window, so this runs only when the focused field did not consume it.
-pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.is_command('z') {
-        return if ev.mods.shift {
-            redo(s, tx)
-        } else {
-            undo(s, tx)
-        };
-    }
-    false
+/// Bare keys live outside [`crate::menus::COMMANDS`] because they are capture-guarded and must
+/// never be menu equivalents. This table is the single source the page renders, so a new bare
+/// binding is listed as soon as it is added here.
+pub struct BareKey {
+    /// Keycaps as `Keybind` draws them.
+    pub keys: &'static [&'static str],
+    /// What the binding does, in the page's words.
+    pub action: &'static str,
 }
 
-/// `App::on_key_capture`: bare keys, before anything with focus sees them.
+/// Every bare key `on_key_capture` handles, in the order the page lists them.
+pub const BARE_KEYS: &[BareKey] = &[
+    BareKey {
+        keys: &["Space"],
+        action: "Play / pause",
+    },
+    BareKey {
+        keys: &["Esc"],
+        action: "Close or stop",
+    },
+    BareKey {
+        keys: &["Return"],
+        action: "Rename selection",
+    },
+    BareKey {
+        keys: &["Delete"],
+        action: "Delete selection",
+    },
+];
+
+/// `AppSpec::on_key`: the unfocused window map (and the focused field's fallback).
+///
+/// Undo a chord when no field has focus. Redo is owned by the text editor.
+pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    is_undo(ev) && !tx.text_focused() && crate::ui::chords::undo(s, tx)
+}
+
+fn is_undo(ev: &KeyEvent) -> bool {
+    ev.is_command('z') && !ev.mods.shift
+}
+
+/// `App::on_key_capture`: sheet chord undo and bare keys, before anything with focus sees them.
 pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // Other text fields own their own history, and ⌘Z cancels a composition before undoing.
+    if is_undo(ev)
+        && tx.focused() == Some("lyrics")
+        && !s.doc.edit.is_composing()
+        && crate::ui::chords::undo(s, tx)
+    {
+        return true;
+    }
     // A selected chord chip owns its keys even while the sheet has focus (nudge, edit, clear).
     if crate::ui::chords::on_key(s, ev, tx) {
         return true;
@@ -59,7 +93,7 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if tx.key_repeat() {
         return false;
     }
-    // Bare keys only: ⌘/⌃/⌥ chords belong to the menu (and ⌘Z to `on_key`).
+    // Bare keys only: the other ⌘/⌃/⌥ chords belong to the menu or the focused field.
     if ev.mods != Mods::default() {
         return false;
     }
@@ -82,40 +116,6 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Delete => delete_selection(s, tx),
         _ => false,
     }
-}
-
-/// ⌘Z, after the focused field's own history had first refusal.
-///
-/// The order for whoever wires the remaining layers:
-///
-/// 1. **Focused field.** Rune consumes ⌘Z inside a focused `TextEdit` before this runs (its own
-///    bounded history); a text field focused here means it had nothing to undo, and the chord
-///    stays its own.
-/// 2. **Chord lane (U11).** TODO(U11): call the chord log's undo here and return its result. The
-///    chord lane owns chip-attribute history and the selection repair that follows it.
-/// 3. **Document model.** No model-level journal exists yet (takes and sections are immediate
-///    verbs), so nothing is left to undo and the key is left unhandled.
-pub fn undo(s: &mut AppState, tx: &mut Tx) -> bool {
-    history(s, tx, false)
-}
-
-/// ⇧⌘Z, same order as [`undo`].
-pub fn redo(s: &mut AppState, tx: &mut Tx) -> bool {
-    history(s, tx, true)
-}
-
-fn history(s: &mut AppState, tx: &mut Tx, _redo: bool) -> bool {
-    // 1. The field first: never take a ⌘Z a focused editor owns.
-    if tx.text_focused() {
-        return false;
-    }
-    // 2. Chord lane: chips have their own small log (`Set`/`Clear`/`Move`).
-    if crate::ui::chords::undo(s, tx) {
-        return true;
-    }
-    // 3. No document journal yet.
-    let _ = (s, _redo);
-    false
 }
 
 /// Esc, first matching: a row menu, the topmost overlay, a selected chord chip, then playback.
@@ -237,6 +237,7 @@ mod tests {
     use crate::testsupport::TempRoot;
     use crate::ui::console::Capture;
     use crate::ui::overlays::OverlayKey;
+    use crate::ui::save::SaveMachine;
 
     type Harness = Runtime<AppState>;
 
@@ -307,6 +308,143 @@ mod tests {
         let mut inside = false;
         rt.update(|_, tx| inside = tx.focus_within(key));
         inside
+    }
+
+    fn press(rt: &mut Harness, key: Key, mods: Mods) {
+        rt.key(KeyEvent { key, mods });
+        rt.frame(0.0);
+    }
+
+    fn undo_key(rt: &mut Harness) {
+        press(
+            rt,
+            Key::Command('z'),
+            Mods {
+                cmd: true,
+                ..Mods::default()
+            },
+        );
+    }
+
+    fn first_chord(rt: &Harness) -> &crate::domain::Chord {
+        &rt.state.doc.song.as_ref().expect("fixture").sections[0].lines[0].chords[0]
+    }
+
+    fn focus_lyrics_end(rt: &mut Harness) {
+        rt.update(|s, tx| {
+            s.doc.edit.set_caret(s.doc.edit.text.len());
+            tx.focus("lyrics", false);
+        });
+        rt.frame(0.0);
+    }
+
+    #[test]
+    fn cmd_z_undoes_inline_chord_rename_before_older_lyrics() {
+        let root = TempRoot::new("keys-chord-rename-undo");
+        let mut rt = runtime(song_state(&root));
+        focus_lyrics_end(&mut rt);
+        let before = rt.state.doc.edit.text.clone();
+        press(&mut rt, Key::Text("x".into()), Mods::default());
+        let edited = rt.state.doc.edit.text.clone();
+        assert_ne!(edited, before);
+
+        rt.click("chord-pill-0-0");
+        rt.frame(0.0);
+        press(&mut rt, Key::Enter, Mods::default());
+        rt.frame(0.0);
+        assert!(focus_within(&mut rt, "inline-chord-field"));
+        press(&mut rt, Key::Text("D".into()), Mods::default());
+        press(&mut rt, Key::Enter, Mods::default());
+        assert!(focus_within(&mut rt, "lyrics"));
+        assert_eq!(first_chord(&rt).name, "D");
+
+        undo_key(&mut rt);
+        assert_eq!(first_chord(&rt).name, "E/B");
+        assert_eq!(rt.state.doc.edit.text, edited);
+        undo_key(&mut rt);
+        assert_eq!(rt.state.doc.edit.text, before);
+    }
+
+    #[test]
+    fn arrow_nudge_arms_autosave_and_cmd_z_undoes_it_from_the_sheet() {
+        let root = TempRoot::new("keys-chord-nudge-save");
+        let mut rt = runtime(song_state(&root));
+        rt.click("chord-pill-0-0");
+        rt.frame(0.0);
+        assert_eq!(first_chord(&rt).at, 0);
+
+        press(&mut rt, Key::Left, Mods::default());
+        assert_eq!(first_chord(&rt).at, 0);
+        assert_eq!(
+            rt.state.save,
+            SaveMachine::Idle,
+            "an edge nudge changes nothing"
+        );
+        press(&mut rt, Key::Right, Mods::default());
+        assert_eq!(first_chord(&rt).at, 1);
+        assert!(matches!(
+            rt.state.save,
+            SaveMachine::Dirty { attempt: 1, .. }
+        ));
+
+        focus_lyrics_end(&mut rt);
+        assert!(focus_within(&mut rt, "lyrics"));
+        undo_key(&mut rt);
+        assert_eq!(first_chord(&rt).at, 0);
+        assert!(matches!(
+            rt.state.save,
+            SaveMachine::Dirty { attempt: 2, .. }
+        ));
+    }
+
+    #[test]
+    fn cmd_z_prefers_newer_lyric_history_even_when_the_text_matches() {
+        let root = TempRoot::new("keys-chord-undo-generation");
+        let mut rt = runtime(song_state(&root));
+        rt.click("chord-pill-0-0");
+        rt.frame(0.0);
+        press(&mut rt, Key::Right, Mods::default());
+        press(&mut rt, Key::Escape, Mods::default());
+        assert_eq!(first_chord(&rt).at, 1);
+
+        focus_lyrics_end(&mut rt);
+        let before = rt.state.doc.edit.text.clone();
+        press(&mut rt, Key::Text("x".into()), Mods::default());
+        press(&mut rt, Key::Backspace, Mods::default());
+        assert_eq!(rt.state.doc.edit.text, before);
+
+        undo_key(&mut rt);
+        assert_eq!(rt.state.doc.edit.text, before + "x");
+        assert_eq!(first_chord(&rt).at, 1);
+    }
+
+    #[test]
+    fn cmd_z_does_not_retry_a_failed_chord_reversal() {
+        let root = TempRoot::new("keys-chord-undo-failure");
+        let mut rt = runtime(song_state(&root));
+        rt.click("chord-pill-0-0");
+        rt.frame(0.0);
+        press(&mut rt, Key::Right, Mods::default());
+        assert_eq!(first_chord(&rt).at, 1);
+        focus_lyrics_end(&mut rt);
+
+        // Simulate an invalid move delta: its moved chip is gone without a sheet edit.
+        let moved = first_chord(&rt).clone();
+        rt.update(|s, _| {
+            s.doc.song.as_mut().expect("fixture").sections[0].lines[0]
+                .chords
+                .remove(0);
+        });
+        undo_key(&mut rt);
+        assert_eq!(rt.state.save.attempt(), Some(1));
+        rt.update(move |s, _| {
+            s.doc.song.as_mut().expect("fixture").sections[0].lines[0]
+                .chords
+                .insert(0, moved);
+        });
+        undo_key(&mut rt);
+        assert_eq!(first_chord(&rt).at, 1, "the same delta was not retried");
+        assert_eq!(rt.state.save.attempt(), Some(1));
     }
 
     #[test]
