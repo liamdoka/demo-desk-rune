@@ -29,6 +29,12 @@ Visible differences from the shipped SwiftUI app (M9 + M10), and why. Every entr
   caches one kit per appearance × step, so the change is live without allocating per frame. (U07/U15)
 - **Appearance is an app preference too.** System / Light / Dark overrides `ui::dark` for every
   surface and is pushed to `AppHandle::set_color_scheme` for the native chrome. (U08)
+- **Colour schemes are lifted from OpenCode Desktop.** The Appearance page's theme grid carries
+  16 of OpenCode's themes (`packages/ui/src/theme/themes/*.json`) as their light/dark
+  `neutral`/`ink`/`primary` seeds, and `theme::kit` derives the rest. The app's content palette
+  (section colours, chord chip, record red) stays fixed so a song looks the same in every theme;
+  the native title bar and menus still follow light/dark only, so a theme declares a base
+  appearance rather than tinting AppKit. (U07/U08)
 - **Controls are drawn, not AppKit.** No `NSSwitch`/`NSButton`/`NSTextView`; widgets are measured to
   AppKit metrics, and native accessibility is provided through AccessKit. Roles, labels, values and
   live regions are asserted in `src/ui/a11y_tests.rs`. (U08/U15)

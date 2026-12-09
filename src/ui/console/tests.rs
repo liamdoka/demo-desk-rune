@@ -944,7 +944,10 @@ fn record_key_without_a_song_is_inert() {
 // --- scenes -----------------------------------------------------------------
 
 fn console_view(s: &AppState, cx: &mut rune::Cx<AppState>) -> El {
-    super::view(s, crate::ui::shell::kit(cx.system_dark()))
+    super::view(
+        s,
+        crate::ui::shell::kit(crate::schemes::DEFAULT, cx.system_dark()),
+    )
 }
 
 fn render(state: AppState) -> Runtime<AppState> {

@@ -690,7 +690,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
 
 /// The same view as a plain view function, for `Runtime`/headless tests.
 pub fn standalone(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let k = crate::ui::shell::kit(crate::ui::dark(s, cx));
+    let k = crate::ui::shell::kit(crate::ui::scheme(s), crate::ui::dark(s, cx));
     view(s, cx, k)
 }
 

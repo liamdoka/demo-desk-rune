@@ -155,19 +155,20 @@ pub(super) fn resolve_drag(s: &mut AppState, offset: usize, x: f32) {
 /// Build the overlay layer for U11's floating surfaces.
 pub(super) fn layer(s: &AppState, cx: &mut Cx<AppState>) -> Vec<El> {
     let dark = crate::ui::dark(s, cx);
+    let scheme = crate::ui::scheme(s);
     let mut layer = Vec::new();
     if let Some(ghost) = lane::ghost(s, dark) {
         layer.push(ghost);
     }
-    if let Some(editor) = inline_editor(s, cx, dark) {
+    if let Some(editor) = inline_editor(s, cx, scheme, dark) {
         layer.push(editor);
     }
-    add_chord_popover(s, cx, dark, &mut layer);
-    context_menu(s, dark, &mut layer);
+    add_chord_popover(s, cx, scheme, dark, &mut layer);
+    context_menu(s, scheme, dark, &mut layer);
     layer
 }
 
-fn inline_editor(s: &AppState, cx: &mut Cx<AppState>, dark: bool) -> Option<El> {
+fn inline_editor(s: &AppState, cx: &mut Cx<AppState>, scheme: usize, dark: bool) -> Option<El> {
     let edit = s.chords.editing.as_ref()?;
     // The anchor comes from the chord's byte (`Tx::text_line` + `lane::chip_x`), so it also works
     // for an empty slot that has no chip highlight to read. The keyed anchor highlight is the
@@ -187,7 +188,7 @@ fn inline_editor(s: &AppState, cx: &mut Cx<AppState>, dark: bool) -> Option<El> 
         edit.edit.text.trim()
     };
     let width = (lane::chip_width(label) + 16.0).max(78.0);
-    let kit = theme::kit(dark);
+    let kit = theme::kit(scheme, dark);
     let ink = if edit.valid {
         kit.c.text_base
     } else {
@@ -233,11 +234,17 @@ fn inline_editor(s: &AppState, cx: &mut Cx<AppState>, dark: bool) -> Option<El> 
     Some(field)
 }
 
-fn add_chord_popover(s: &AppState, cx: &mut Cx<AppState>, dark: bool, layer: &mut Vec<El>) {
+fn add_chord_popover(
+    s: &AppState,
+    cx: &mut Cx<AppState>,
+    scheme: usize,
+    dark: bool,
+    layer: &mut Vec<El>,
+) {
     let Some(popover) = s.chords.popover.as_ref() else {
         return;
     };
-    let kit = crate::ui::shell::kit(dark);
+    let kit = crate::ui::shell::kit(scheme, dark);
     let anchor = popover
         .target
         .and_then(|(line, index)| {
@@ -364,7 +371,7 @@ fn add_chord_popover(s: &AppState, cx: &mut Cx<AppState>, dark: bool, layer: &mu
         .open(true)
         .width(300.0)
         .padding(16.0)
-        .surface_fill(theme::surface::raised(dark))
+        .surface_fill(theme::surface::raised(scheme, dark))
         .on_close_tx(|s: &mut AppState, tx| {
             s.chords.popover = None;
             tx.focus("lyrics", false);
@@ -373,11 +380,11 @@ fn add_chord_popover(s: &AppState, cx: &mut Cx<AppState>, dark: bool, layer: &mu
         .build_overlay(kit, layer);
 }
 
-fn context_menu(s: &AppState, dark: bool, layer: &mut Vec<El>) {
+fn context_menu(s: &AppState, scheme: usize, dark: bool, layer: &mut Vec<El>) {
     let Some(context) = s.chords.context else {
         return;
     };
-    let kit = crate::ui::shell::kit(dark);
+    let kit = crate::ui::shell::kit(scheme, dark);
     let Some(at) = s
         .doc
         .song

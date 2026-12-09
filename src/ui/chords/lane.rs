@@ -350,6 +350,7 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
         return field;
     }
     let dark = crate::ui::dark(s, cx);
+    let scheme = crate::ui::scheme(s);
     let composing = s.doc.edit.is_composing();
     let field_rect = cx.layout("lyrics");
     let field_x = field_rect.map(|rect| rect[0]).unwrap_or(0.0);
@@ -516,7 +517,15 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
             let selected = s.chords.selected == Some((paragraph, index));
             let hidden = hide_dragged(s, paragraph, index);
             let paint = ChipPaint { selected, hidden };
-            strip = strip.child(pill(paragraph, index, chord, [x, y], field_x, paint, dark));
+            strip = strip.child(pill(
+                paragraph,
+                index,
+                chord,
+                [x, y],
+                field_x,
+                paint,
+                LanePaint { scheme, dark },
+            ));
         }
         // The hover dot is an idle affordance only. While a chip is held, the drop target's
         // underline and character tint already say where it will land; two markers compete.
@@ -643,7 +652,13 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
             };
             let x = field_width - metrics::TAKE_FLAG_TRAILING;
             let y = top - field_y - 4.0;
-            overlay = overlay.child(take_flag(flag, section_index, x, y, dark));
+            overlay = overlay.child(take_flag(
+                flag,
+                section_index,
+                x,
+                y,
+                LanePaint { scheme, dark },
+            ));
         }
     }
 
@@ -774,6 +789,13 @@ struct ChipPaint {
     hidden: bool,
 }
 
+/// The theme a lane paints in: the scheme index and the resolved appearance.
+#[derive(Clone, Copy)]
+struct LanePaint {
+    scheme: usize,
+    dark: bool,
+}
+
 fn pill(
     line: usize,
     index: usize,
@@ -781,13 +803,14 @@ fn pill(
     at: [f32; 2],
     field_x: f32,
     paint: ChipPaint,
-    dark: bool,
+    theme: LanePaint,
 ) -> El {
+    let LanePaint { scheme, dark } = theme;
     let ChipPaint { selected, hidden } = paint;
     let [x, y] = at;
     let name = chord.name.clone();
     let width = chip_width(&name);
-    let accent = theme::accent(dark);
+    let accent = theme::accent(scheme, dark);
     let mut chip = row()
         .key(format!("chord-pill-{line}-{index}"))
         .absolute(x, y)
@@ -842,7 +865,7 @@ fn pill(
         .child(
             text(&name)
                 .font(theme::type_::MONO_CHIP)
-                .color(theme::kit(dark).c.text_base),
+                .color(theme::kit(scheme, dark).c.text_base),
         );
     chip
 }
@@ -911,8 +934,9 @@ fn take_flags(s: &AppState) -> Vec<(usize, TakeFlag)> {
     flags
 }
 
-fn take_flag(flag: TakeFlag, section: usize, x: f32, y: f32, dark: bool) -> El {
-    let kit = theme::kit(dark);
+fn take_flag(flag: TakeFlag, section: usize, x: f32, y: f32, theme: LanePaint) -> El {
+    let LanePaint { scheme, dark } = theme;
+    let kit = theme::kit(scheme, dark);
     let (width, height) = metrics::TAKE_FLAG;
     let accent = if flag.is_main {
         theme::record_red(dark)
@@ -979,10 +1003,11 @@ pub(super) fn ghost(s: &AppState, dark: bool) -> Option<El> {
     }
     let width = chip_width(&drag.name);
     let invalid = drag.target.is_none();
+    let scheme = crate::ui::scheme(s);
     let outline = if invalid {
         theme::record_red(dark)
     } else {
-        theme::accent(dark)
+        theme::accent(scheme, dark)
     };
     Some(
         row()
@@ -1002,7 +1027,7 @@ pub(super) fn ghost(s: &AppState, dark: bool) -> Option<El> {
             .child(
                 text(&drag.name)
                     .font(theme::type_::MONO_CHIP)
-                    .color(theme::kit(dark).c.text_base),
+                    .color(theme::kit(scheme, dark).c.text_base),
             ),
     )
 }

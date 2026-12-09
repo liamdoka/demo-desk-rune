@@ -29,6 +29,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     shell::view(s, cx)
 }
 
+/// The active colour scheme: an index into [`crate::schemes::SCHEMES`].
+pub fn scheme(s: &AppState) -> usize {
+    s.theme
+}
+
 /// Whether the app paints dark: the system appearance, or the Settings override.
 ///
 /// Every view resolves its kit through this rather than `cx.system_dark()`, so Appearance ›

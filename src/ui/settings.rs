@@ -262,31 +262,129 @@ fn appearance(s: &AppState, k: &Kit) -> El {
         rune::ColorScheme::Light => 1,
         rune::ColorScheme::Dark => 2,
     };
-    section(
-        k,
-        "Theme",
-        vec![setting_row(
+    col()
+        .w_full()
+        .gap(28.0)
+        .child(card_rows(
             k,
-            "Colour scheme",
-            "System follows the Mac. Light and Dark override it for the whole app.",
-            segmented(
+            vec![setting_row(
                 k,
-                &["System", "Light", "Dark"],
-                84.0,
-                selected,
-                "settings-theme",
-                |s: &mut AppState, index, _tx| {
-                    let scheme = match index {
-                        1 => rune::ColorScheme::Light,
-                        2 => rune::ColorScheme::Dark,
-                        _ => rune::ColorScheme::System,
-                    };
-                    set_appearance(s, scheme);
-                },
-            ),
-            true,
-        )],
-    )
+                "Colour scheme",
+                "System follows the Mac. Light and Dark override it for the whole app.",
+                segmented(
+                    k,
+                    &["System", "Light", "Dark"],
+                    84.0,
+                    selected,
+                    "settings-appearance",
+                    |s: &mut AppState, index, _tx| {
+                        let scheme = match index {
+                            1 => rune::ColorScheme::Light,
+                            2 => rune::ColorScheme::Dark,
+                            _ => rune::ColorScheme::System,
+                        };
+                        set_appearance(s, scheme);
+                    },
+                ),
+                true,
+            )],
+        ))
+        .child(section_with(k, "Theme", theme_grid(s, k)))
+}
+
+/// The colour schemes as swatch cards, three to a row, each previewing the current appearance.
+///
+/// The strip is the theme's own kit — workspace, card, control, text and accent — so a card
+/// shows what picking it does, not just its accent. OpenCode's picker uses the same five slots.
+fn theme_grid(s: &AppState, k: &Kit) -> El {
+    const COLUMNS: usize = 3;
+    let count = crate::schemes::SCHEMES.len();
+    let mut grid = col().key("settings-themes").w_full().py(16.0).gap(10.0);
+    let mut start = 0;
+    while start < count {
+        let end = (start + COLUMNS).min(count);
+        let mut line = row().w_full().gap(10.0);
+        for index in start..end {
+            line = line.child(theme_card(s, k, index));
+        }
+        // An invisible grower keeps the last row's cards the same width as every other row's.
+        for _ in end..start + COLUMNS {
+            line = line.child(el().grow(1.0));
+        }
+        grid = grid.child(line);
+        start = end;
+    }
+    grid
+}
+
+fn theme_card(s: &AppState, k: &Kit, index: usize) -> El {
+    let scheme = crate::schemes::SCHEMES
+        .get(index)
+        .unwrap_or(&crate::schemes::SCHEMES[crate::schemes::DEFAULT]);
+    let selected = s.theme == index;
+    let preview = theme::kit(index, k.dark);
+    let strip = [
+        preview.c.bg_deep,
+        preview.c.bg_base,
+        preview.c.layer_02,
+        preview.c.text_base,
+        preview.c.bg_accent,
+    ];
+    let mut swatch = row()
+        .w_full()
+        .h(26.0)
+        .radius(4.0)
+        .clip_rounded(4.0)
+        // A frame keeps a dark theme's first swatches readable on a dark card, and a light
+        // theme's last ones readable on a light one.
+        .border(0.5, k.c.border_base);
+    for color in strip {
+        swatch = swatch.child(el().grow(1.0).h(26.0).fill(color).a11y_hidden());
+    }
+
+    col()
+        .key(format!("settings-theme-{}", scheme.id))
+        .grow(1.0)
+        .px(6.0)
+        .py(6.0)
+        .gap(6.0)
+        .radius(k.radius.md)
+        .fill(if selected { k.c.layer_02 } else { k.c.layer_01 })
+        .border(
+            if selected { 1.5 } else { 0.5 },
+            if selected {
+                k.c.border_focus
+            } else {
+                k.c.border_muted
+            },
+        )
+        .hover_fill(k.c.hover)
+        .role("button")
+        .label(format!("{} theme", scheme.name))
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 0.0, k.c.border_focus)
+        .on_press(move |s: &mut AppState| set_theme(s, index))
+        .child(swatch)
+        .child(
+            row()
+                .w_full()
+                .h(22.0)
+                .px(2.0)
+                .justify_between()
+                .center_y()
+                .child(
+                    text(scheme.name)
+                        .font(type_::LABEL)
+                        .color(k.c.text_base)
+                        .truncate(),
+                )
+                .children(selected.then(|| {
+                    icon(&rune_kit::glyphs::CHECK, 12.0)
+                        .color(k.c.icon_base)
+                        .a11y_hidden()
+                })),
+        )
 }
 
 fn lyrics(s: &AppState, k: &Kit) -> El {
@@ -507,20 +605,39 @@ fn about(k: &Kit) -> El {
 
 /// A section: a heading over one card whose rows are hairline-separated.
 fn section(k: &Kit, heading: &'static str, rows: Vec<El>) -> El {
-    let mut card = col()
+    section_with(k, heading, rows_card(rows))
+}
+
+/// A card of rows with no heading: the page's title already says what it is.
+fn card_rows(k: &Kit, rows: Vec<El>) -> El {
+    col()
         .w_full()
         .radius(k.radius.md)
         .fill(k.c.layer_01)
         .border(0.5, k.c.border_muted)
-        .px(20.0);
-    for row in rows {
-        card = card.child(row);
-    }
+        .px(20.0)
+        .child(rows_card(rows))
+}
+
+fn rows_card(rows: Vec<El>) -> El {
+    col().w_full().children(rows)
+}
+
+/// [`section`] with arbitrary card content (the theme grid) instead of rows.
+fn section_with(k: &Kit, heading: &'static str, body: El) -> El {
     col()
         .w_full()
         .gap(10.0)
         .child(text(heading).font(type_::TITLE).color(k.c.text_base))
-        .child(card)
+        .child(
+            col()
+                .w_full()
+                .radius(k.radius.md)
+                .fill(k.c.layer_01)
+                .border(0.5, k.c.border_muted)
+                .px(20.0)
+                .child(body),
+        )
 }
 
 /// One settings row: title and description on the left, the control on the right.
@@ -588,6 +705,14 @@ pub fn set_appearance(s: &mut AppState, scheme: rune::ColorScheme) {
     });
 }
 
+/// Writes the colour scheme and persists it by id (indices are not stable across releases).
+pub fn set_theme(s: &mut AppState, index: usize) {
+    let index = index.min(crate::schemes::SCHEMES.len().saturating_sub(1));
+    s.theme = index;
+    let mut prefs = crate::store::Prefs::open();
+    let _ = prefs.set_theme(crate::schemes::id_at(index));
+}
+
 /// The stored appearance text as a scheme; anything unrecognised follows the system.
 pub fn appearance_from_pref(text: &str) -> rune::ColorScheme {
     match text {
@@ -610,7 +735,7 @@ pub fn text_size_index(scale: f32) -> usize {
 
 /// The settings body as a plain view, for tests and scenes.
 pub fn standalone(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let k = crate::ui::shell::kit_scaled(dark(s, cx), s.text_scale);
+    let k = crate::ui::shell::kit_scaled(crate::ui::scheme(s), dark(s, cx), s.text_scale);
     body(s, cx, k)
 }
 
@@ -716,7 +841,7 @@ mod tests {
         rt.frame(0.0);
 
         // Appearance: a light override wins over the dark system appearance.
-        rt.click("settings-theme-control/segment1");
+        rt.click("settings-appearance-control/segment1");
         rt.frame(0.0);
         assert_eq!(rt.state.appearance, rune::ColorScheme::Light);
         let env = Env {
@@ -777,5 +902,60 @@ mod tests {
             .find("settings-preview-line-2")
             .expect("the preview line");
         assert!(large.1 > small.1, "the sample grows with the text size");
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+    use crate::app::{Screen, SettingsTab};
+    use rune::{Env, Runtime};
+
+    fn runtime(state: AppState) -> Runtime<AppState> {
+        let env = Env {
+            system_dark: true,
+            scale: 2.0,
+        };
+        let mut rt = Runtime::new(state, crate::ui::view, (1180.0, 760.0), env);
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn a_theme_card_switches_the_scheme() {
+        let mut rt = runtime(AppState::default());
+        rt.update(crate::actions::open_settings);
+        rt.frame(0.0);
+        assert_eq!(rt.state.screen, Screen::Settings);
+        assert_eq!(rt.state.settings_tab, SettingsTab::Appearance);
+
+        let gruvbox = crate::schemes::index("gruvbox");
+        assert_ne!(gruvbox, crate::schemes::DEFAULT, "the registry has it");
+        rt.click("settings-theme-gruvbox");
+        rt.frame(0.0);
+        assert_eq!(rt.state.theme, gruvbox, "the card selects the scheme");
+
+        // The shell now paints with the scheme's kit.
+        let painted = crate::theme::kit(crate::ui::scheme(&rt.state), true);
+        let shipped = crate::theme::kit(crate::schemes::DEFAULT, true);
+        assert_ne!(painted.c.bg_deep.hex(), shipped.c.bg_deep.hex());
+        assert_eq!(
+            painted.c.bg_deep.hex(),
+            crate::theme::kit(gruvbox, true).c.bg_deep.hex()
+        );
+    }
+
+    #[test]
+    fn every_theme_card_is_mounted() {
+        let mut rt = runtime(AppState::default());
+        rt.update(crate::actions::open_settings);
+        rt.frame(0.0);
+        for scheme in crate::schemes::SCHEMES {
+            assert!(
+                rt.find(&format!("settings-theme-{}", scheme.id)).is_some(),
+                "{} has a card",
+                scheme.id
+            );
+        }
     }
 }

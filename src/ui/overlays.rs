@@ -178,13 +178,21 @@ impl Overlays {
     /// The fill is the opaque raised surface token, so a popover always covers the shell chrome
     /// behind it (the `inspector-grip` must never read through it), and a body that owns a fixed
     /// grid pins its size through [`OverlayKey::pinned_surface`].
-    pub fn popover(&self, k: &Kit, layer: &mut Vec<El>, key: OverlayKey, anchor: &str, body: El) {
+    pub fn popover(
+        &self,
+        s: &AppState,
+        k: &Kit,
+        layer: &mut Vec<El>,
+        key: OverlayKey,
+        anchor: &str,
+        body: El,
+    ) {
         let mut popover = Popover::new(key.key())
             .anchor_key(anchor)
             .title(key.title())
             .open(true)
             .min_width(220.0)
-            .surface_fill(theme::surface::raised(k.dark))
+            .surface_fill(theme::surface::raised(crate::ui::scheme(s), k.dark))
             .on_close(|s: &mut AppState| s.overlays.close())
             .child(body);
         if let Some((width, padding)) = key.pinned_surface() {
@@ -276,7 +284,7 @@ pub fn layer(s: &AppState, k: &Kit) -> Vec<El> {
             overlays.confirm(k, &mut layer, key);
         } else {
             let body = body(s, k, key);
-            overlays.popover(k, &mut layer, key, key.anchor(), body);
+            overlays.popover(s, k, &mut layer, key, key.anchor(), body);
         }
     }
     layer.extend(more_menu(s, k));

@@ -41,7 +41,7 @@ const MORE_LABEL: &str = "More";
 /// so the sheet's text, the console's selection and the pane widths are all still there when Done
 /// returns to it.
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let k = kit_scaled(dark(s, cx), s.text_scale);
+    let k = kit_scaled(crate::ui::scheme(s), dark(s, cx), s.text_scale);
 
     let body = if s.screen == Screen::Settings {
         settings::screen(s, cx, k)
@@ -89,15 +89,15 @@ fn workspace(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
 /// `theme::kit` caches one kit per appearance, but the neutral kit leaves `popover_escape` off,
 /// and a popover must close on Escape (the components own the dismissal). `theme.rs` is a Phase-0
 /// file, so the shell keeps its own cached pair: the same tokens with that one flag set.
-pub fn kit(dark: bool) -> &'static Kit {
-    kit_scaled(dark, 1.0)
+pub fn kit(scheme: usize, dark: bool) -> &'static Kit {
+    kit_scaled(scheme, dark, 1.0)
 }
 
-/// The shell kit at one of the three Settings text sizes (0.9 / 1.0 / 1.1), cached per
-/// appearance and step. `theme::kit` is cached per appearance only; scaling a cached kit per
-/// frame would allocate.
-pub fn kit_scaled(dark: bool, scale: f32) -> &'static Kit {
-    static CACHE: OnceLock<[[Kit; 3]; 2]> = OnceLock::new();
+/// The shell kit at one of the three Settings text sizes (0.9 / 1.0 / 1.1), cached per scheme,
+/// appearance and step. `theme::kit` is cached per scheme and appearance only; scaling a cached
+/// kit per frame would allocate.
+pub fn kit_scaled(scheme: usize, dark: bool, scale: f32) -> &'static Kit {
+    static CACHE: OnceLock<Vec<Kit>> = OnceLock::new();
     let step = if scale < 0.95 {
         0
     } else if scale > 1.05 {
@@ -105,17 +105,22 @@ pub fn kit_scaled(dark: bool, scale: f32) -> &'static Kit {
     } else {
         1
     };
+    let scales = [0.9_f32, 1.0, 1.1];
     let all = CACHE.get_or_init(|| {
-        let scales = [0.9_f32, 1.0, 1.1];
-        std::array::from_fn(|appearance| {
-            std::array::from_fn(|index| {
-                let mut k = theme::kit(appearance == 1).clone();
-                k.popover_escape = true;
-                theme::with_text_scale(&k, scales[index])
-            })
-        })
+        let mut kits = Vec::with_capacity(crate::schemes::SCHEMES.len() * 6);
+        for scheme in 0..crate::schemes::SCHEMES.len() {
+            for dark in [false, true] {
+                for scale in scales {
+                    let mut k = theme::kit(scheme, dark).clone();
+                    k.popover_escape = true;
+                    kits.push(theme::with_text_scale(&k, scale));
+                }
+            }
+        }
+        kits
     });
-    &all[usize::from(dark)][step]
+    let scheme = scheme.min(crate::schemes::SCHEMES.len().saturating_sub(1));
+    &all[(scheme * 2 + usize::from(dark)) * 3 + step]
 }
 
 /// Focus Mode: collapse both panes on one spring, leaving the sheet (and the strip) full width.
@@ -760,13 +765,16 @@ mod tests {
     /// The kit the shell renders with keeps the theme's tokens and only flips the Escape flag.
     #[test]
     fn shell_kit_is_the_theme_kit_plus_popover_escape() {
-        let shell = kit(true);
-        let theme_kit = theme::kit(true);
+        let shell = kit(crate::schemes::DEFAULT, true);
+        let theme_kit = theme::kit(crate::schemes::DEFAULT, true);
         assert!(shell.popover_escape);
         assert!(!theme_kit.popover_escape);
         assert_eq!(shell.c.bg_base.hex(), theme_kit.c.bg_base.hex());
         assert!(
-            std::ptr::eq(kit(true), kit(true)),
+            std::ptr::eq(
+                kit(crate::schemes::DEFAULT, true),
+                kit(crate::schemes::DEFAULT, true),
+            ),
             "the shell kit is cached"
         );
     }

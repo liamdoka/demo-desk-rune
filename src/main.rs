@@ -22,6 +22,7 @@ mod copy;
 mod domain;
 mod keys;
 mod menus;
+mod schemes;
 mod store;
 mod testsupport;
 mod theme;
@@ -67,6 +68,23 @@ const SCENES: &[Scene] = &[
         crate::ui::settings::open(s);
         s.appearance = rune::ColorScheme::Light;
         s.settings_tab = crate::app::SettingsTab::Lyrics;
+    }),
+    ("theme-tokyonight", |s| {
+        ui::sheet::scene_sheet(s);
+        s.theme = crate::schemes::index("tokyonight");
+    }),
+    ("theme-gruvbox", |s| {
+        ui::sheet::scene_sheet(s);
+        s.theme = crate::schemes::index("gruvbox");
+    }),
+    ("theme-solarized", |s| {
+        ui::sheet::scene_sheet(s);
+        s.theme = crate::schemes::index("solarized");
+        s.appearance = rune::ColorScheme::Light;
+    }),
+    ("settings-tokyonight", |s| {
+        crate::ui::settings::open(s);
+        s.theme = crate::schemes::index("tokyonight");
     }),
     ("more-menu", |s| {
         ui::sheet::scene_sheet(s);
@@ -132,6 +150,10 @@ fn main() {
             // the first frame; every app surface resolves it through `ui::dark`.
             handle.set_color_scheme(state.appearance);
         }
+        state.theme = prefs
+            .theme()
+            .map(|id| crate::schemes::index(&id))
+            .unwrap_or(crate::schemes::DEFAULT);
         state.mono_lyrics = prefs.mono_lyrics();
         state.text_scale = prefs.text_size().unwrap_or(1.0);
         state.console.click = prefs.click_enabled();

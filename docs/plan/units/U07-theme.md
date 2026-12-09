@@ -7,9 +7,15 @@ these; a raw hex value or a magic number in a view is a review failure.
 
 ## Deliverables
 
-1. **`theme::kit(dark, contrast, text_scale) -> &'static Kit`** cached in `OnceLock`. Build from
-   `Kit::neutral(dark)`, then patch `c.bg_accent` / `c.border_focus` from the runtime accent
-   (`cx.accent()` / `cx.focus_color()`). Do **not** use `from_palette` (collapses surfaces).
+1. **`theme::kit(scheme, dark) -> &'static Kit`** cached in `OnceLock` (every scheme's two
+   appearances are built on first use). The built-in scheme (`schemes::DEFAULT`) is
+   `Kit::neutral(dark)` with the runtime accent patched into `c.bg_accent` / `c.border_active` and
+   `c.border_focus` — **not** `from_palette`, which collapses the pane ramp. A seeded scheme
+   (OpenCode's `neutral`/`ink`/`primary`) uses `Kit::from_palette_focus`, then restores
+   `bg_deep`/`bg_base` as an OKLab ramp: the workspace stays the seed, the sheet and cards lift
+   towards white (with an absolute floor so a pure-black theme still has a card tone).
+   `theme::accent(scheme, dark)` is the theme's primary (or the system accent for Default) and
+   colours the chord rail, selection rings and review playhead; `focus_ring` follows it.
 2. **`theme::section_color(kind, dark) -> Color`** — the shipped palette, single source:
    Intro/Outro grey `(0.56,0.56,0.58)`, Verse `(0.30,0.49,1.00)`, Pre-Chorus `(0.91,0.60,0.17)`,
    Chorus `(0.94,0.31,0.43)`, Bridge `(0.60,0.39,0.91)`, Custom `(0.20,0.78,0.35)`.
@@ -34,6 +40,8 @@ these; a raw hex value or a magic number in a view is a review failure.
 ## Acceptance
 
 - `section_colors_match_the_shipped_palette` (exact channel values).
+- `the_registry_resolves_ids_and_keeps_the_default_first`; `every_scheme_builds_a_kit_with_a_pane_ramp_and_readable_text`;
+  `a_theme_carries_its_accent_into_the_content`.
 - `kit_is_cached_per_environment` (same pointer for equal inputs; different for dark/light).
 - Swatch scene renders in light and dark, 1× and 2×.
 - No file outside `theme.rs` contains a colour literal (grep gate).

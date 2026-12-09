@@ -16,7 +16,7 @@
 use std::sync::OnceLock;
 
 use rune::Color;
-use rune_kit::{Kit, KitEnv, Radius};
+use rune_kit::{Kit, KitEnv, PaletteFocus, PaletteSeed, Radius};
 
 /// Rune's core semantic tokens, re-exported so every view has one import root.
 #[allow(unused_imports)] // `radius`/`space` are used by units that have not landed yet.
@@ -181,8 +181,8 @@ pub mod surface {
     pub const DARK_LIFT: f32 = 0.05;
 
     /// The opaque, slightly lifted fill of an elevated popover surface.
-    pub fn raised(dark: bool) -> Color {
-        let base = super::kit(dark).c.surface_raised;
+    pub fn raised(scheme: usize, dark: bool) -> Color {
+        let base = super::kit(scheme, dark).c.surface_raised;
         if dark {
             // OKLab, so the step matches the eye's: one card's worth of lift, not a linear-light
             // jump that would read as a grey panel instead of a raised one.
@@ -199,35 +199,30 @@ pub mod surface {
     }
 
     /// The kit's popup tint (`Metrics::popup_backdrop`) for raised overlays.
-    pub fn popup_backdrop(dark: bool) -> PopupBackdrop {
-        PopupBackdrop::tinted(0.0, raised(dark))
+    pub fn popup_backdrop(scheme: usize, dark: bool) -> PopupBackdrop {
+        PopupBackdrop::tinted(0.0, raised(scheme, dark))
     }
 }
 
-/// The system accent for this appearance (macOS `controlAccentColor`; headless runs report the
-/// platform default blue).
-pub fn accent(dark: bool) -> Color {
-    rune::system_accent().accent(dark)
+/// A scheme's accent: its `primary` seed, or the system accent for the built-in scheme.
+///
+/// The chord rail, selection rings and the review playhead draw in this, so a theme carries its
+/// character into the content, not just the chrome.
+pub fn accent(scheme: usize, dark: bool) -> Color {
+    seeds(scheme, dark)
+        .and_then(|seed| seed_color(seed.primary))
+        .unwrap_or_else(|| rune::system_accent().accent(dark))
 }
 
-/// The keyboard focus-ring colour for this appearance (macOS `keyboardFocusIndicatorColor`).
-pub fn focus_ring(dark: bool) -> Color {
-    rune::system_accent().focus(dark)
+/// The keyboard focus-ring colour: the scheme's accent, or macOS's focus indicator for the
+/// built-in scheme.
+pub fn focus_ring(scheme: usize, dark: bool) -> Color {
+    match seeds(scheme, dark) {
+        Some(_) => accent(scheme, dark),
+        None => rune::system_accent().focus(dark),
+    }
 }
 
-static KIT_LIGHT: OnceLock<Kit> = OnceLock::new();
-static KIT_DARK: OnceLock<Kit> = OnceLock::new();
-
-/// The app's kit, cached per appearance (standard 33).
-///
-/// Built from `Kit::neutral(dark)` — **not** `Kit::from_palette`, which collapses `page`,
-/// `bg_base` and `bg_deep` into one colour — then the system accent is patched into
-/// `c.bg_accent`, `c.text_accent`, `c.icon_accent` and `c.border_active`, and
-/// `c.border_focus` takes the system focus ring.
-///
-/// The cache key is the appearance only, so a live accent change does not rebuild it. A caller
-/// that must follow the OS live (U08's shell) uses `KitTheme::new(|env| theme::kit_for(env))`
-/// instead, whose own LRU caches per environment.
 /// The sheet's body style at a text scale, optionally monospaced.
 ///
 /// `TextStyle` has no size setter, so the scale is applied when the style is built.
@@ -240,24 +235,57 @@ pub fn body_style(scale: f32, mono: bool) -> rune::TextStyle {
     style
 }
 
-pub fn kit(dark: bool) -> &'static Kit {
-    let cell = if dark { &KIT_DARK } else { &KIT_LIGHT };
-    cell.get_or_init(|| {
-        let accent = accent(dark);
-        build(dark, accent, focus_ring(dark), false, 1.0)
-    })
+static KITS: OnceLock<Vec<Kit>> = OnceLock::new();
+
+/// The app's kit for a scheme and appearance, cached per pair (standard 33).
+///
+/// The built-in scheme is `Kit::neutral(dark)` — **not** `Kit::from_palette`, which collapses
+/// `page`, `bg_base` and `bg_deep` into one colour — with the system accent patched into
+/// `c.bg_accent`, `c.text_accent`, `c.icon_accent` and `c.border_active`, and `c.border_focus`
+/// taking the system focus ring. A seeded scheme is built from its three OpenCode seeds with
+/// [`Kit::from_palette_focus`], then the pane ramp is restored (see [`seeded`]).
+///
+/// Every scheme's two appearances are built on first use (17 × 2 kits, a few hundred KB), so a
+/// picker can paint each one's swatch without a per-frame allocation.
+pub fn kit(scheme: usize, dark: bool) -> &'static Kit {
+    let all = KITS.get_or_init(|| {
+        let mut kits = Vec::with_capacity(crate::schemes::SCHEMES.len() * 2);
+        for scheme in crate::schemes::SCHEMES {
+            kits.push(build_for(scheme, false));
+            kits.push(build_for(scheme, true));
+        }
+        kits
+    });
+    &all[slot(scheme, dark)]
+}
+
+/// The cache slot for a scheme and appearance, clamped to the table.
+fn slot(scheme: usize, dark: bool) -> usize {
+    let scheme = scheme.min(crate::schemes::SCHEMES.len().saturating_sub(1));
+    scheme * 2 + usize::from(dark)
 }
 
 /// An uncached kit for a full environment snapshot: what `KitTheme::new(|env| …)` in U08's shell
 /// calls. `KitTheme` keeps its own cache (four environments), so this never caches.
-pub fn kit_for(env: &KitEnv) -> Kit {
+pub fn kit_for(env: &KitEnv, scheme: usize) -> Kit {
     build(
         env.dark,
-        env.accent,
-        focus_ring(env.dark),
+        accent(scheme, env.dark),
+        focus_ring(scheme, env.dark),
         env.increased_contrast,
         env.text_scale,
     )
+}
+
+fn build_for(scheme: &crate::schemes::Scheme, dark: bool) -> Kit {
+    let mut k = match &scheme.seeds {
+        crate::schemes::Seeds::Builtin => {
+            build(dark, accent(0, dark), focus_ring(0, dark), false, 1.0)
+        }
+        crate::schemes::Seeds::Seeded { .. } => seeded(scheme, dark),
+    };
+    k.radius = APP_RADIUS;
+    k
 }
 
 /// The app's radii: 2 / 4 / 6 / 10 / 12 (rows 6, chips 4, cards 10).
@@ -268,6 +296,69 @@ const APP_RADIUS: Radius = Radius {
     lg: metrics::CARD_RADIUS,
     xl: 12.0,
 };
+
+/// A scheme's seeds for one appearance, or `None` for the built-in scheme.
+fn seeds(scheme: usize, dark: bool) -> Option<&'static crate::schemes::Seed> {
+    match &crate::schemes::SCHEMES.get(scheme)?.seeds {
+        crate::schemes::Seeds::Builtin => None,
+        crate::schemes::Seeds::Seeded {
+            light,
+            dark: dark_seed,
+        } => Some(if dark { dark_seed } else { light }),
+    }
+}
+
+fn seed_color(hex: &str) -> Option<Color> {
+    rune::color::hex(hex)
+}
+
+/// A colour at a chosen OKLab lightness, keeping its hue and chroma: the pane ramp for a seeded
+/// scheme, built the way [`surface::raised`] lifts a popover.
+fn at_lightness(c: Color, lightness: f32) -> Color {
+    let [_, a, b, alpha] = c.to_oklab();
+    Color::from_oklab([lightness.clamp(0.0, 1.0), a, b, alpha])
+}
+
+/// A theme kit from its OpenCode seeds.
+///
+/// `Kit::from_palette_focus` derives the layers, contrast-checked muted/faint text, borders and
+/// states from `neutral`/`ink`/`primary`, but it collapses `page`, `bg_base` and `bg_deep` onto
+/// the one background colour. The app's panes need the ramp back: the workspace sits on
+/// `bg_deep`, the sheet and cards on `bg_base`, a touch lighter in both appearances (and the
+/// page a touch darker than a near-white seed, so a white theme still separates).
+fn seeded(scheme: &crate::schemes::Scheme, dark: bool) -> Kit {
+    let Some(seed) = (match &scheme.seeds {
+        crate::schemes::Seeds::Seeded {
+            light,
+            dark: dark_seed,
+        } => Some(if dark { dark_seed } else { light }),
+        crate::schemes::Seeds::Builtin => None,
+    }) else {
+        unreachable!("the built-in scheme does not use seeds")
+    };
+    let bg = seed_color(seed.neutral).unwrap_or(if dark { Color::BLACK } else { Color::WHITE });
+    let fg = seed_color(seed.ink).unwrap_or(if dark { Color::WHITE } else { Color::BLACK });
+    let accent = seed_color(seed.primary).unwrap_or(fg);
+    let mut k = Kit::from_palette_focus(PaletteSeed { bg, fg, accent }, PaletteFocus::Accent);
+    let [l, _, _, _] = bg.to_oklab();
+    let deep = if dark {
+        bg
+    } else {
+        at_lightness(bg, l - 0.018)
+    };
+    // A pure-black theme (AMOLED) needs an absolute floor, not a relative lift: +0.04 OKLab on
+    // black still rounds to #000000, and the sheet would have no card tone at all.
+    let base = if dark {
+        at_lightness(bg, (l + 0.04).max(0.15))
+    } else {
+        at_lightness(bg, l + 0.03)
+    };
+    k.c.page = deep;
+    k.c.bg_deep = deep;
+    k.c.bg_base = base;
+    k.dark = dark;
+    k
+}
 
 fn build(
     dark: bool,
@@ -390,23 +481,32 @@ mod tests {
 
     #[test]
     fn kit_is_cached_per_environment() {
-        assert!(std::ptr::eq(kit(true), kit(true)));
-        assert!(std::ptr::eq(kit(false), kit(false)));
-        assert!(!std::ptr::eq(kit(true), kit(false)));
-        assert!(kit(true).dark);
-        assert!(!kit(false).dark);
+        assert!(std::ptr::eq(
+            kit(crate::schemes::DEFAULT, true),
+            kit(crate::schemes::DEFAULT, true)
+        ));
+        assert!(std::ptr::eq(
+            kit(crate::schemes::DEFAULT, false),
+            kit(crate::schemes::DEFAULT, false)
+        ));
+        assert!(!std::ptr::eq(
+            kit(crate::schemes::DEFAULT, true),
+            kit(crate::schemes::DEFAULT, false)
+        ));
+        assert!(kit(crate::schemes::DEFAULT, true).dark);
+        assert!(!kit(crate::schemes::DEFAULT, false).dark);
     }
 
     #[test]
     fn kit_keeps_the_neutral_surfaces_apart() {
-        let light = kit(false);
+        let light = kit(crate::schemes::DEFAULT, false);
         assert_ne!(light.c.page.hex(), light.c.bg_base.hex());
         assert_ne!(light.c.bg_deep.hex(), light.c.bg_base.hex());
     }
 
     #[test]
     fn text_scale_leaves_padding_and_radii_alone() {
-        let base = kit(true);
+        let base = kit(crate::schemes::DEFAULT, true);
         let scaled = with_text_scale(base, 1.5);
         assert!(scaled.ty.body.size > base.ty.body.size);
         assert_eq!(scaled.radius.lg, base.radius.lg);
@@ -420,8 +520,8 @@ mod tests {
     #[test]
     fn raised_surface_is_opaque_and_above_the_page_in_both_appearances() {
         for dark in [false, true] {
-            let k = kit(dark);
-            let raised = surface::raised(dark);
+            let k = kit(crate::schemes::DEFAULT, dark);
+            let raised = surface::raised(crate::schemes::DEFAULT, dark);
             assert_eq!(raised.a, 1.0, "a popover is opaque in dark={dark}");
             assert!(
                 luminance(raised) > luminance(k.c.bg_deep),
@@ -439,19 +539,20 @@ mod tests {
         // The dark card can climb the ramp; the light card is already white, so there the md
         // shadow and border are what separate a popover from the sheet.
         assert!(
-            luminance(surface::raised(true)) > luminance(kit(true).c.bg_base),
+            luminance(surface::raised(crate::schemes::DEFAULT, true))
+                > luminance(kit(crate::schemes::DEFAULT, true).c.bg_base),
             "the dark raised surface is a step lighter than the card"
         );
         assert_ne!(
-            surface::raised(true).hex(),
-            kit(true).c.bg_deep.hex(),
+            surface::raised(crate::schemes::DEFAULT, true).hex(),
+            kit(crate::schemes::DEFAULT, true).c.bg_deep.hex(),
             "the dark raised surface is its own tone"
         );
     }
 
     #[test]
     fn popup_surface_tokens_are_the_medium_elevation_and_an_opaque_tint() {
-        let k = kit(true);
+        let k = kit(crate::schemes::DEFAULT, true);
         assert_eq!(surface::elevation(k).len(), k.elevation.md.len());
         assert!(
             !surface::elevation(k).is_empty(),
@@ -459,10 +560,10 @@ mod tests {
         );
 
         for dark in [false, true] {
-            let backdrop = surface::popup_backdrop(dark);
+            let backdrop = surface::popup_backdrop(crate::schemes::DEFAULT, dark);
             assert_eq!(
                 backdrop.fill,
-                Some(surface::raised(dark)),
+                Some(surface::raised(crate::schemes::DEFAULT, dark)),
                 "the tint matches the raised fill"
             );
             assert_eq!(backdrop.fill_alpha, 1.0);
@@ -471,5 +572,73 @@ mod tests {
                 "an opaque fill would never show a blur pass"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod scheme_tests {
+    use super::*;
+
+    fn luminance(color: Color) -> f32 {
+        0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
+    }
+
+    #[test]
+    fn the_registry_resolves_ids_and_keeps_the_default_first() {
+        assert_eq!(crate::schemes::SCHEMES[0].id, "default");
+        assert_eq!(crate::schemes::DEFAULT, 0);
+        let gruvbox = crate::schemes::index("gruvbox");
+        assert_ne!(gruvbox, crate::schemes::DEFAULT);
+        assert_eq!(crate::schemes::id_at(gruvbox), "gruvbox");
+        assert_eq!(
+            crate::schemes::index("no-such-theme"),
+            crate::schemes::DEFAULT,
+            "an unknown id falls back to the built-in scheme"
+        );
+    }
+
+    #[test]
+    fn every_scheme_builds_a_kit_with_a_pane_ramp_and_readable_text() {
+        for (index, scheme) in crate::schemes::SCHEMES.iter().enumerate() {
+            for dark in [false, true] {
+                let k = kit(index, dark);
+                assert_eq!(k.dark, dark, "{} carries the appearance", scheme.id);
+                assert_eq!(
+                    k.c.page.hex(),
+                    k.c.bg_deep.hex(),
+                    "{}: the workspace is the page",
+                    scheme.id
+                );
+                assert_ne!(
+                    k.c.bg_base.hex(),
+                    k.c.bg_deep.hex(),
+                    "{} in dark={dark}: the sheet keeps a card tone",
+                    scheme.id
+                );
+                let (text, bg) = (luminance(k.c.text_base), luminance(k.c.bg_base));
+                assert!(
+                    (text - bg).abs() > 0.05,
+                    "{} in dark={dark}: text {text} on {bg}",
+                    scheme.id
+                );
+                assert_ne!(
+                    k.c.border_focus.hex(),
+                    k.c.border_muted.hex(),
+                    "{}: the focus ring stays distinct",
+                    scheme.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_theme_carries_its_accent_into_the_content() {
+        let tokyonight = crate::schemes::index("tokyonight");
+        let tokyo_accent = accent(tokyonight, true);
+        assert_eq!(tokyo_accent.hex(), "#7aa2f7ff", "the theme's primary");
+        assert_eq!(focus_ring(tokyonight, true).hex(), tokyo_accent.hex());
+        // The built-in scheme keeps the system accent and focus indicator.
+        let system = rune::system_accent().accent(true);
+        assert_eq!(accent(crate::schemes::DEFAULT, true).hex(), system.hex());
     }
 }

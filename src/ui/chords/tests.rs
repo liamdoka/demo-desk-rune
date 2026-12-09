@@ -14,7 +14,7 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .key("lyrics")
         .label("Song lyrics and chords")
         .w(680.0)
-        .color(theme::kit(true).c.text_base)
+        .color(theme::kit(crate::schemes::DEFAULT, true).c.text_base)
         .on_edit(|s: &mut AppState| &mut s.doc.edit);
     let body = col()
         .key("sheet-body")
@@ -914,14 +914,14 @@ fn add_chord_popover_fill_is_the_raised_surface_token() {
             .into_iter()
             .find(|e| e.key.as_deref() == Some("add-chord-content") && e.role == "dialog")
             .unwrap_or_else(|| panic!("the popover surface is drawn (dark={dark})"));
-        let raised = theme::surface::raised(dark);
+        let raised = theme::surface::raised(crate::schemes::DEFAULT, dark);
         assert_eq!(
             surface.fill.hex(),
             raised.hex(),
             "the popover paints the raised-surface token (dark={dark})"
         );
 
-        let k = theme::kit(dark);
+        let k = theme::kit(crate::schemes::DEFAULT, dark);
         assert!(
             !theme::surface::elevation(k).is_empty(),
             "the popover carries elevation.md (dark={dark})"

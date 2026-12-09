@@ -129,6 +129,8 @@ pub struct AppState {
     pub settings_tab: SettingsTab,
     /// Appearance override; `System` follows macOS.
     pub appearance: rune::ColorScheme,
+    /// The colour scheme (index into [`crate::schemes::SCHEMES`]); persisted by id.
+    pub theme: usize,
     /// Monospace lyric sheet (default on; chords are character-anchored).
     pub mono_lyrics: bool,
     /// App-wide text scale (0.9 / 1.0 / 1.1 from Settings).
@@ -153,6 +155,7 @@ impl Default for AppState {
             screen: Screen::Workspace,
             settings_tab: SettingsTab::default(),
             appearance: rune::ColorScheme::System,
+            theme: crate::schemes::DEFAULT,
             mono_lyrics: true,
             text_scale: 1.0,
             error: None,

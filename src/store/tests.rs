@@ -384,6 +384,7 @@ fn prefs_round_trip_the_last_selection_and_display_choices() {
         ok(prefs.set_mono_lyrics(false));
         ok(prefs.set_click_enabled(true));
         ok(prefs.set_appearance("dark"));
+        ok(prefs.set_theme("tokyonight"));
     }
 
     let prefs = Prefs::at(&path);

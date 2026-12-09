@@ -37,7 +37,7 @@ pub fn swatches(s: &AppState, cx: &mut Cx<AppState>) -> Option<El> {
 /// hairline. One page, both appearances, no product state.
 pub fn swatch_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let dark = crate::ui::dark(s, cx);
-    let k = theme::kit(dark);
+    let k = theme::kit(crate::ui::scheme(s), dark);
 
     let mut page = col()
         .key("theme-swatches")
@@ -108,7 +108,7 @@ pub fn swatch_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             k,
             "swatch-focus".to_owned(),
             "Focus ring",
-            theme::focus_ring(dark),
+            theme::focus_ring(crate::ui::scheme(s), dark),
             false,
         ))
         .child(group_title(k, "Hairline"))
@@ -549,7 +549,7 @@ mod tests {
     #[test]
     fn empty_state_renders_icon_title_hint_and_action() {
         fn view(_s: &AppState, _cx: &mut Cx<AppState>) -> El {
-            let k = theme::kit(true);
+            let k = theme::kit(crate::schemes::DEFAULT, true);
             empty_state(
                 k,
                 EmptyState {
@@ -574,7 +574,7 @@ mod tests {
 
     #[test]
     fn error_banner_maps_state_to_the_shipped_copy() {
-        let k = theme::kit(true);
+        let k = theme::kit(crate::schemes::DEFAULT, true);
         assert!(
             error_banner(&AppState::default(), k).is_none(),
             "no error, no banner"

@@ -320,6 +320,7 @@ const KEY_FOCUS_MODE: &str = "focus_mode";
 const KEY_MONO_LYRICS: &str = "mono_lyrics";
 const KEY_CLICK: &str = "click_enabled";
 const KEY_APPEARANCE: &str = "appearance";
+const KEY_THEME: &str = "theme";
 
 /// The app's small settings, via [`rune::prefs::Prefs`].
 ///
@@ -438,6 +439,15 @@ impl Prefs {
 
     pub fn set_appearance(&mut self, scheme: &str) -> Result<(), StoreError> {
         self.set(KEY_APPEARANCE, &scheme)
+    }
+
+    /// The colour scheme id (`"default"`, `"tokyonight"`, …). Unknown ids read as the default.
+    pub fn theme(&self) -> Option<String> {
+        self.inner.get(KEY_THEME)
+    }
+
+    pub fn set_theme(&mut self, id: &str) -> Result<(), StoreError> {
+        self.set(KEY_THEME, &id)
     }
 
     fn set<T: Serialize + ?Sized>(&mut self, key: &str, value: &T) -> Result<(), StoreError> {
