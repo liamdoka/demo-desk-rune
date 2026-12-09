@@ -5,7 +5,7 @@
 //! clipping panes. The inline field and popover are anchored from `Cx::window_layout` /
 //! `Cx::caret`, which include the sheet's scroll offset.
 
-use rune::{Cx, El, Key, col, el, row, text, text_input};
+use rune::{Cx, El, Key, PointerButton, PointerEvent, Tx, col, el, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, ControlSize, MenuItem, Popover};
 
 use crate::app::AppState;
@@ -223,6 +223,22 @@ fn inline_editor(s: &AppState, cx: &mut Cx<AppState>, scheme: usize, dark: bool)
                 true
             } else {
                 false
+            }
+        })
+        // Passive observers: an outside press dismisses without consuming the press, and a
+        // focus loss that is not a press (Tab, programmatic focus) dismisses the same way.
+        // `dismiss_edit` no-ops once the editor is gone, so the focus restore inside
+        // commit/cancel cannot re-enter.
+        .on_any_press(
+            |s: &mut AppState, _button: PointerButton, p: PointerEvent, tx: &mut Tx| {
+                if p.x < 0.0 || p.y < 0.0 || p.x > p.w || p.y > p.h {
+                    super::dismiss_edit(s, tx);
+                }
+            },
+        )
+        .on_focus_change(|s: &mut AppState, focused: bool, tx: &mut Tx| {
+            if !focused {
+                super::dismiss_edit(s, tx);
             }
         });
     // Keep the field's name readable in screen readers; the chip itself is paint-only.
