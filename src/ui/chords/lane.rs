@@ -210,16 +210,14 @@ fn chip_run(chords: &[crate::domain::Chord], lyrics: &str, style: TextStyle) -> 
     right.is_finite().then_some((left, right - left))
 }
 
-/// A candidate slot is free when the chip fits inside the line and its bounds expanded by the
-/// 2 pt collision pad do not intersect another chip. `exclude` is the chord's own index during a
-/// move or a rename.
+/// A candidate slot is free when its bounds expanded by the 2 pt collision pad do not intersect
+/// another chip. `exclude` is the chord's own index during a move or a rename.
 pub(super) fn is_placement_free(
     s: &AppState,
     line: usize,
     at: u32,
     name: &str,
     exclude: isize,
-    field_width: f32,
 ) -> bool {
     let Some(slot) = slot_for(s, line) else {
         return false;
@@ -238,9 +236,6 @@ pub(super) fn is_placement_free(
     }
     let style = lyric_style(s);
     let (x, right) = rect(chip_x(lyrics, rel, style), name);
-    if field_width.is_finite() && right > field_width {
-        return false;
-    }
     let Some(section) = s
         .doc
         .song
@@ -282,7 +277,6 @@ pub(super) fn nearest_free(
     pointer_rel: usize,
     name: &str,
     exclude: isize,
-    field_width: f32,
 ) -> Option<usize> {
     let slot = slot_for(s, line)?;
     let style = lyric_style(s);
@@ -290,13 +284,13 @@ pub(super) fn nearest_free(
     let mut best: Option<(f32, usize)> = None;
     if lyrics.is_empty() {
         // The only slot on an empty paragraph is its start.
-        if is_placement_free(s, line, 0, name, exclude, field_width) {
+        if is_placement_free(s, line, 0, name, exclude) {
             best = Some((0.0, 0));
         }
         return best.map(|(_, rel)| slot.lyrics_start + rel);
     }
     let consider = |rel: usize, best: &mut Option<(f32, usize)>| {
-        if !is_placement_free(s, line, rel as u32, name, exclude, field_width) {
+        if !is_placement_free(s, line, rel as u32, name, exclude) {
             return;
         }
         let distance = (chip_x(lyrics, rel, style) - pointer).abs();
@@ -699,7 +693,7 @@ fn marker_at(s: &AppState, paragraph: usize, offset: usize, x: f32) -> Option<u3
     while rel > 0 && !lyrics.is_char_boundary(rel) {
         rel -= 1;
     }
-    nearest_free(s, paragraph, &lyrics, rel, "C", -1, f32::INFINITY).map(|abs| abs as u32)
+    nearest_free(s, paragraph, &lyrics, rel, "C", -1).map(|abs| abs as u32)
 }
 
 /// Track the pointer over a lane: move the hover rail and the insertion marker. `x` is the

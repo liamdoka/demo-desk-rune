@@ -20,11 +20,10 @@
 //!   shipped app's Esc only stopped an audition, and closing what is on top is what users reach
 //!   for first.
 
-use rune::{Key, KeyEvent, Mods, TextEdit, Tx};
+use rune::{Key, KeyEvent, Mods, Tx};
 
 use crate::actions;
 use crate::app::{AppState, Selection};
-use crate::ui::details::SectionDraft;
 
 /// A bare-key row for Settings › Shortcuts.
 ///
@@ -196,21 +195,12 @@ fn delete_selection(s: &mut AppState, _tx: &mut Tx) -> bool {
         return true;
     }
 
+    // `stage_section` stages the section in the editor draft `request_delete_section` acts on
+    // and raises its confirm; a refusal (the last section, or a stale id) falls through.
     if let Selection::Section { song, section } = s.selection
-        && let Some(doc) = s.doc.song.as_ref().filter(|doc| doc.id == song)
-        && let Some(target) = doc.section(section)
+        && crate::ui::library::stage_section(s, song, section)
     {
-        // `request_delete_section` acts on the section editor's draft, so stage that section in
-        // it (the same state `edit_section` builds) and let the module raise its confirm.
-        s.details.section = SectionDraft {
-            section: Some(section),
-            kind: target.kind,
-            title: TextEdit::new(target.title.clone()),
-            title_edited: true,
-        };
-        if crate::ui::details::request_delete_section(s) {
-            return true;
-        }
+        return true;
     }
 
     if let Some(take) = s.console.selected_take {

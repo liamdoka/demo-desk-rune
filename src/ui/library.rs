@@ -28,7 +28,7 @@ use uuid::Uuid;
 use crate::app::{AppError, AppState, ErrorKind, Selection};
 use crate::copy;
 use crate::domain::{
-    Section, SectionId, Song, SongId, Timestamp, format_timestamp, parse_timestamp, relative_date,
+    Section, SectionId, Song, SongId, Timestamp, format_timestamp, parse_timestamp,
 };
 use crate::store::{MigrationReport, ScanProblem, SongSummary, Store, StoreError, SweepReport};
 use crate::theme::{self, metrics, space};
@@ -326,7 +326,7 @@ pub fn layer(s: &AppState, k: &Kit) -> Vec<El> {
                         .danger(true)
                         .on_select(move |s: &mut AppState| {
                             s.library.menu = None;
-                            stage_section(s, song, section);
+                            let _ = stage_section(s, song, section);
                         }),
                 );
         }
@@ -531,8 +531,9 @@ fn open_section_menu(s: &mut AppState, song: SongId, section: SectionId, point: 
 }
 
 /// Stages the row's section in the editor draft and raises the shared delete confirm (the delete
-/// verb acts on the draft, and the domain refuses the last section).
-fn stage_section(s: &mut AppState, song: SongId, section: SectionId) {
+/// verb acts on the draft, and the domain refuses the last section). Returns whether the confirm
+/// was raised, so the key map can fall through when it was refused (the last section).
+pub(crate) fn stage_section(s: &mut AppState, song: SongId, section: SectionId) -> bool {
     let Some(target) = s
         .doc
         .song
@@ -540,7 +541,7 @@ fn stage_section(s: &mut AppState, song: SongId, section: SectionId) {
         .filter(|doc| doc.id == song)
         .and_then(|doc| doc.section(section))
     else {
-        return;
+        return false;
     };
     s.details.section = crate::ui::details::SectionDraft {
         section: Some(section),
@@ -548,7 +549,7 @@ fn stage_section(s: &mut AppState, song: SongId, section: SectionId) {
         title: TextEdit::new(target.title.clone()),
         title_edited: true,
     };
-    crate::ui::details::request_delete_section(s);
+    crate::ui::details::request_delete_section(s)
 }
 
 /// ⌘F's body (the menu item lives in U14's map): put the caret in the search field.
@@ -884,18 +885,6 @@ fn no_results(k: &Kit, query: &str) -> El {
         .color(k.c.text_faint)
         .px(space::S1)
         .py(space::S2)
-}
-
-/// "Created 3 days ago · 4 sections". Unparseable timestamps fall back to the count alone.
-fn song_meta(summary: &SongSummary, now: OffsetDateTime) -> String {
-    let sections = match summary.section_count {
-        1 => "1 section".to_owned(),
-        count => format!("{count} sections"),
-    };
-    match parse_timestamp(&summary.created_at) {
-        Some(then) => format!("Created {} · {sections}", relative_date(now, then)),
-        None => sections,
-    }
 }
 
 // ---------------------------------------------------------------------------------------------

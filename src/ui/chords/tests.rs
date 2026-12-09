@@ -429,7 +429,7 @@ fn set_chord_snaps_to_nearest_free_slot() {
         .map(|(index, chord)| (*index, chord.at))
         .unwrap_or((usize::MAX, 0));
     assert!(
-        lane::is_placement_free(&s, 0, placed, "C", placed_index as isize, f32::INFINITY),
+        lane::is_placement_free(&s, 0, placed, "C", placed_index as isize),
         "the landing slot is free"
     );
 }
