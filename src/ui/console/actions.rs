@@ -12,7 +12,7 @@ use crate::audio::capture::{CaptureError, CaptureState, ChannelMode};
 use crate::audio::playback::{PROGRESS_CADENCE, Playback, PlaybackError, PlaybackState};
 use crate::audio::waveform::PeaksFile;
 use crate::domain::{SongId, Take, TakeId, format_timestamp, next_take_number};
-use crate::store::{Prefs, Store, StoreError};
+use crate::store::{Store, StoreError};
 
 use super::document::{take_file, trash_take};
 use super::machine::{Capture, Event, TakePlan};
@@ -749,19 +749,49 @@ pub fn dismiss_failure(s: &mut AppState) {
 
 // --- tempo and click --------------------------------------------------------
 
-/// Start/stop the metronome from the Click switch.
-pub fn set_click(s: &mut AppState, on: bool) {
-    s.console.click = on;
-    if on {
-        sync_bpm(s);
-        start_click(s);
-    } else {
+/// The one Click path, called by both switches (the console's and Settings' "Click on
+/// record", #46). The state is the console's `click` preference, the running metronome
+/// follows it immediately, and the choice persists through the same prefs both surfaces
+/// read at launch — so toggling either surface updates the other and survives a relaunch.
+///
+/// A failed start rolls the switch back off and reports inline (`metronome_error`, shown
+/// by both surfaces); a failed save likewise stops the click and rolls back, so the
+/// switch never claims a state that is not sounding and saved. Returns whether the click
+/// is now on.
+pub fn set_click(s: &mut AppState, on: bool) -> bool {
+    if !on {
         s.console.metronome.stop();
+        s.console.click = false;
         s.console.metronome_error = None;
+        if let Err(error) = persist_click(s, false) {
+            s.console.metronome_error =
+                Some(format!("Could not save the click preference: {error}"));
+        }
+        return false;
     }
+    sync_bpm(s);
+    if start_click(s).is_err() {
+        // `start_click` already recorded the reason inline; keep the switch off and do
+        // not save an on-choice that never sounded.
+        s.console.click = false;
+        let _ = persist_click(s, false);
+        return false;
+    }
+    s.console.click = true;
+    if let Err(error) = persist_click(s, true) {
+        s.console.metronome.stop();
+        s.console.click = false;
+        s.console.metronome_error = Some(format!("Could not save the click preference: {error}"));
+        return false;
+    }
+    true
 }
 
-pub(super) fn start_click(s: &mut AppState) {
+fn persist_click(s: &AppState, on: bool) -> Result<(), crate::store::StoreError> {
+    s.console.prefs().set_click_enabled(on)
+}
+
+pub(super) fn start_click(s: &mut AppState) -> Result<(), String> {
     let bpm = song_bpm(s).clamp(40, 240);
     let beats = metronome::beats_per_bar(
         s.doc
@@ -770,8 +800,14 @@ pub(super) fn start_click(s: &mut AppState) {
             .and_then(|song| song.time_signature.as_deref()),
     );
     match s.console.metronome.start(bpm, beats) {
-        Ok(()) => s.console.metronome_error = None,
-        Err(error) => s.console.metronome_error = Some(error),
+        Ok(()) => {
+            s.console.metronome_error = None;
+            Ok(())
+        }
+        Err(error) => {
+            s.console.metronome_error = Some(error.clone());
+            Err(error)
+        }
     }
 }
 
@@ -793,8 +829,12 @@ pub fn set_bpm(s: &mut AppState, bpm: u16) {
         s.console.pending_save = true;
     }
     s.console.bpm_edit.text = bpm.to_string();
-    if s.console.metronome.is_running() {
-        start_click(s);
+    if s.console.metronome.is_running() && start_click(s).is_err() {
+        // The restart is a fresh start: a click that cannot sound at the new tempo
+        // takes the switch off (reported inline by `start_click`) rather than leaving
+        // it claiming a silent metronome is on.
+        s.console.click = false;
+        let _ = persist_click(s, false);
     }
 }
 
@@ -828,20 +868,23 @@ pub fn sync_bpm(s: &mut AppState) {
 
 /// Called once after a song loads: copy its tempo into the field and restore the channel mode.
 /// Not a per-frame call (it reads `Prefs`).
+///
+/// A stored mode the installed backend cannot honour (a Left/Right written by a build
+/// with the native backend, read here without one) is kept exactly as stored — in
+/// `console.channels` and in prefs — and explained by [`channel_mode_note`] on both
+/// pickers. It is never silently rewritten to Stereo (#50); recording with it fails
+/// honestly through the backend's `Unsupported` error until the user picks an available
+/// mode, which is the one explicit way the stored choice changes.
 pub fn sync(s: &mut AppState) {
     sync_bpm(s);
     if s.console.channels == ChannelMode::default()
-        && let Some(mode) = Prefs::open()
+        && let Some(mode) = s
+            .console
+            .prefs()
             .channel_mode()
             .and_then(|value| ChannelMode::from_pref(&value))
     {
         s.console.channels = mode;
-    }
-    // Left/Right are U05-only. A preference written by a newer build must not make the current
-    // backend fail every take; fall back to Stereo and correct the stored value.
-    if matches!(s.console.channels, ChannelMode::Left | ChannelMode::Right) {
-        s.console.channels = ChannelMode::Stereo;
-        let _ = Prefs::open().set_channel_mode(ChannelMode::Stereo.as_pref());
     }
 }
 
@@ -868,7 +911,77 @@ pub fn set_device(s: &mut AppState, device: Option<String>) {
     s.console.device = device;
 }
 
-pub fn set_channel_mode(s: &mut AppState, mode: ChannelMode) {
+/// Pick a channel mode: the one path both pickers (Settings and Input & Mix) take
+/// (#50). A mode the installed backend cannot honour is refused — the current and
+/// stored choices stay put and `channel_mode_error` explains why, inline on both
+/// surfaces — never silently replaced by another mode. An accepted pick persists
+/// through the console's prefs; a failed save rolls the in-memory choice back and
+/// reports it the same way. Returns whether the pick was accepted.
+pub fn set_channel_mode(s: &mut AppState, mode: ChannelMode) -> bool {
+    if !s.audio.capture.supports_channel_mode(mode) {
+        s.console.channel_mode_error = Some(format!(
+            "{} is unavailable with this capture backend.",
+            mode.label()
+        ));
+        return false;
+    }
+    let previous = s.console.channels;
     s.console.channels = mode;
-    let _ = Prefs::open().set_channel_mode(mode.as_pref());
+    s.console.channel_mode_error = None;
+    if let Err(error) = s.console.prefs().set_channel_mode(mode.as_pref()) {
+        s.console.channels = previous;
+        s.console.channel_mode_error = Some(format!("Could not save the channel mode: {error}"));
+        return false;
+    }
+    true
+}
+
+/// The modes the installed capture backend can honour, in picker order — the one list
+/// both pickers disable segments from, so the surfaces always agree (#50).
+pub fn supported_channel_modes(s: &AppState) -> Vec<ChannelMode> {
+    s.audio.capture.supported_channel_modes()
+}
+
+/// The inline note both pickers show about modes this backend cannot honour: `None`
+/// when every mode is available. When the stored choice itself is unavailable the note
+/// says it is kept; otherwise it simply names what is unavailable.
+pub fn channel_mode_note(s: &AppState) -> Option<String> {
+    let unsupported = s.audio.capture.unsupported_channel_modes();
+    if unsupported.is_empty() {
+        return None;
+    }
+    let current = s.console.channels;
+    if unsupported.contains(&current) {
+        return Some(format!(
+            "{} is unavailable with this capture backend. \
+             Your stored choice is kept — pick an available mode to change it.",
+            current.label()
+        ));
+    }
+    let labels: Vec<&str> = unsupported.iter().map(|mode| mode.label()).collect();
+    let joined = match labels.as_slice() {
+        [only] => only.to_string(),
+        [first, rest @ ..] => {
+            let mut joined = first.to_string();
+            for label in rest {
+                joined.push_str(" and ");
+                joined.push_str(label);
+            }
+            joined
+        }
+        [] => return None,
+    };
+    let verb = if unsupported.len() == 1 { "is" } else { "are" };
+    Some(format!(
+        "{joined} {verb} unavailable with this capture backend."
+    ))
+}
+
+/// The channel-mode explanation a picker shows: a refused pick's reason while one is
+/// showing, otherwise the standing [`channel_mode_note`].
+pub fn channel_mode_display_note(s: &AppState) -> Option<String> {
+    s.console
+        .channel_mode_error
+        .clone()
+        .or_else(|| channel_mode_note(s))
 }

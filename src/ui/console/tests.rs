@@ -16,12 +16,13 @@ use super::machine::app_error;
 use super::*;
 use crate::app::{AppError, AppState, ErrorKind, Selection};
 use crate::audio::capture::{
-    Backend, CaptureConfig, CaptureError, CaptureState, InputDevice, PermissionCallback,
+    Backend, CaptureConfig, CaptureError, CaptureState, ChannelMode, InputDevice,
+    PermissionCallback,
 };
 use crate::audio::playback::{Playback, PlaybackState};
 use crate::audio::waveform::Peaks;
 use crate::domain::{Song, fixtures};
-use crate::store::Store;
+use crate::store::{Prefs, Store};
 use crate::testsupport::TempRoot;
 
 // --- fixtures ---------------------------------------------------------------
@@ -509,6 +510,9 @@ struct TestBackend {
     level: Live<f32>,
     peaks: Peaks,
     permission: MicPermission,
+    /// Stand in for the native bridge (#50): honour every channel mode, not just the
+    /// Recorder backend's Stereo/Mix.
+    supports_all_channel_modes: bool,
     start_gate: Option<Receiver<()>>,
     stop_gate: Option<Receiver<()>>,
 }
@@ -528,6 +532,7 @@ impl TestBackend {
                 level: Live::new(0.4),
                 peaks: Peaks::default(),
                 permission: MicPermission::Granted,
+                supports_all_channel_modes: false,
                 start_gate: None,
                 stop_gate: None,
             },
@@ -537,6 +542,10 @@ impl TestBackend {
 }
 
 impl Backend for TestBackend {
+    fn supports_channel_mode(&self, mode: ChannelMode) -> bool {
+        self.supports_all_channel_modes || mode.recorder_channels().is_some()
+    }
+
     fn devices(&self) -> Vec<InputDevice> {
         Vec::new()
     }
@@ -1228,7 +1237,7 @@ fn review_scene_shows_an_enabled_save_when_the_draft_moved() {
 }
 
 #[test]
-fn input_popover_lists_devices_and_hides_left_right() {
+fn input_popover_lists_devices_and_disables_left_right_on_the_recorder_backend() {
     let mut state = AppState::default();
     scene_armed(&mut state);
     state.console.devices = vec![InputDevice {
@@ -1239,19 +1248,204 @@ fn input_popover_lists_devices_and_hides_left_right() {
         sample_rate: 48_000,
     }];
     state.console.input_open = true;
-    let rt = render(state);
+    let mut rt = render(state);
     for key in [
         "input-mix-content",
         "input-mix-body",
         "input-device-default",
         "input-device-built-in",
         "channel-modes",
+        "channel-modes/segment0",
+        "channel-modes/segment1",
+        "channel-modes/segment2",
+        "channel-modes/segment3",
+        "channel-mode-note",
     ] {
         assert!(rt.find(key).is_some(), "input popover misses {key}");
     }
-    // Left/Right are absent, and the note says why.
-    assert!(rt.find("channel-left").is_none());
-    assert!(rt.find("channel-right").is_none());
+    // #50: with the Recorder backend (the test default) Left/Right are shown disabled
+    // with the shared note, and picking one changes nothing.
+    assert_eq!(rt.state.console.channels, ChannelMode::Stereo);
+    rt.click("channel-modes/segment2");
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state.console.channels,
+        ChannelMode::Stereo,
+        "an unavailable mode is refused, not taken"
+    );
+    // An available mode still picks.
+    rt.click("channel-modes/segment1");
+    rt.frame(0.0);
+    assert_eq!(rt.state.console.channels, ChannelMode::Mix);
+}
+
+#[test]
+fn input_popover_enables_left_right_when_the_backend_supports_them() {
+    let root = TempRoot::new("u12-all-modes");
+    let mut state = AppState::default();
+    scene_armed(&mut state);
+    state.console.store = Some(Store::with_root(root.path()));
+    let (mut backend, _shared) = TestBackend::new(
+        root.path().join("part"),
+        root.path().join("Takes").join("Take_3.m4a"),
+    );
+    backend.supports_all_channel_modes = true;
+    state.audio.capture.set_backend(Box::new(backend));
+    state.console.input_open = true;
+    let mut rt = render(state);
+    assert!(rt.find("channel-modes/segment2").is_some());
+    assert!(rt.find("channel-modes/segment3").is_some());
+    assert!(
+        rt.find("channel-mode-note").is_none(),
+        "no unavailable modes, so no note"
+    );
+    rt.click("channel-modes/segment2");
+    rt.frame(0.0);
+    assert_eq!(rt.state.console.channels, ChannelMode::Left);
+    rt.click("channel-modes/segment3");
+    rt.frame(0.0);
+    assert_eq!(rt.state.console.channels, ChannelMode::Right);
+}
+
+// --- the Click preference, shared by both surfaces (#46) ----------------------
+
+#[test]
+fn set_click_starts_stops_and_persists_the_metronome() {
+    let root = TempRoot::new("u12-click-persist");
+    let prefs_path = root.path().join("prefs.json");
+    let mut state = app_with(song_in(&root), &root);
+    state.console.prefs_path = Some(prefs_path.clone());
+
+    assert!(set_click(&mut state, true), "the click starts");
+    assert!(state.console.click);
+    assert!(state.console.metronome_running(), "the stream is sounding");
+    assert_eq!(state.console.metronome_error, None);
+    assert!(
+        Prefs::at(&prefs_path).click_enabled(),
+        "the on choice is persisted for the next launch"
+    );
+
+    assert!(!set_click(&mut state, false));
+    assert!(!state.console.click);
+    assert!(
+        !state.console.metronome_running(),
+        "the stream stops at once"
+    );
+    assert!(
+        !Prefs::at(&prefs_path).click_enabled(),
+        "the off choice is persisted for the next launch"
+    );
+}
+
+#[test]
+fn a_failed_click_start_rolls_the_switch_off_and_reports_inline() {
+    let root = TempRoot::new("u12-click-failure");
+    let prefs_path = root.path().join("prefs.json");
+    let mut state = app_with(song_in(&root), &root);
+    state.console.prefs_path = Some(prefs_path.clone());
+    state.console.metronome.fail_starts_with("no output device");
+
+    assert!(
+        !set_click(&mut state, true),
+        "a click that cannot start is not taken"
+    );
+    assert!(!state.console.click, "the switch rolls back off");
+    assert!(!state.console.metronome_running());
+    assert_eq!(
+        state.console.metronome_error.as_deref(),
+        Some("no output device"),
+        "the failure is reported inline"
+    );
+    assert!(
+        !Prefs::at(&prefs_path).click_enabled(),
+        "the failed on choice is not persisted"
+    );
+
+    let rt = render(state);
+    assert!(
+        rt.find("metronome-error").is_some(),
+        "the console shows the inline error"
+    );
+}
+
+// --- stored channel modes are kept, never rewritten (#50) ---------------------
+
+#[test]
+fn sync_keeps_a_stored_unsupported_channel_mode() {
+    let root = TempRoot::new("u12-sync-modes");
+    let prefs_path = root.path().join("prefs.json");
+    {
+        let mut prefs = Prefs::at(&prefs_path);
+        prefs.set_channel_mode("left").unwrap();
+    }
+    let mut state = app_with(song_in(&root), &root);
+    state.console.prefs_path = Some(prefs_path.clone());
+    assert_eq!(state.console.channels, ChannelMode::Stereo);
+
+    sync(&mut state);
+    assert_eq!(
+        state.console.channels,
+        ChannelMode::Left,
+        "the stored Left survives a song load (no silent rewrite to Stereo)"
+    );
+    assert_eq!(
+        Prefs::at(&prefs_path).channel_mode().as_deref(),
+        Some("left"),
+        "the stored preference itself is untouched"
+    );
+    let note = channel_mode_note(&state).expect("an unavailable stored choice is explained");
+    assert!(note.contains("Left"), "{note}");
+    assert!(note.contains("unavailable"), "{note}");
+    assert!(note.contains("kept"), "{note}");
+}
+
+#[test]
+fn an_unsupported_channel_pick_is_refused_and_explained() {
+    let root = TempRoot::new("u12-channel-refusal");
+    let prefs_path = root.path().join("prefs.json");
+    let mut state = app_with(song_in(&root), &root);
+    state.console.prefs_path = Some(prefs_path.clone());
+    assert_eq!(
+        supported_channel_modes(&state),
+        vec![ChannelMode::Stereo, ChannelMode::Mix],
+        "the Recorder backend offers Stereo and Mix"
+    );
+
+    assert!(
+        !set_channel_mode(&mut state, ChannelMode::Right),
+        "Right is refused on this backend"
+    );
+    assert_eq!(
+        state.console.channels,
+        ChannelMode::Stereo,
+        "choice unchanged"
+    );
+    assert_eq!(
+        Prefs::at(&prefs_path).channel_mode(),
+        None,
+        "a refused pick persists nothing"
+    );
+    let error = state
+        .console
+        .channel_mode_error
+        .clone()
+        .expect("the refusal explains itself");
+    assert!(error.contains("Right"), "{error}");
+    assert!(error.contains("unavailable"), "{error}");
+
+    assert!(
+        set_channel_mode(&mut state, ChannelMode::Mix),
+        "Mix is taken"
+    );
+    assert_eq!(state.console.channels, ChannelMode::Mix);
+    assert_eq!(
+        Prefs::at(&prefs_path).channel_mode().as_deref(),
+        Some("mix"),
+        "an accepted pick persists"
+    );
+    assert_eq!(state.console.channel_mode_error, None, "the refusal clears");
+    let note = channel_mode_note(&state).expect("Left/Right remain unavailable");
+    assert!(note.contains("Left") && note.contains("Right"), "{note}");
 }
 
 #[test]

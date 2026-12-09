@@ -100,6 +100,7 @@ pub fn view(s: &AppState, k: &Kit) -> El {
     if let Some(note) = &s.console.metronome_error {
         pane = pane.child(
             text(note.clone())
+                .key("metronome-error")
                 .font(type_::META)
                 .color(k.c.danger.fg)
                 .wrap(),
@@ -464,7 +465,12 @@ fn metronome_row(s: &AppState, k: &Kit) -> El {
             Switch::new(on)
                 .label("Click")
                 .control_size(ControlSize::Mini)
-                .on_toggle(|s: &mut AppState| set_click(s, !s.console.click))
+                // The one click path (#46): starts/stops the metronome, persists, and
+                // rolls the switch back with an inline error on failure. Settings'
+                // switch calls the same action over the same state.
+                .on_toggle(|s: &mut AppState| {
+                    let _ = set_click(s, !s.console.click);
+                })
                 .build(k)
                 .key("click-switch"),
         )

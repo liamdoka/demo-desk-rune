@@ -54,6 +54,19 @@ fn synthetic_take(
 }
 
 #[test]
+fn the_native_backend_supports_every_channel_mode() {
+    // #50: the pickers read this capability, so the native bridge must declare all four
+    // modes — unlike the Recorder backend, which declares Stereo and Mix only.
+    let capture = NativeBackend::default();
+    for mode in ChannelMode::ALL {
+        assert!(
+            capture.supports_channel_mode(mode),
+            "{mode} must be supported"
+        );
+    }
+}
+
+#[test]
 fn layout_is_validated_before_any_file_exists() {
     assert!(plan_layout(ChannelMode::Left, 1).is_err());
     assert_eq!(plan_layout(ChannelMode::Left, 2), Ok((2, 1)));

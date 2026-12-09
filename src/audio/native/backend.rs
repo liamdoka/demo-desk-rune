@@ -111,6 +111,13 @@ impl NativeBackend {
 }
 
 impl Backend for NativeBackend {
+    /// The native bridge records the device's native layout and extracts any channel in
+    /// Rust, so every mode is honourable here (#50) — subject only to the device having
+    /// the channels the mode names, which `plan_layout` validates at start.
+    fn supports_channel_mode(&self, _mode: ChannelMode) -> bool {
+        true
+    }
+
     fn devices(&self) -> Vec<InputDevice> {
         rune::list_audio_input_devices()
             .into_iter()

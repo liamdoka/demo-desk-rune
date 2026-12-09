@@ -11,7 +11,7 @@
 
 use rune::{Align, Color, Cx, El, Icon, ScrollSpec, col, el, icon, row, text};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, ControlSize, Keybind, Kit, SegmentedControl, Switch};
+use rune_kit::{Button, ButtonVariant, ControlSize, Keybind, Kit, SegmentedControl, State, Switch};
 
 use crate::app::{AppState, Screen, SettingsTab};
 use crate::audio::capture::ChannelMode;
@@ -505,55 +505,92 @@ fn preview(s: &AppState, k: &Kit) -> El {
 }
 
 fn recording(s: &AppState, k: &Kit) -> El {
-    let selected = match s.console.channels {
-        ChannelMode::Stereo => 0,
-        ChannelMode::Mix => 1,
-        ChannelMode::Left => 2,
-        ChannelMode::Right => 3,
-    };
-    section(
+    // The channel picker offers exactly what the installed capture backend can honour
+    // (#50): every mode is shown, the unavailable ones are disabled, and the same note
+    // the console's Input & Mix shows explains them. A stored-but-unavailable choice
+    // stays selected and disabled — visible and kept, never replaced behind the user.
+    let labels: Vec<&str> = ChannelMode::ALL.iter().map(|mode| mode.label()).collect();
+    let supported = crate::ui::console::supported_channel_modes(s);
+    let disabled: Vec<usize> = ChannelMode::ALL
+        .iter()
+        .enumerate()
+        .filter(|(_, mode)| !supported.contains(mode))
+        .map(|(index, _)| index)
+        .collect();
+    let selected = ChannelMode::ALL
+        .iter()
+        .position(|mode| mode == &s.console.channels);
+    let channel_note = crate::ui::console::channel_mode_display_note(s);
+    let click_error = s.console.metronome_error.clone();
+
+    let mut rows = vec![setting_row(
         k,
-        "Input",
-        vec![
-            setting_row(
-                k,
-                "Input channels",
-                "Stereo keeps both sides; Mix folds them; Left or Right takes one side.",
-                segmented(
-                    k,
-                    &["Stereo", "Mix", "Left", "Right"],
-                    76.0,
-                    selected,
-                    "settings-channels",
-                    |s: &mut AppState, index, _tx| {
-                        let mode = [
-                            ChannelMode::Stereo,
-                            ChannelMode::Mix,
-                            ChannelMode::Left,
-                            ChannelMode::Right,
-                        ][index.min(3)];
-                        crate::ui::console::set_channel_mode(s, mode);
-                    },
+        "Input channels",
+        "Stereo keeps both sides; Mix folds them; Left or Right takes one side.",
+        segmented_with_disabled(
+            k,
+            &labels,
+            // Wide enough for the shipped "Mix to mono" label both pickers share.
+            96.0,
+            selected,
+            &disabled,
+            "settings-channels",
+            |s: &mut AppState, index, _tx| {
+                let _ = crate::ui::console::set_channel_mode(s, ChannelMode::ALL[index.min(3)]);
+            },
+        ),
+        false,
+    )];
+    if let Some(note) = &channel_note {
+        let refused = s.console.channel_mode_error.is_some();
+        rows.push(
+            row()
+                .key("channel-mode-note")
+                .w_full()
+                .py(space::S2)
+                .border_sides([0.0, 0.0, 0.5, 0.0], k.c.border_base)
+                .child(
+                    text(note.clone())
+                        .font(type_::LABEL)
+                        .color(if refused {
+                            k.c.danger.fg
+                        } else {
+                            k.c.text_muted
+                        })
+                        .wrap()
+                        .w_full(),
                 ),
-                false,
+        );
+    }
+    rows.push(setting_row(
+        k,
+        "Click on record",
+        "Start the metronome with every take.",
+        Switch::new(s.console.click)
+            // The one click path (#46): the console's switch calls the same action over
+            // the same `console.click` state and the same prefs, so the two surfaces
+            // can never disagree or leave a running click sounding behind a switch
+            // that reads off.
+            .on_toggle(|s: &mut AppState| {
+                let _ = crate::ui::console::set_click(s, !s.console.click);
+            })
+            .build(k)
+            .label("Click on record")
+            .key("settings-click"),
+        click_error.is_none(),
+    ));
+    if let Some(error) = &click_error {
+        rows.push(
+            row().key("metronome-error").w_full().py(space::S2).child(
+                text(error.clone())
+                    .font(type_::LABEL)
+                    .color(k.c.danger.fg)
+                    .wrap()
+                    .w_full(),
             ),
-            setting_row(
-                k,
-                "Click on record",
-                "Start the metronome with every take.",
-                Switch::new(s.console.click)
-                    .on_toggle(|s: &mut AppState| {
-                        s.console.click = !s.console.click;
-                        let mut prefs = crate::store::Prefs::open();
-                        let _ = prefs.set_click_enabled(s.console.click);
-                    })
-                    .build(k)
-                    .label("Click on record")
-                    .key("settings-click"),
-                true,
-            ),
-        ],
-    )
+        );
+    }
+    section(k, "Input", rows)
 }
 
 /// The shortcut page is the menu map, not a copy of it: groups and rows are generated from
@@ -753,11 +790,30 @@ fn segmented(
     prefix: &'static str,
     pick: fn(&mut AppState, usize, &mut rune::Tx),
 ) -> El {
-    let mut control = SegmentedControl::new(labels, Some(selected))
+    segmented_with_disabled(k, labels, segment_w, Some(selected), &[], prefix, pick)
+}
+
+/// [`segmented`] with some segments disabled (the channel picker's unavailable modes,
+/// #50) and an optional selection: a stored-but-unavailable choice is not among the
+/// enabled segments, but it is still shown — selected, disabled and explained — never
+/// hidden or replaced.
+fn segmented_with_disabled(
+    k: &Kit,
+    labels: &[&str],
+    segment_w: f32,
+    selected: Option<usize>,
+    disabled: &[usize],
+    prefix: &'static str,
+    pick: fn(&mut AppState, usize, &mut rune::Tx),
+) -> El {
+    let mut control = SegmentedControl::new(labels, selected)
         .segment_size(segment_w, 28.0)
         .on_pick(pick);
     for (index, label) in labels.iter().enumerate() {
         control = control.help(index, *label);
+        if disabled.contains(&index) {
+            control = control.segment_state(index, State::Disabled);
+        }
     }
     // Explicit per-segment widths, not `w_full`/`width`: those resolve to `Points`, where the
     // kit sizes the indicator from the labels' natural widths, so the pill sits left of its
@@ -1145,6 +1201,277 @@ mod tests {
         rt.click("settings-click");
         rt.frame(0.0);
         assert!(rt.state.console.click, "the click turns on");
+    }
+
+    /// A backend that honours every channel mode, standing in for the native bridge
+    /// (#50): the pickers must offer all four modes when this is installed.
+    struct AllModesBackend {
+        level: rune::Live<f32>,
+        peaks: crate::audio::waveform::Peaks,
+    }
+
+    impl crate::audio::capture::Backend for AllModesBackend {
+        fn supports_channel_mode(&self, _mode: crate::audio::capture::ChannelMode) -> bool {
+            true
+        }
+
+        fn devices(&self) -> Vec<crate::audio::capture::InputDevice> {
+            Vec::new()
+        }
+
+        fn permission(&self) -> rune::MicPermission {
+            rune::MicPermission::Granted
+        }
+
+        fn request_permission(&self, callback: crate::audio::capture::PermissionCallback) {
+            callback(rune::MicPermission::Granted);
+        }
+
+        fn start(
+            &mut self,
+            _config: &crate::audio::capture::CaptureConfig,
+        ) -> Result<(), crate::audio::capture::CaptureError> {
+            Ok(())
+        }
+
+        fn stop(
+            &mut self,
+        ) -> Result<crate::audio::capture::CapturedFile, crate::audio::capture::CaptureError>
+        {
+            Err(crate::audio::capture::CaptureError::NotRecording)
+        }
+
+        fn cancel(&mut self) {}
+
+        fn state(&self) -> crate::audio::capture::CaptureState {
+            crate::audio::capture::CaptureState::Idle
+        }
+
+        fn elapsed(&self) -> f64 {
+            0.0
+        }
+
+        fn level(&self) -> rune::Live<f32> {
+            self.level.clone()
+        }
+
+        fn peaks(&self) -> &crate::audio::waveform::Peaks {
+            &self.peaks
+        }
+    }
+
+    fn all_modes_backend() -> AllModesBackend {
+        AllModesBackend {
+            level: rune::Live::new(0.0),
+            peaks: crate::audio::waveform::Peaks::default(),
+        }
+    }
+
+    /// The a11y dump as text, for asserting a note's wording on a mounted surface.
+    fn a11y_text(rt: &Runtime<AppState>) -> String {
+        rt.accessibility_json().to_string()
+    }
+
+    /// #46: the console's Click switch and Settings' "Click on record" are the same
+    /// preference. Toggling either one starts/stops the running metronome, is seen by
+    /// the other surface, and persists for the next launch.
+    #[test]
+    fn the_click_switch_is_shared_between_settings_and_the_console() {
+        let root = crate::testsupport::TempRoot::new("shared-click");
+        let prefs_path = root.path().join("prefs.json");
+        let mut state = AppState::default();
+        state.console.prefs_path = Some(prefs_path.clone());
+        let mut rt = runtime(state);
+
+        // Console on: the metronome sounds and the choice persists.
+        rt.click("click-switch");
+        rt.frame(0.0);
+        assert!(rt.state.console.click, "console switch turns the click on");
+        assert!(
+            rt.state.console.metronome_running(),
+            "the click is sounding"
+        );
+        assert!(
+            crate::store::Prefs::at(&prefs_path).click_enabled(),
+            "the console toggle persists"
+        );
+
+        // Settings off: the same switch, already showing on, stops the very stream the
+        // console started and persists the off choice.
+        rt.update(crate::actions::open_settings);
+        rt.frame(0.0);
+        rt.click("settings-tab-recording");
+        rt.frame(0.0);
+        assert!(
+            rt.find("settings-click").is_some(),
+            "the settings switch mounts"
+        );
+        rt.click("settings-click");
+        rt.frame(0.0);
+        assert!(
+            !rt.state.console.click,
+            "settings turns the shared click off"
+        );
+        assert!(
+            !rt.state.console.metronome_running(),
+            "settings stops the running metronome"
+        );
+        assert!(
+            !crate::store::Prefs::at(&prefs_path).click_enabled(),
+            "the settings toggle persists"
+        );
+        rt.click("settings-done");
+        rt.frame(0.0);
+        assert!(rt.find("click-switch").is_some());
+
+        // Settings on again, then the console off: every leg drives the one state.
+        rt.update(crate::actions::open_settings);
+        rt.frame(0.0);
+        rt.click("settings-tab-recording");
+        rt.frame(0.0);
+        rt.click("settings-click");
+        rt.frame(0.0);
+        assert!(rt.state.console.click, "settings turns the click on");
+        assert!(
+            rt.state.console.metronome_running(),
+            "settings starts the metronome"
+        );
+        assert!(crate::store::Prefs::at(&prefs_path).click_enabled());
+        rt.click("settings-done");
+        rt.frame(0.0);
+        rt.click("click-switch");
+        rt.frame(0.0);
+        assert!(!rt.state.console.click, "the console turns it back off");
+        assert!(!rt.state.console.metronome_running());
+        assert!(!crate::store::Prefs::at(&prefs_path).click_enabled());
+    }
+
+    /// #50: Settings and the console's Input & Mix offer the same modes — the ones the
+    /// installed backend declares — with the same inline note, and a stored mode the
+    /// backend cannot honour is kept and explained rather than rewritten.
+    #[test]
+    fn both_channel_surfaces_offer_the_same_modes_with_the_same_note() {
+        let root = crate::testsupport::TempRoot::new("shared-channels");
+        let prefs_path = root.path().join("prefs.json");
+        // A preference written by a build with the native backend.
+        crate::store::Prefs::at(&prefs_path)
+            .set_channel_mode("left")
+            .expect("seed prefs");
+        let mut state = AppState::default();
+        state.console.prefs_path = Some(prefs_path.clone());
+        state.console.channels = ChannelMode::Left;
+        let mut rt = runtime(state);
+
+        // Console surface (Recorder backend installed by default): all four segments
+        // mount, Left/Right disabled, the shared note naming the unavailable modes and
+        // saying the stored Left is kept.
+        rt.click("console-input");
+        rt.frame(0.0);
+        for key in [
+            "channel-modes/segment0",
+            "channel-modes/segment1",
+            "channel-modes/segment2",
+            "channel-modes/segment3",
+            "channel-mode-note",
+        ] {
+            assert!(rt.find(key).is_some(), "console popover misses {key}");
+        }
+        let note =
+            crate::ui::console::channel_mode_note(&rt.state).expect("the stored Left is explained");
+        assert!(note.contains("Left") && note.contains("kept"), "{note}");
+        assert!(
+            a11y_text(&rt).contains(&note),
+            "the console shows the shared note"
+        );
+        rt.click("channel-modes/segment3");
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.console.channels,
+            ChannelMode::Left,
+            "picking unavailable Right on the console changes nothing"
+        );
+
+        // Settings surface: the same segments, the same note, the same refusal.
+        rt.update(crate::actions::open_settings);
+        rt.frame(0.0);
+        rt.click("settings-tab-recording");
+        rt.frame(0.0);
+        for key in [
+            "settings-channels-control/segment0",
+            "settings-channels-control/segment1",
+            "settings-channels-control/segment2",
+            "settings-channels-control/segment3",
+            "channel-mode-note",
+        ] {
+            assert!(rt.find(key).is_some(), "settings pane misses {key}");
+        }
+        assert!(
+            a11y_text(&rt).contains(&note),
+            "settings shows the same note, word for word"
+        );
+        rt.click("settings-channels-control/segment3");
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.console.channels,
+            ChannelMode::Left,
+            "picking unavailable Right in Settings changes nothing"
+        );
+        assert_eq!(
+            crate::store::Prefs::at(&prefs_path)
+                .channel_mode()
+                .as_deref(),
+            Some("left"),
+            "neither surface rewrote the stored Left"
+        );
+        // An available pick in Settings is taken, persisted, and seen by the console.
+        rt.click("settings-channels-control/segment1");
+        rt.frame(0.0);
+        assert_eq!(rt.state.console.channels, ChannelMode::Mix);
+        assert_eq!(
+            crate::store::Prefs::at(&prefs_path)
+                .channel_mode()
+                .as_deref(),
+            Some("mix"),
+            "the accepted settings pick persists"
+        );
+        rt.click("settings-done");
+        rt.frame(0.0);
+
+        // With a backend that honours every mode, both surfaces offer Left/Right and
+        // the note goes away.
+        rt.update(|s, _tx| {
+            s.audio.capture.set_backend(Box::new(all_modes_backend()));
+        });
+        rt.frame(0.0);
+        rt.click("console-input");
+        rt.frame(0.0);
+        assert!(rt.find("channel-modes/segment2").is_some());
+        assert!(
+            rt.find("channel-mode-note").is_none(),
+            "all modes available"
+        );
+        rt.click("channel-modes/segment2");
+        rt.frame(0.0);
+        assert_eq!(rt.state.console.channels, ChannelMode::Left);
+        assert_eq!(
+            crate::store::Prefs::at(&prefs_path)
+                .channel_mode()
+                .as_deref(),
+            Some("left"),
+            "the console pick persists through the same prefs"
+        );
+        rt.update(crate::actions::open_settings);
+        rt.frame(0.0);
+        rt.click("settings-tab-recording");
+        rt.frame(0.0);
+        assert!(rt.find("channel-mode-note").is_none());
+        rt.click("settings-channels-control/segment3");
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.console.channels,
+            ChannelMode::Right,
+            "settings takes Right once the backend honours it"
+        );
     }
 
     #[test]
