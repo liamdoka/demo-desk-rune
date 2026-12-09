@@ -73,8 +73,9 @@ mod tests {
         let row = node(&tree, &format!("song-{song}"))
             .unwrap_or_else(|| panic!("the selected song row is in the accessibility tree"));
         assert_eq!(row["role"], "list-item");
+        // Song tiles show the name only; the created date and section count were removed.
         assert!(
-            name(row).starts_with("Half Light, Created"),
+            name(row).starts_with("Half Light"),
             "row name describes it: {}",
             name(row)
         );

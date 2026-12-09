@@ -527,8 +527,11 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
                 // below it), so convert the pointer from window points into the field's space
                 // before resolving the column. `text_offset_at` itself still takes window points.
                 let x = p.window_x - field_x;
-                tx.text_offset_at("lyrics", p.window_x, p.window_y, move |s, offset, _| {
+                tx.text_offset_at("lyrics", p.window_x, p.window_y, move |s, offset, tx| {
                     hover_lane(s, paragraph, offset, x);
+                    // The marker is a slot indicator, not a moving object: commit instantly so it
+                    // snaps between characters instead of gliding.
+                    tx.instant();
                 });
             })
             .on_press_tx(move |_s: &mut AppState, tx| {
@@ -576,32 +579,22 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
     // hairline plus a 28×2 segment, so both are absolute shapes placed from the same keyed
     // section anchor the flag uses.
     if !composing && field_width > 0.0 {
-        let hairline = theme::kit(dark).c.border_base;
         for (anchor_index, anchor) in s.doc.anchors.iter().enumerate() {
             let Some(rect) = cx.layout(&format!("section-{anchor_index}")) else {
                 continue;
             };
-            let x = rect[0] - field_x;
             let y = rect[1] - field_y - metrics::RULE_OFFSET;
             let color = theme::section_color(anchor.kind, dark);
-            overlay = overlay
-                .child(
-                    el().key(format!("section-hairline-{anchor_index}"))
-                        .absolute(0.0, y)
-                        .w(field_width)
-                        .h(1.0)
-                        .fill(hairline)
-                        .a11y_hidden(),
-                )
-                .child(
-                    el().key(format!("section-rule-{anchor_index}"))
-                        .absolute(x, y + 1.0)
-                        .w(metrics::RULE_W)
-                        .h(metrics::RULE_H)
-                        .radius(1.0)
-                        .fill(color)
-                        .a11y_hidden(),
-                );
+            // One full-width rule in the section colour. The shipped 28 pt stub read as a stray
+            // mark at the left of the line; a full rule separates sections instead.
+            overlay = overlay.child(
+                el().key(format!("section-rule-{anchor_index}"))
+                    .absolute(0.0, y)
+                    .w(field_width)
+                    .h(1.0)
+                    .fill(color.alpha(0.55))
+                    .a11y_hidden(),
+            );
         }
     }
 
