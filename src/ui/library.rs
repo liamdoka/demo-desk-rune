@@ -347,6 +347,7 @@ pub fn ensure_loaded(s: &mut AppState, _tx: &mut Tx) -> bool {
                     s.library.now = OffsetDateTime::now_utc();
                     // Relaunch restores the song (and section) selected at quit.
                     if s.selection == Selection::None
+                        && !capture_blocks_navigation(s)
                         && let Some(id) = last_song
                         && s.library.songs.iter().any(|row| row.id == id)
                     {
@@ -392,6 +393,9 @@ pub fn ensure_loaded(s: &mut AppState, _tx: &mut Tx) -> bool {
 /// A new "Untitled Song": one `Verse 1`, bpm 88, 4/4, selected with its name focused for
 /// Finder-style rename. The document is written on a worker; the row appears immediately.
 pub fn create_song(s: &mut AppState, tx: &mut Tx) {
+    if !can_open_song(s, tx) {
+        return;
+    }
     let id = SongId::new_v4();
     let song = draft_song(id, format_timestamp(OffsetDateTime::now_utc()));
     let summary = summary_of(&song);
@@ -405,7 +409,7 @@ pub fn create_song(s: &mut AppState, tx: &mut Tx) {
     s.library.rename.set_selection(0, song.name.len());
     s.library.renaming = Some(id);
 
-    persist_then_load(s, tx, song, id);
+    sheet::create(s, tx, song);
 }
 
 /// Focuses a song's name for inline rename. Ignored while another rename is open.
@@ -483,16 +487,33 @@ pub fn archive_song(s: &mut AppState, id: SongId) {
         s.selection = Selection::None;
     }
     let at = format_timestamp(OffsetDateTime::now_utc());
-    with_store(s, "library-archive", move |store| store.archive(id, at));
+    with_store(s, move |store| store.archive(id, at));
 }
 
 /// Selects a song, reloads the sheet, and clears any rename in progress.
-fn select_song(s: &mut AppState, tx: &mut Tx, id: SongId) {
+fn select_song(s: &mut AppState, tx: &mut Tx, id: SongId) -> bool {
+    if !can_open_song(s, tx) {
+        return false;
+    }
     if s.library.renaming.is_some_and(|renaming| renaming != id) {
         cancel_rename(s, tx);
     }
     s.selection = Selection::Song(id);
     sheet::load(s, tx, id);
+    true
+}
+
+fn capture_blocks_navigation(s: &AppState) -> bool {
+    let capture = &s.console.capture;
+    capture.is_busy() || matches!(capture, crate::ui::console::Capture::Starting { .. })
+}
+
+fn can_open_song(s: &AppState, tx: &mut Tx) -> bool {
+    if capture_blocks_navigation(s) {
+        tx.announce(copy::ANNOUNCE_SONG_OPEN_BLOCKED, rune::LiveRegion::Polite);
+        return false;
+    }
+    true
 }
 
 /// Selects one section; the sheet owns the text, this only drives the outline and console.
@@ -503,7 +524,9 @@ fn select_section(s: &mut AppState, song: SongId, section: SectionId) {
 /// Finder-like: a secondary press selects the row it targets before its menu opens, so the menu
 /// always acts on the row under the pointer.
 fn open_song_menu(s: &mut AppState, tx: &mut Tx, id: SongId, point: PointerPress) {
-    select_song(s, tx, id);
+    if !select_song(s, tx, id) {
+        return;
+    }
     // One menu at a time across the two panes; a press elsewhere is usually swallowed by the
     // open modal first, so this is a state-level backstop.
     s.console.take_context = None;
@@ -574,44 +597,8 @@ fn summary_of(song: &Song) -> SongSummary {
     }
 }
 
-/// Writes a new song, then loads it: the load must wait for the write, or a worker read can lose
-/// the race with the worker write and report a missing document. Inline without a worker queue.
-fn persist_then_load(s: &mut AppState, tx: &mut Tx, song: Song, id: SongId) {
-    let Some(store) = sheet::store(s) else {
-        sheet::load(s, tx, id);
-        return;
-    };
-    let Some(handle) = s.handle.clone() else {
-        if let Some(err) = store.create(&song).err() {
-            s.error = Some(AppError {
-                kind: ErrorKind::Store,
-                detail: err.to_string(),
-            });
-            return;
-        }
-        sheet::load(s, tx, id);
-        return;
-    };
-    let _ = rune::task::spawn("library-create", move || {
-        let outcome = store.create(&song);
-        handle.update_if(move |s: &mut AppState, tx: &mut Tx| match outcome {
-            Ok(()) => {
-                sheet::load(s, tx, id);
-                true
-            }
-            Err(err) => {
-                s.error = Some(AppError {
-                    kind: ErrorKind::Store,
-                    detail: err.to_string(),
-                });
-                true
-            }
-        });
-    });
-}
-
 fn rename_on_disk(s: &mut AppState, id: SongId, name: String) {
-    with_store(s, "library-rename", move |store| {
+    with_store(s, move |store| {
         let mut song = store.load(id)?;
         song.name = name;
         store.save(&song)
@@ -625,7 +612,6 @@ fn rename_on_disk(s: &mut AppState, id: SongId, name: String) {
 /// scenes — the same work runs inline so a headless create still lands before the sheet loads.
 fn with_store(
     s: &mut AppState,
-    name: &'static str,
     work: impl FnOnce(&Store) -> Result<(), StoreError> + Send + 'static,
 ) {
     let Some(store) = sheet::store(s) else {
@@ -640,7 +626,7 @@ fn with_store(
         }
         return;
     };
-    let _ = rune::task::spawn(name, move || {
+    s.doc.enqueue(move || {
         let failure = work(&store).err();
         if let Some(err) = failure {
             handle.update_if(move |s: &mut AppState, _tx: &mut Tx| {
@@ -757,7 +743,9 @@ fn song_row(library: &Library, k: &Kit, summary: &SongSummary, selected: Option<
         .height(metrics::ROW_H_SONG)
         .title_style(SONG_NAME)
         .selected(selected == Some(id))
-        .on_select(move |s: &mut AppState, tx: &mut Tx| select_song(s, tx, id))
+        .on_select(move |s: &mut AppState, tx: &mut Tx| {
+            select_song(s, tx, id);
+        })
         .on_double_click(move |s: &mut AppState, tx: &mut Tx| begin_rename(s, tx, id))
         .trailing(row_menu_button(k, id, &summary.name));
     if library.renaming == Some(id) {

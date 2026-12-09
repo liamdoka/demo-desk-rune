@@ -118,6 +118,10 @@ pub fn start_recording(s: &mut AppState) {
         Capture::Starting { .. } | Capture::Finishing { .. } => return,
         _ => {}
     }
+    // While a switch is pending, the sheet still holds the outgoing song.
+    if s.doc.loading {
+        return;
+    }
     let now = format_timestamp(time::OffsetDateTime::now_utc());
     let Some(song) = s.doc.song.as_ref() else {
         return;
@@ -157,6 +161,9 @@ pub fn stop_recording(s: &mut AppState) {
 /// Tell assistive technology what the record key just did, if anything. Called by the key's own
 /// press handler and by ⌘R, so both routes announce once.
 pub fn announce_capture(s: &AppState, tx: &mut Tx) {
+    if s.doc.loading {
+        return;
+    }
     if s.console.capture.is_recording() {
         tx.announce(
             crate::copy::ANNOUNCE_RECORDING_STARTED,

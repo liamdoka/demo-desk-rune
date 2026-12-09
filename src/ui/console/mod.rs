@@ -29,8 +29,8 @@ use uuid::Uuid;
 
 use crate::app::{AppError, AppState, ErrorKind};
 use crate::audio::capture::{CaptureConfig, CaptureError, ChannelMode, InputDevice};
-use crate::domain::{Take, TakeId, format_timestamp};
-use crate::store::Store;
+use crate::domain::{SongId, Take, TakeId, format_timestamp};
+use crate::store::{Store, StoreError};
 
 use actions::{song_bpm, start_click};
 
@@ -138,6 +138,9 @@ impl Default for Console {
 
 impl Console {
     /// The store a take path resolves under.
+    ///
+    /// `Store::open` is unavailable under `cfg(test)`, so a test must inject its own temp store and
+    /// can never read the developer's real song library.
     pub fn store(&self) -> Option<Store> {
         self.store.clone().or_else(|| Store::open().ok())
     }
@@ -239,23 +242,29 @@ fn apply_one(s: &mut AppState, effect: Effect) {
             plan,
             captured,
         } => {
-            if let Some(song) = s.doc.song.as_mut() {
-                song.takes.push(Take {
-                    id: take_id,
-                    section: Some(plan.section),
-                    section_snapshot: plan.section_title,
-                    number: plan.number,
-                    created_at: plan.created_at,
-                    file: plan.file,
-                    duration: captured.duration,
-                    trim_start: 0.0,
-                    trim_end: 0.0,
-                });
-            }
-            s.console.selected_take = Some(take_id);
             // The review is a quiet surface; the click stops when the take does.
             s.console.metronome.stop();
-            s.console.pending_save = true;
+            let take = Take {
+                id: take_id,
+                section: Some(plan.section),
+                section_snapshot: plan.section_title,
+                number: plan.number,
+                created_at: plan.created_at,
+                file: plan.file,
+                duration: captured.duration,
+                trim_start: 0.0,
+                trim_end: 0.0,
+            };
+            if let Some(song) = s.doc.song.as_mut().filter(|song| song.id == plan.song) {
+                song.takes.push(take);
+                s.console.selected_take = Some(take_id);
+                s.console.pending_save = true;
+            } else {
+                // The machine has prepared a review, but its song isn't open.
+                s.console.capture = Capture::Armed;
+                s.console.selected_take = None;
+                persist_detached_take(s, plan.song, take);
+            }
         }
 
         Effect::SaveVersion {
@@ -299,6 +308,43 @@ fn apply_one(s: &mut AppState, effect: Effect) {
 
         Effect::DocumentChanged => s.console.pending_save = true,
     }
+}
+
+/// Recover a finished take for a song that is no longer open, without touching the open document.
+fn persist_detached_take(s: &mut AppState, id: SongId, take: Take) {
+    let Some(store) = crate::ui::sheet::store(s) else {
+        report_detached_take_error(s, StoreError::NoDataDir);
+        return;
+    };
+    let lock = s.doc.write_lock.clone();
+    let persist = move || {
+        let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut song = store.load(id)?;
+        if song.takes.iter().any(|existing| existing.id == take.id) {
+            return Ok(());
+        }
+        song.takes.push(take);
+        store.save(&song)
+    };
+    if let Some(handle) = s.handle.clone() {
+        let queued = s.doc.enqueue(move || {
+            if let Err(error) = persist() {
+                handle.update(move |s, _| report_detached_take_error(s, error));
+            }
+        });
+        if !queued {
+            report_detached_take_error(s, "Could not start the document worker.");
+        }
+    } else if let Err(error) = persist() {
+        report_detached_take_error(s, error);
+    }
+}
+
+fn report_detached_take_error(s: &mut AppState, error: impl std::fmt::Display) {
+    s.error = Some(AppError {
+        kind: ErrorKind::Store,
+        detail: error.to_string(),
+    });
 }
 
 fn check_permission(s: &mut AppState, attempt: u64) {

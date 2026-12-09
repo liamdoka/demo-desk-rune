@@ -30,6 +30,7 @@ pub const NOTES_HEADING: &str = "Notes";
 // the control that caused them, so they repeat no visible label.
 pub const ANNOUNCE_RECORDING_STARTED: &str = "Recording started";
 pub const ANNOUNCE_RECORDING_STOPPED: &str = "Recording stopped";
+pub const ANNOUNCE_SONG_OPEN_BLOCKED: &str = "Finish or cancel the take before opening a song.";
 pub const ANNOUNCE_TAKE_SAVED: &str = "Take saved";
 pub const ANNOUNCE_SAVE_FAILED: &str = "Could not save the song";
 pub const ANNOUNCE_LIBRARY_EMPTY: &str = "No songs yet. Start a draft and it will appear here.";

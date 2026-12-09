@@ -190,7 +190,6 @@ pub fn scene_recording(s: &mut AppState) {
     s.audio
         .capture
         .set_backend(Box::new(SceneBackend::recording(0.62, 42.0)));
-    s.audio.peaks = s.audio.capture.peaks().clone();
 }
 
 /// Scene `console-review`: a fixture take open with a draft trim.

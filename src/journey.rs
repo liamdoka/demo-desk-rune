@@ -16,10 +16,11 @@ mod tests {
     use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Runtime, Tx};
 
     use crate::app::{AppState, Selection};
+    use crate::audio::capture::RecorderBackend;
     use crate::domain::plain_text;
     use crate::store::Store;
     use crate::testsupport::TempRoot;
-    use crate::ui::console::Capture;
+    use crate::ui::console::{Capture, TakePlan};
     use crate::ui::library::Library;
     use crate::ui::sheet::SheetDoc;
 
@@ -29,9 +30,15 @@ mod tests {
         changed
     }
 
-    fn headless(songs: PathBuf) -> Runtime<AppState> {
+    fn headless(songs: PathBuf, with_workers: bool) -> Runtime<AppState> {
         let mut console = crate::ui::console::Console::default();
         console.store = Some(Store::with_root(songs.clone()));
+        let mut audio = crate::audio::AudioState::default();
+        audio
+            .capture
+            .set_backend(Box::new(RecorderBackend::new(Store::with_root(
+                songs.clone(),
+            ))));
         let spec = AppSpec::<AppState> {
             poll: Some(poll),
             ..AppSpec::new(
@@ -41,7 +48,9 @@ mod tests {
                 crate::ui::shell::view,
             )
         };
-        let mut rt = App::new(spec)
+        let app = App::new(spec);
+        let handle = with_workers.then(|| app.handle());
+        let mut rt = app
             .init(move || AppState {
                 library: Library {
                     loaded: true,
@@ -52,6 +61,8 @@ mod tests {
                     ..SheetDoc::default()
                 },
                 console,
+                audio,
+                handle,
                 ..AppState::default()
             })
             .headless_runtime(
@@ -65,6 +76,167 @@ mod tests {
         rt
     }
 
+    #[test]
+    fn switching_songs_during_capture_keeps_the_take_in_its_planned_song() {
+        let root = TempRoot::new("capture-song-switch");
+        let songs = root.path().join("Songs");
+        let store = Store::with_root(songs.clone());
+        let mut rt = headless(songs, true);
+
+        rt.click("library-new-song");
+        wait_for(&mut rt, "first song", |s| s.doc.song_id().is_some());
+        let other = rt.state.doc.song_id().expect("first song");
+        rt.click("library-new-song");
+        wait_for(&mut rt, "second song", |s| s.doc.song_id() != Some(other));
+        let owner = rt.state.doc.song_id().expect("second song");
+        assert_ne!(other, owner);
+
+        rt.click("record-key");
+        rt.frame(0.0);
+        let Capture::Recording { plan, .. } = &rt.state.console.capture else {
+            panic!("expected recording, got {:?}", rt.state.console.capture);
+        };
+        assert_eq!(plan.song, owner);
+        let file = plan.file.clone();
+        for _ in 0..40 {
+            rt.frame(0.05);
+        }
+
+        rt.click(&format!("song-{other}"));
+        rt.frame(0.0);
+        assert_eq!(rt.state.selection, Selection::Song(owner));
+        assert_eq!(rt.state.doc.song_id(), Some(owner));
+        rt.click(&format!("song-{other}-menu"));
+        rt.frame(0.0);
+        assert!(rt.state.library.menu.is_none());
+        rt.click("library-new-song");
+        rt.frame(0.0);
+        assert_eq!(rt.state.library.songs.len(), 2);
+        assert!(
+            rt.state.console.capture.is_recording(),
+            "expected capture to continue, got {:?}",
+            rt.state.console.capture
+        );
+
+        rt.click("record-key");
+        assert!(
+            matches!(rt.state.console.capture, Capture::Review(_)),
+            "expected review after stopping, got {:?}",
+            rt.state.console.capture
+        );
+        // Navigate before the one-second debounce can write the newly finished row.
+        rt.click(&format!("song-{other}"));
+        wait_for(&mut rt, "switch to the other song", |s| {
+            s.doc.song_id() == Some(other)
+        });
+        rt.click(&format!("song-{owner}"));
+        wait_for(&mut rt, "reopen the recording song", |s| {
+            s.doc.song_id() == Some(owner)
+        });
+        assert_eq!(
+            rt.state
+                .doc
+                .song
+                .as_ref()
+                .expect("recording song")
+                .takes
+                .len(),
+            1
+        );
+        assert!(
+            store.take_path(owner, &file).is_file(),
+            "the audio belongs to the plan"
+        );
+        assert!(
+            store.load(other).expect("other song").takes.is_empty(),
+            "the other song must not get a row for that audio"
+        );
+        let saved = store.load(owner).expect("recording song");
+        assert_eq!(saved.takes.len(), 1);
+        assert_eq!(saved.takes[0].file, file);
+    }
+
+    #[test]
+    fn record_key_does_not_start_a_take_while_a_song_load_is_pending() {
+        let root = TempRoot::new("capture-pending-song");
+        let mut rt = headless(root.path().join("Songs"), false);
+        rt.click("library-new-song");
+        rt.frame(0.0);
+        assert!(rt.state.doc.song_id().is_some());
+
+        // Hold the outgoing song open with a pending load that cannot land between clicks.
+        rt.update(|s, _| s.doc.loading = true);
+        rt.click("record-key");
+        assert_eq!(
+            rt.state.console.capture,
+            Capture::Armed,
+            "the record key must leave capture armed while a song load is pending"
+        );
+    }
+
+    #[test]
+    fn finishing_with_another_document_open_saves_to_the_planned_song() {
+        let root = TempRoot::new("capture-detached-song");
+        let songs = root.path().join("Songs");
+        let store = Store::with_root(songs.clone());
+        let mut rt = headless(songs, true);
+        rt.click("library-new-song");
+        wait_for(&mut rt, "open song", |s| s.doc.song_id().is_some());
+        let other = rt.state.doc.song_id().expect("open song");
+        let mut owner = crate::domain::fixtures::empty_song();
+        owner.id = uuid::Uuid::new_v4();
+        store.create(&owner).expect("create recording song");
+        let plan = TakePlan {
+            song: owner.id,
+            section: owner.sections[0].id,
+            section_title: owner.sections[0].title.clone(),
+            number: 1,
+            file: "Takes/finished.m4a".to_string(),
+            created_at: owner.created_at.clone(),
+        };
+        let file = store.take_path(owner.id, &plan.file);
+        std::fs::write(&file, b"finalised audio").expect("write test audio");
+        let take_id = uuid::Uuid::new_v4();
+        rt.update(move |s, _| {
+            s.console.capture = Capture::Finishing { attempt: 1, plan };
+            crate::ui::console::handle(
+                s,
+                crate::ui::console::Event::Stopped {
+                    attempt: 1,
+                    take_id,
+                    captured: crate::audio::capture::CapturedFile {
+                        part: file,
+                        duration: 2.0,
+                        peaks: Vec::new(),
+                    },
+                },
+            );
+        });
+        assert!(!rt.state.console.pending_save);
+        assert_eq!(rt.state.console.selected_take, None);
+        assert_eq!(rt.state.console.capture, Capture::Armed);
+        assert_eq!(rt.state.doc.song_id(), Some(other));
+        assert!(
+            rt.state
+                .doc
+                .song
+                .as_ref()
+                .expect("open song")
+                .takes
+                .is_empty()
+        );
+        assert!(store.load(other).expect("other song").takes.is_empty());
+        wait_for(&mut rt, "recovered take", |_| {
+            store
+                .load(owner.id)
+                .is_ok_and(|song| !song.takes.is_empty())
+        });
+        let saved = store.load(owner.id).expect("recording song");
+        assert_eq!(saved.takes.len(), 1);
+        assert_eq!(saved.takes[0].id, take_id);
+        assert!(store.take_path(owner.id, &saved.takes[0].file).is_file());
+    }
+
     fn type_text(rt: &mut Runtime<AppState>, text: &str) {
         rt.key(KeyEvent {
             key: Key::Text(text.to_string()),
@@ -73,9 +245,9 @@ mod tests {
         rt.frame(0.0);
     }
 
-    fn wait_for(rt: &mut Runtime<AppState>, what: &str, done: impl Fn() -> bool) {
+    fn wait_for(rt: &mut Runtime<AppState>, what: &str, done: impl Fn(&AppState) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !done() {
+        while !done(&rt.state) {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(5));
             rt.frame(1.0 / 60.0);
@@ -87,7 +259,7 @@ mod tests {
         let root = TempRoot::new("u15-journey");
         let songs = root.path().join("Songs");
         let store = Store::with_root(songs.clone());
-        let mut rt = headless(songs.clone());
+        let mut rt = headless(songs.clone(), false);
 
         // 1. Create a song from the empty library.
         rt.click("library-new-song");
@@ -229,7 +401,7 @@ mod tests {
         rt.resolve_file_dialog(Some(export.clone()))
             .unwrap_or_else(|error| panic!("resolve export dialog: {error}"));
         rt.frame(0.0);
-        wait_for(&mut rt, "the exported file", || export.is_file());
+        wait_for(&mut rt, "the exported file", |_| export.is_file());
         let written = std::fs::read_to_string(&export).unwrap_or_default();
         assert!(
             written.starts_with("[Verse 1]"),

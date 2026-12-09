@@ -15,6 +15,7 @@ use rune_kit::{
 
 use crate::app::{AppState, ErrorKind};
 use crate::audio::playback::PlaybackState;
+use crate::audio::waveform::Peaks;
 use crate::copy;
 use crate::domain::SectionKind;
 use crate::theme::{self, metrics, space, type_};
@@ -341,8 +342,14 @@ fn meter(s: &AppState, k: &Kit) -> El {
         )
 }
 
+/// The live trace the recording card binds. Reading through `capture` means a backend swap always
+/// changes the waveform with it; there is no cached alias to keep in sync.
+pub(super) fn live_peaks(s: &AppState) -> Peaks {
+    s.audio.capture.peaks().clone()
+}
+
 fn waveform_card(s: &AppState, k: &Kit, tag: El, trailing: &str, summary: &str) -> El {
-    let peaks = s.audio.peaks.clone();
+    let peaks = live_peaks(s);
     let dark = k.dark;
     let canvas = canvas_with_live(&peaks.revision(), move |[w, h], _scale, shape| {
         let slot = 3.5_f32;

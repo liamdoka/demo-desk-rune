@@ -957,15 +957,28 @@ pub fn scene_details(s: &mut AppState) {
 mod tests {
     use super::*;
     use crate::domain::fixtures;
+    use crate::store::Store;
     use crate::testsupport::TempRoot;
     use rune::{Cx, Env, Runtime};
     use std::time::{Duration, Instant};
 
-    fn state_with_song() -> AppState {
-        let mut s = AppState::default();
-        s.doc.song = Some(fixtures::small_song());
+    /// A state with the fixture open and a store rooted inside `root`, so a test that commits
+    /// facts or a section writes only to its own temp directory.
+    fn state_with(root: &TempRoot, song: Song) -> AppState {
+        let mut s = AppState {
+            doc: crate::ui::sheet::SheetDoc {
+                store: Some(Store::with_root(root.path().join("Songs"))),
+                ..Default::default()
+            },
+            ..AppState::default()
+        };
+        s.doc.song = Some(song);
         sync(&mut s);
         s
+    }
+
+    fn state_with_song(root: &TempRoot) -> AppState {
+        state_with(root, fixtures::small_song())
     }
 
     fn body_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
@@ -991,7 +1004,8 @@ mod tests {
 
     #[test]
     fn bpm_clamps_to_40_240() {
-        let mut s = state_with_song();
+        let root = TempRoot::new("details-bpm");
+        let mut s = state_with_song(&root);
         assert_eq!(apply_bpm(&mut s, "300"), Some(240));
         assert_eq!(song(&s).and_then(|song| song.bpm), Some(240));
         assert_eq!(s.details.bpm.text, "240");
@@ -1009,7 +1023,8 @@ mod tests {
 
     #[test]
     fn capo_clamps_to_0_12() {
-        let mut s = state_with_song();
+        let root = TempRoot::new("details-capo");
+        let mut s = state_with_song(&root);
         assert_eq!(apply_capo(&mut s, "20"), Some(12));
         assert_eq!(song(&s).and_then(|song| song.capo), Some(12));
         assert_eq!(s.details.capo.text, "12");
@@ -1024,7 +1039,8 @@ mod tests {
 
     #[test]
     fn blank_name_becomes_untitled_song() {
-        let mut s = state_with_song();
+        let root = TempRoot::new("details-blank-name");
+        let mut s = state_with_song(&root);
         s.details.name = TextEdit::new("   ");
         commit_name(&mut s);
         assert_eq!(
@@ -1041,7 +1057,8 @@ mod tests {
 
     #[test]
     fn section_editor_autonames_until_edited() {
-        let mut s = state_with_song();
+        let root = TempRoot::new("details-autoname");
+        let mut s = state_with_song(&root);
         open_section_editor(&mut s);
         // `small_song` already has one Verse.
         assert_eq!(s.details.section.title.text, "Verse 2");
@@ -1060,7 +1077,8 @@ mod tests {
 
     #[test]
     fn adding_a_section_inserts_a_paragraph_in_the_sheet() {
-        let mut s = state_with_song();
+        let root = TempRoot::new("details-add-section");
+        let mut s = state_with_song(&root);
         s.doc.open(fixtures::small_song());
         let mut rt = runtime(s);
         rt.update(|s, tx| {
@@ -1089,9 +1107,8 @@ mod tests {
 
     #[test]
     fn delete_refused_for_last_section() {
-        let mut s = AppState::default();
-        s.doc.song = Some(fixtures::empty_song());
-        sync(&mut s);
+        let root = TempRoot::new("details-delete-section");
+        let mut s = state_with(&root, fixtures::empty_song());
         let first = song(&s).expect("fixture").sections[0].id;
         edit_section(&mut s, first);
         s.overlays.close();
@@ -1116,7 +1133,8 @@ mod tests {
 
     #[test]
     fn saving_a_section_renames_snapshots_and_selects_it() {
-        let mut s = state_with_song();
+        let root = TempRoot::new("details-save-section");
+        let mut s = state_with_song(&root);
         let verse = song(&s).expect("fixture").sections[0].id;
         edit_section(&mut s, verse);
         s.details.section.title = TextEdit::new("First Light");
@@ -1143,7 +1161,8 @@ mod tests {
 
     #[test]
     fn details_body_has_labelled_fields_and_a_labelled_notes_box() {
-        let rt = runtime(state_with_song());
+        let root = TempRoot::new("details-labels");
+        let rt = runtime(state_with_song(&root));
         for key in [
             "details-name",
             "details-bpm",
@@ -1172,7 +1191,8 @@ mod tests {
 
     #[test]
     fn done_commits_a_blank_name() {
-        let mut s = state_with_song();
+        let root = TempRoot::new("details-done");
+        let mut s = state_with_song(&root);
         s.details.name = TextEdit::new("   ");
         let mut rt = runtime(s);
         rt.click("details-done");
@@ -1204,7 +1224,10 @@ mod tests {
         rt.click("toolbar-details");
         rt.frame(0.0);
 
-        assert_eq!(rt.state.details.name.text, "Half Light", "fields seed on open");
+        assert_eq!(
+            rt.state.details.name.text, "Half Light",
+            "fields seed on open"
+        );
         assert_eq!(rt.state.details.selected_key.as_deref(), Some("E"));
         assert_eq!(rt.state.details.bpm.text, "88");
 
@@ -1226,8 +1249,14 @@ mod tests {
         rt.click("more-details");
         rt.frame(0.0);
 
-        assert_eq!(rt.state.details.name.text, "Half Light", "fields seed on open");
-        assert_eq!(rt.state.details.notes.text, "Capo 3. Let the last line hang.");
+        assert_eq!(
+            rt.state.details.name.text, "Half Light",
+            "fields seed on open"
+        );
+        assert_eq!(
+            rt.state.details.notes.text,
+            "Capo 3. Let the last line hang."
+        );
 
         rt.click("details-done");
         rt.frame(0.0);
@@ -1279,7 +1308,8 @@ mod tests {
 
     #[test]
     fn choosing_a_key_and_meter_writes_the_document() {
-        let mut rt = runtime(state_with_song());
+        let root = TempRoot::new("details-key-meter");
+        let mut rt = runtime(state_with_song(&root));
         rt.click("details-key-g");
         rt.frame(0.0);
         assert_eq!(
@@ -1340,7 +1370,7 @@ mod tests {
 
         let root = TempRoot::new("u13-export");
         let path = root.path().join("Half Light.txt");
-        let s = state_with_song();
+        let s = state_with_song(&root);
         let expected = domain::plain_text(s.doc.song.as_ref().expect("fixture"), true);
 
         let env = Env {

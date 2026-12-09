@@ -19,7 +19,7 @@
 //!
 //! Wiring: the app selects this backend with
 //! `Capture::set_backend(Box::new(NativeBackend::default()))` under the `native-capture` feature;
-//! the console itself is unchanged.
+//! the console reads the waveform through `capture.peaks()`, so the installed backend owns it.
 //!
 //! # Manual verification (needs hardware, run once per release)
 //!

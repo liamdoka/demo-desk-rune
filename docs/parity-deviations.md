@@ -20,6 +20,8 @@ Visible differences from the shipped SwiftUI app (M9 + M10), and why. Every entr
 8. **The toolbar is grouped by function.** The song title opens Song Details (title + chevron);
    Export moved from beside Add Chord into the More overflow, because one is a File command and the
    other is the sheet's primary editing verb. (U08/U14)
+9. **A take keeps its song open until capture finishes.** Song selection and creation wait until
+   the take is stopped or cancelled, keeping the recording and take row together. (U09/U12, #31)
 
 ## Platform deviations
 

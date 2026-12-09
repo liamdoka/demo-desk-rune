@@ -19,6 +19,7 @@
 //! is rebuilt only when a change crosses a section boundary (a huge paste or a cross-section
 //! delete), which is the one case where the text alone cannot say which section owns a line.
 
+use std::ops::ControlFlow;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
@@ -62,7 +63,8 @@ pub struct SheetDoc {
     pub anchors: Vec<SectionAnchor>,
     /// The text [`Self::song`] was last synchronised with (the diff's left side).
     pub text: String,
-    /// Where the document came from. `None` resolves `Store::open()`; tests and scenes set it.
+    /// Where the document came from. In production `None` resolves `Store::open()`; tests and
+    /// scenes must set it (`Store::open` is unavailable in test builds).
     pub store: Option<Store>,
     /// Completed writes (diagnostics and tests).
     pub writes: u64,
@@ -70,12 +72,18 @@ pub struct SheetDoc {
     pub(crate) next_attempt: u64,
     /// The newest load request; a late answer with an older value is dropped.
     pub(crate) load_attempt: u64,
+    /// Whether the requested document has yet to replace the one on screen.
+    pub(crate) loading: bool,
+    /// Orders a switch's save before any subsequent read or document mutation.
+    pub(crate) worker: Option<task::Queue<DocumentWork>>,
     /// Serialises writes so a blocking flush cannot be overtaken by an older in-flight one.
     pub(crate) write_lock: Arc<Mutex<()>>,
     /// The newest write generation that must reach the disk. A worker holding an older snapshot
     /// skips its write, so a flush at quit is never overwritten by a queued one.
     pub(crate) newest: Arc<AtomicU64>,
 }
+
+type DocumentWork = Box<dyn FnOnce() + Send>;
 
 impl SheetDoc {
     /// Install `song` as the open document: normalise its paragraphs, build the text and the
@@ -106,9 +114,22 @@ impl SheetDoc {
     pub fn song_id(&self) -> Option<SongId> {
         self.song.as_ref().map(|song| song.id)
     }
+
+    pub(crate) fn enqueue(&mut self, work: impl FnOnce() + Send + 'static) -> bool {
+        let worker = self.worker.get_or_insert_with(|| {
+            task::queue("demo-desk-document", |work: DocumentWork| {
+                work();
+                ControlFlow::Continue(())
+            })
+        });
+        worker.send(Box::new(work)).is_ok()
+    }
 }
 
 /// The store a document writes through: the injected one (tests, scenes) or the production store.
+///
+/// `Store::open` is deliberately unavailable under `cfg(test)`, so a test that forgets to inject a
+/// [`TempRoot`](crate::testsupport::TempRoot) store gets `None` instead of the real library.
 pub(crate) fn store(s: &AppState) -> Option<Store> {
     s.doc.store.clone().or_else(|| Store::open().ok())
 }
@@ -118,11 +139,31 @@ pub(crate) fn store(s: &AppState) -> Option<Store> {
 ///
 /// Called by the library when a song row is chosen (U09).
 pub fn load(s: &mut AppState, tx: &mut Tx, id: SongId) {
+    load_document(s, tx, id, move |store| store.load(id));
+}
+
+/// Persist a new song before installing it, under the same load fence as a row selection.
+pub fn create(s: &mut AppState, tx: &mut Tx, song: Song) {
+    load_document(s, tx, song.id, move |store| {
+        store.create(&song)?;
+        Ok(song)
+    });
+}
+
+fn load_document(
+    s: &mut AppState,
+    tx: &mut Tx,
+    id: SongId,
+    read: impl FnOnce(&Store) -> Result<Song, StoreError> + Send + Clone + 'static,
+) {
+    // A take can have just stopped, before the console's next poll marks the document dirty.
+    crate::ui::console::flush_pending(s, tx);
     save::flush(s, tx);
 
     s.doc.load_attempt = s.doc.load_attempt.wrapping_add(1);
     let attempt = s.doc.load_attempt;
     let Some(store) = store(s) else {
+        s.doc.loading = false;
         s.error = Some(AppError {
             kind: ErrorKind::Store,
             detail: "no application support folder".to_string(),
@@ -130,20 +171,21 @@ pub fn load(s: &mut AppState, tx: &mut Tx, id: SongId) {
         return;
     };
     s.doc.store = Some(store.clone());
+    s.doc.loading = true;
 
     let Some(handle) = s.handle.clone() else {
         // No worker queue (unit tests and scenes): the same read, inline.
-        land_load(s, attempt, id, store.load(id));
+        land_load(s, attempt, id, read(&store));
         return;
     };
-    let fallback = (store.clone(), attempt);
-    let spawned = task::spawn("demo-desk-load", move || {
-        let outcome = store.load(id);
+    let fallback = (store.clone(), read.clone());
+    let queued = s.doc.enqueue(move || {
+        let outcome = read(&store);
         handle.update_if(move |s, _tx| land_load(s, attempt, id, outcome));
     });
-    if spawned.is_err() {
-        let (store, attempt) = fallback;
-        land_load(s, attempt, id, store.load(id));
+    if !queued {
+        let (store, read) = fallback;
+        land_load(s, attempt, id, read(&store));
     }
 }
 
@@ -157,6 +199,7 @@ fn land_load(
     if s.doc.load_attempt != attempt {
         return false;
     }
+    s.doc.loading = false;
     match outcome {
         Ok(song) if song.id == id => {
             s.doc.open(song);
@@ -894,6 +937,28 @@ mod tests {
     }
 
     // --- acceptance ---------------------------------------------------------
+
+    #[test]
+    fn the_test_store_fallback_is_inert() {
+        // A default state has no injected store. Under `cfg(test)` that must stay `None`; the
+        // production `Store::open()` fallback would write these fixtures into the real library.
+        let s = AppState::default();
+        assert_eq!(
+            store(&s),
+            None,
+            "a test without a TempRoot store must not reach the real container"
+        );
+
+        let root = TempRoot::new("sheet-store-injected");
+        let injected = Store::with_root(root.path().join("Songs"));
+        let mut s = AppState::default();
+        s.doc.store = Some(injected.clone());
+        assert_eq!(
+            store(&s),
+            Some(injected),
+            "the store a test injects is the one it writes through"
+        );
+    }
 
     #[test]
     fn loads_and_persists() {
