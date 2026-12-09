@@ -97,9 +97,12 @@ fn trim_card(s: &AppState, k: &Kit, review: &Review) -> El {
     let dark = k.dark;
     let accent = theme::accent(crate::ui::scheme(s), dark);
     let ink = theme::section_color(SectionKind::Verse, dark);
-    let canvas = canvas_with_live(&s.audio.peaks.revision(), move |[w, h], _scale, shape| {
-        trim_shape(shape, w, h, &peaks, start, end, duration, ink, accent)
-    })
+    let canvas = canvas_with_live(
+        &s.audio.capture.peaks().revision(),
+        move |[w, h], _scale, shape| {
+            trim_shape(shape, w, h, &peaks, start, end, duration, ink, accent)
+        },
+    )
     .key("trim-canvas")
     .role("group")
     .label(format!(

@@ -598,6 +598,48 @@ impl Backend for TestBackend {
 }
 
 #[test]
+fn recording_view_binds_the_installed_backends_live_trace() {
+    let root = TempRoot::new("u12-live-trace");
+    let song = song_in(&root);
+    let mut state = app_with(song, &root);
+    state.console.capture = started(1);
+
+    // Install a backend the way the app does, then publish to its trace as capture would.
+    let (backend, _shared) = TestBackend::new(
+        root.path().join("part"),
+        root.path().join("Takes").join("Take_3.m4a"),
+    );
+    state.audio.capture.set_backend(Box::new(backend));
+    state.audio.capture.peaks().push_samples(
+        &[0.6; crate::audio::waveform::BUCKET_FRAMES],
+        1,
+        crate::audio::capture::DEFAULT_RATE,
+    );
+
+    let bound = super::view::live_peaks(&state);
+    assert_eq!(
+        bound.snapshot(),
+        state.audio.capture.peaks().snapshot(),
+        "the recording view must read the installed backend's trace"
+    );
+    assert_eq!(
+        bound.revision().get(),
+        state.audio.capture.peaks().revision().get(),
+        "the view must repaint on the backend's live revisions"
+    );
+    assert!(
+        !bound.is_empty(),
+        "the installed backend's bars reach the view"
+    );
+
+    let rt = render(state);
+    assert!(
+        rt.find("live-waveform").is_some(),
+        "the recording view mounts the waveform it binds"
+    );
+}
+
+#[test]
 fn cancel_discards_the_partial_and_keeps_prior_takes() {
     let root = TempRoot::new("u12-cancel");
     let song = song_in(&root);
@@ -605,7 +647,7 @@ fn cancel_discards_the_partial_and_keeps_prior_takes() {
     let part = root.path().join("part").join("recording.part");
     let target = root.path().join("Takes").join("Take_3.m4a");
     let (backend, shared) = TestBackend::new(part.clone(), target);
-    state.audio.capture = crate::audio::capture::Capture::new(Box::new(backend));
+    state.audio.capture.set_backend(Box::new(backend));
 
     // A take from earlier must survive the cancelled one.
     let prior = root.path().join("Takes").join("Take_1.m4a");
@@ -642,7 +684,7 @@ fn failed_start_keeps_prior_takes_and_shows_the_inline_error() {
     let mut state = app_with(song, &root);
     let (mut backend, _shared) = TestBackend::new(root.path().join("p"), root.path().join("T"));
     backend.permission = MicPermission::Denied;
-    state.audio.capture = crate::audio::capture::Capture::new(Box::new(backend));
+    state.audio.capture.set_backend(Box::new(backend));
 
     start_recording(&mut state);
     assert!(matches!(
@@ -662,7 +704,7 @@ fn poll_ticks_the_timecode_and_catches_an_interruption() {
     let song = song_in(&root);
     let mut state = app_with(song, &root);
     let (backend, shared) = TestBackend::new(root.path().join("part"), root.path().join("take"));
-    state.audio.capture = crate::audio::capture::Capture::new(Box::new(backend));
+    state.audio.capture.set_backend(Box::new(backend));
     state.console.capture = started(1);
     shared.lock().unwrap().started = true;
 
