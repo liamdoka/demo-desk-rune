@@ -92,7 +92,7 @@ pub fn sweep(root: &Path, now: OffsetDateTime) -> SweepReport {
             continue;
         }
         sweep_files(&dir, &mut report);
-        let song = match write::read_json::<Song>(&dir.join(paths::SONG_FILE)) {
+        let song = match write::read_song(&dir.join(paths::SONG_FILE)) {
             Ok(song) => song,
             Err(err) => {
                 report.problems.push(format!(

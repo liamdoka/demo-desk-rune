@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::domain::{SCHEMA, Song};
+
 use super::StoreError;
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
@@ -30,6 +32,22 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, StoreError> {
         Err(source) => return Err(StoreError::io(path, source)),
     };
     serde_json::from_slice(&bytes).map_err(|source| StoreError::json(path, source))
+}
+
+/// Read one `song.json`, enforcing the schema floor.
+///
+/// Every document read goes through here: [`super::Store::load`], the launch scan and the sweep.
+/// A future schema is a typed error, never a partial read, and the file is never rewritten.
+pub fn read_song(path: &Path) -> Result<Song, StoreError> {
+    let song: Song = read_json(path)?;
+    if song.schema > SCHEMA {
+        return Err(StoreError::FutureSchema {
+            path: path.to_path_buf(),
+            found: song.schema,
+            supported: SCHEMA,
+        });
+    }
+    Ok(song)
 }
 
 /// Encode `value` and write it atomically to `path`.

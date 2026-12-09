@@ -23,6 +23,8 @@ pub const OPEN_SETTINGS: &str = "Open Settings";
 pub const MISSING_FILE: &str = "Audio file missing";
 pub const LOCATE_AUDIO: &str = "Locate Audio…";
 pub const MISSING_AUDIO_HINT: &str = "The recording is not where this take expects it. Locate the file to repair the take, or delete the take.";
+pub const LIBRARY_LOAD_FAILED: &str = "The library didn't fully load";
+pub const RETRY: &str = "Retry";
 
 pub const UNTITLED_SONG: &str = "Untitled Song";
 pub const UNTITLED_SECTION: &str = "Untitled";

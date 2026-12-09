@@ -47,6 +47,10 @@ const SCENES: &[Scene] = &[
     ("empty", ui::library::scene_empty),
     ("library", ui::library::scene_library),
     ("library-archived", ui::library::scene_library_archived),
+    (
+        "library-launch-error",
+        ui::library::scene_library_launch_error,
+    ),
     ("sheet", ui::sheet::scene_sheet),
     ("sheet-empty", ui::sheet::scene_sheet_empty),
     ("sheet-long", ui::sheet::scene_sheet_long),

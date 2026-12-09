@@ -19,7 +19,8 @@ use std::sync::atomic::AtomicBool;
 use rune::{Cx, El, Icon, Key, PointerPress, TextEdit, Tx, col, el, row, text};
 use rune_kit::shell::{Sidebar, SidebarRow};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, MenuItem, TextInput,
+    Button, ButtonVariant, Callout, ControlSize, IconButton, IconButtonVariant, Kit, MenuItem,
+    TextInput,
 };
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -29,7 +30,7 @@ use crate::copy;
 use crate::domain::{
     Section, SectionId, Song, SongId, Timestamp, format_timestamp, parse_timestamp, relative_date,
 };
-use crate::store::{SongSummary, Store, StoreError};
+use crate::store::{MigrationReport, ScanProblem, SongSummary, Store, StoreError, SweepReport};
 use crate::theme::{self, metrics, space};
 use crate::ui::chrome;
 use crate::ui::overlays::OverlayKey;
@@ -38,6 +39,8 @@ use crate::ui::{save, sheet};
 #[path = "library/archive.rs"]
 mod archive;
 use archive::{ArchiveWrite, archive_song};
+
+mod launch;
 
 // Copy not yet promoted to `copy.rs` (that file is shared; the shell keeps the same TODO shape).
 const SEARCH_PLACEHOLDER: &str = "Search songs";
@@ -85,6 +88,25 @@ pub struct RowMenu {
     pub point: PointerPress,
 }
 
+/// The launch pipeline's last outcome: the reports it produced and every visible failure.
+///
+/// A failed import or sweep does not stop the scan: the library still opens with whatever songs
+/// are readable. The sidebar turns a non-empty [`failure`](launch::failure) into a callout with
+/// Retry, and a retry is safe because the import skips documents already on disk.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LaunchHealth {
+    /// The one-time SwiftData import report from the last launch attempt.
+    pub migration: Option<MigrationReport>,
+    /// Why the import failed. The source and backup are left untouched, so Retry is safe.
+    pub migration_error: Option<String>,
+    /// The launch sweep's result, including any housekeeping problems.
+    pub sweep: Option<SweepReport>,
+    /// Documents the scan could not read (corrupt, or written by a newer schema).
+    pub skipped: Vec<ScanProblem>,
+    /// A store failure that stopped the scan.
+    pub error: Option<String>,
+}
+
 /// What the sidebar renders from.
 ///
 /// `songs` holds the **active** rows only, newest first (the store scan's order); `archived`
@@ -111,6 +133,8 @@ pub struct Library {
     pub scanning: bool,
     /// Generation fence for the in-flight scan (engineering standard 14).
     pub generation: u64,
+    /// Import, sweep and scan reports from the last launch attempt, plus any failure to show.
+    pub launch: LaunchHealth,
 }
 
 impl Default for Library {
@@ -128,6 +152,7 @@ impl Default for Library {
             loaded: false,
             scanning: false,
             generation: 0,
+            launch: LaunchHealth::default(),
         }
     }
 }
@@ -143,23 +168,25 @@ impl Library {
     /// The shell's sidebar body. The free [`view`] is the same entry point.
     pub fn view(&self, s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
         let scale = cx.env().scale;
+        let failure = launch::failure(&self.launch);
 
-        // No songs at all: the shared empty state (search has nothing to filter).
+        // No songs at all: the shared empty state (search has nothing to filter). A failed launch
+        // keeps its callout above the empty state so the failure is never silent.
         if self.songs.is_empty() {
-            return col()
-                .key("library")
-                .w_full()
-                .h_full()
-                .child(chrome::empty_state(
-                    k,
-                    chrome::EmptyState {
-                        key: "library-empty",
-                        icon: Some(&chrome::icons::SONG),
-                        title: copy::EMPTY_LIBRARY_TITLE,
-                        hint: copy::EMPTY_LIBRARY_HINT,
-                        action: Some(new_song_button(k)),
-                    },
-                ));
+            let mut empty = col().key("library").w_full().h_full();
+            if let Some(detail) = &failure {
+                empty = empty.child(launch_callout(k, detail));
+            }
+            return empty.child(chrome::empty_state(
+                k,
+                chrome::EmptyState {
+                    key: "library-empty",
+                    icon: Some(&chrome::icons::SONG),
+                    title: copy::EMPTY_LIBRARY_TITLE,
+                    hint: copy::EMPTY_LIBRARY_HINT,
+                    action: Some(new_song_button(k)),
+                },
+            ));
         }
 
         let visible = self.filtered();
@@ -171,8 +198,11 @@ impl Library {
             .header_gap(space::S1)
             .header_padding(space::S2, space::S2)
             .row_gap(ROW_GAP)
-            .header(search_field(self, k))
-            .header(songs_header(k, visible.len()));
+            .header(search_field(self, k));
+        if let Some(detail) = &failure {
+            sidebar = sidebar.header(launch_callout(k, detail));
+        }
+        let mut sidebar = sidebar.header(songs_header(k, visible.len()));
 
         for summary in &visible {
             sidebar = sidebar.child(song_row(self, k, summary, selected));
@@ -320,86 +350,14 @@ fn selected_song(s: &AppState) -> Option<SongId> {
 ///
 /// Call it from `AppSpec::poll`; it returns whether it started a scan (so `poll` can report a
 /// visible change). No handle (tests, scenes) is a cheap no-op.
-pub fn ensure_loaded(s: &mut AppState, _tx: &mut Tx) -> bool {
-    if s.library.loaded || s.library.scanning {
-        return false;
-    }
-    let Some(handle) = s.handle.clone() else {
-        return false;
-    };
+pub fn ensure_loaded(s: &mut AppState, tx: &mut Tx) -> bool {
+    launch::ensure_loaded(s, tx)
+}
 
-    s.library.scanning = true;
-    s.library.generation = s.library.generation.wrapping_add(1);
-    let generation = s.library.generation;
-
-    let spawned = rune::task::spawn("library-scan", move || {
-        // Launch housekeeping runs before the scan, on this worker: the one-time SwiftData
-        // import, then the `.part`/orphan/archive sweep, then the list. A crash mid-recording
-        // leaves no `.part` after the next launch, and the scan cannot run ahead of the
-        // documents the import writes.
-        let prefs = crate::store::Prefs::open();
-        let last_song = prefs.last_song();
-        let last_section = prefs.last_section();
-        let restore_focus = prefs.focus_mode();
-        let result = Store::open().and_then(|store| {
-            let _ = store.migrate();
-            let _ = store.sweep();
-            store.scan()
-        });
-        handle.update_if(move |s: &mut AppState, tx: &mut Tx| {
-            // A later scan superseded this one: never clobber newer projection state.
-            if s.library.generation != generation || !s.library.scanning {
-                return false;
-            }
-            s.library.scanning = false;
-            s.library.loaded = true;
-            match result {
-                Ok(rows) => {
-                    s.library.archived = rows.iter().filter(|row| row.is_archived()).count();
-                    s.library.songs = rows
-                        .into_iter()
-                        .filter(|row| row.archived_at.is_none())
-                        .collect();
-                    s.library.now = OffsetDateTime::now_utc();
-                    // Relaunch restores the song (and section) selected at quit.
-                    if s.selection == Selection::None
-                        && !capture_blocks_navigation(s)
-                        && let Some(id) = last_song
-                        && s.library.songs.iter().any(|row| row.id == id)
-                    {
-                        s.selection = match last_section {
-                            Some(section) => Selection::Section { song: id, section },
-                            None => Selection::Song(id),
-                        };
-                        sheet::load(s, tx, id);
-                    }
-                    if restore_focus {
-                        let _ = crate::ui::shell::set_focus_mode(s, true);
-                    }
-                    if s.library.songs.is_empty() {
-                        tx.announce(
-                            crate::copy::ANNOUNCE_LIBRARY_EMPTY,
-                            rune::LiveRegion::Polite,
-                        );
-                    }
-                }
-                Err(err) => {
-                    s.error = Some(AppError {
-                        kind: ErrorKind::Store,
-                        detail: err.to_string(),
-                    });
-                }
-            }
-            true
-        });
-    });
-
-    if spawned.is_err() {
-        // The thread pool refused the job; retry on a later poll rather than hanging "loading".
-        s.library.scanning = false;
-        return false;
-    }
-    true
+/// Re-runs the launch pipeline after a visible failure. The import skips documents already on
+/// disk, so a retry never rewrites an existing `song.json`.
+pub fn retry_launch(s: &mut AppState, tx: &mut Tx) {
+    launch::retry_launch(s, tx);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -661,6 +619,32 @@ fn new_song_button(k: &Kit) -> El {
         .on_press_tx(create_song)
         .build(k)
         .key("library-new-song")
+}
+
+/// The launch failure callout: the full detail from the worker plus a Retry that clears the
+/// health state and re-runs import → sweep → scan. It sits in the sidebar so a failed launch is
+/// visible even when the scan produced no rows.
+fn launch_callout(k: &Kit, detail: &str) -> El {
+    row()
+        .key("library-launch-callout")
+        .w_full()
+        .px(space::S1)
+        .py(space::S1)
+        .child(
+            Callout::danger()
+                .title(copy::LIBRARY_LOAD_FAILED)
+                .description(detail)
+                .role("alert")
+                .action(
+                    Button::new(copy::RETRY)
+                        .control_size(ControlSize::Small)
+                        .on_press_tx(retry_launch)
+                        .build(k)
+                        .key("library-retry"),
+                )
+                .build(k)
+                .w_full(),
+        )
 }
 
 fn search_field(library: &Library, k: &Kit) -> El {
@@ -928,6 +912,18 @@ pub fn scene_library(s: &mut AppState) {
 pub fn scene_library_archived(s: &mut AppState) {
     scene_library(s);
     s.library.archived = 2;
+}
+
+/// `--scene library-launch-error`: a failed launch with its sidebar callout and Retry action.
+pub fn scene_library_launch_error(s: &mut AppState) {
+    scene_library(s);
+    s.library.launch = LaunchHealth {
+        sweep: Some(SweepReport {
+            problems: vec!["quarantine CE7715B4: permission denied".to_owned()],
+            ..SweepReport::default()
+        }),
+        ..LaunchHealth::default()
+    };
 }
 
 fn scene_now() -> OffsetDateTime {

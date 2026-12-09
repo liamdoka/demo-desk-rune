@@ -74,6 +74,9 @@ pub struct MigrationReport {
     pub backup: Option<PathBuf>,
     pub songs_imported: usize,
     pub takes_imported: usize,
+    /// Songs already present on disk. A retry after a partial import skips them, so an existing
+    /// `song.json` (including one edited since the first attempt) is never overwritten.
+    pub songs_skipped: usize,
     pub already_migrated: bool,
 }
 
@@ -119,8 +122,20 @@ pub fn run(store: &Store) -> Result<MigrationReport, StoreError> {
     let songs = songs?;
     let takes: usize = songs.iter().map(|song| song.takes.len()).sum();
 
+    let mut imported = 0;
+    let mut imported_takes = 0;
+    let mut skipped = 0;
     for song in &songs {
+        // The marker is written last, so a failed run can leave a complete or partial library
+        // behind. A retry must not repeat that work or overwrite anything the user has since
+        // edited (or a newer build has written).
+        if store.song_file(song.id).is_file() {
+            skipped += 1;
+            continue;
+        }
         store.create(song)?;
+        imported += 1;
+        imported_takes += song.takes.len();
     }
 
     let marker_body = Marker {
@@ -134,8 +149,9 @@ pub fn run(store: &Store) -> Result<MigrationReport, StoreError> {
     // Marker last: its presence is the only claim that the import finished.
     write::write_json_atomic(&marker, &marker_body)?;
 
-    report.songs_imported = songs.len();
-    report.takes_imported = takes;
+    report.songs_imported = imported;
+    report.takes_imported = imported_takes;
+    report.songs_skipped = skipped;
     Ok(report)
 }
 
