@@ -163,7 +163,25 @@ fn input_chip(s: &AppState, k: &Kit) -> El {
 
 // --- armed / busy -----------------------------------------------------------
 
+/// Whether capture failed because the microphone is blocked (#51): the record key becomes the
+/// single retry path and the failure card carries no duplicate of its own.
+fn mic_blocked(s: &AppState) -> bool {
+    matches!(
+        &s.console.capture,
+        Capture::Failed { error, .. } if error.kind == ErrorKind::MicDenied
+    )
+}
+
 fn armed(s: &AppState, k: &Kit) -> El {
+    // The caption under the key mirrors its state (#51): why it is disabled with no song, or
+    // that the blocked-mic key retries rather than records afresh.
+    let caption = if s.doc.song.is_none() {
+        copy::RECORD_NO_SONG_HELP
+    } else if mic_blocked(s) {
+        copy::RECORD_RETRY
+    } else {
+        copy::RECORD_TAKE
+    };
     col()
         .key("console-armed")
         .w_full()
@@ -172,7 +190,7 @@ fn armed(s: &AppState, k: &Kit) -> El {
         .gap(space::S2)
         .child(record_key(s, k))
         .child(
-            text(copy::RECORD_TAKE)
+            text(caption)
                 .font(type_::LABEL)
                 .color(k.c.text_muted)
                 .a11y_hidden(),
@@ -211,7 +229,9 @@ fn busy(s: &AppState, k: &Kit) -> El {
             Button::new("Cancel")
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
-                .on_press(|s: &mut AppState| cancel_recording(s))
+                .on_press(|s: &mut AppState| {
+                    let _ = cancel_recording(s);
+                })
                 .build(k)
                 .key("record-cancel"),
         )
@@ -223,21 +243,45 @@ pub(super) fn record_key(s: &AppState, k: &Kit) -> El {
         s.console.capture,
         Capture::Starting { .. } | Capture::Finishing { .. }
     );
-    let label = if recording {
-        copy::STOP_RECORDING
+    // #51: the key used to be always enabled — inert with no song, a silent repeat of a
+    // mic-denied failure beside its duplicate "Try again", and a silent discard of an unsaved
+    // trim draft in Review. Each state is now visually and assistively distinct:
+    let no_song = s.doc.song.is_none() && !recording && !busy;
+    let blocked = mic_blocked(s) && !no_song;
+    let review_changed = s.console.reviewing().is_some_and(|review| review.changed());
+    let (label, help) = if recording {
+        (copy::STOP_RECORDING, copy::STOP_RECORDING)
+    } else if blocked {
+        // The single retry path after a mic-denied failure: labelled as a retry, with the mic
+        // glyph instead of the record disc, and help naming the fix.
+        (copy::RECORD_RETRY, copy::RECORD_MIC_BLOCKED_HELP)
+    } else if no_song {
+        (copy::RECORD_TAKE, copy::RECORD_NO_SONG_HELP)
+    } else if review_changed {
+        // Pressing asks before discarding the draft (see `start_recording`); say so up front.
+        (copy::RECORD_NEW_TAKE, copy::RECORD_DISCARD_TRIM_HELP)
     } else {
-        copy::RECORD_TAKE
+        (copy::RECORD_TAKE, copy::RECORD_TAKE)
     };
     let red = theme::record_red(k.dark);
+    // No song: dimmed so the disabled state reads at a glance, not only in the a11y tree.
+    let fill = if no_song { red.alpha(0.35) } else { red };
     let mut key = el()
         .key("record-key")
         .size(metrics::RECORD_KEY, metrics::RECORD_KEY)
         .radius(metrics::RECORD_KEY / 2.0)
-        .fill(red)
+        .fill(fill)
         .center()
         .role("button")
         .label(label)
-        .help(label);
+        .help(help)
+        .disabled(no_song);
+    if help != label {
+        // Explicit, not just the tooltip: a disabled key has no press handler, and the tree
+        // only falls back to help-as-description for interactive elements — the reason must
+        // still be read aloud (#51).
+        key = key.description(help);
+    }
     if busy {
         key = key.child(rune_kit::Spinner::new().size(28.0).build(k));
     } else if recording {
@@ -248,24 +292,35 @@ pub(super) fn record_key(s: &AppState, k: &Kit) -> El {
                 .fill(rune::Color::WHITE)
                 .a11y_hidden(),
         );
+    } else if blocked {
+        // Blocked mic, retry: the microphone glyph where the record disc would be.
+        key = key.child(icon(&MIC, 26.0).color(rune::Color::WHITE).a11y_hidden());
     } else {
-        // Record: a 32 pt disc.
-        key = key.child(
-            el().size(32.0, 32.0)
-                .radius(16.0)
-                .fill(rune::Color::WHITE)
-                .a11y_hidden(),
-        );
+        // Record: a 32 pt disc (dimmed with the key when there is no song to record into).
+        let disc = if no_song {
+            rune::Color::WHITE.alpha(0.55)
+        } else {
+            rune::Color::WHITE
+        };
+        key = key.child(el().size(32.0, 32.0).radius(16.0).fill(disc).a11y_hidden());
+    }
+    if no_song {
+        // Disabled keys carry no press handler, so the key cannot invite an inert press (#51).
+        return key;
     }
     key.on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
-        if recording {
-            stop_recording(s);
+        let acted = if recording {
+            stop_recording(s)
         } else if busy {
-            cancel_recording(s);
+            cancel_recording(s)
         } else {
-            start_recording(s);
+            start_recording(s)
+        };
+        // A press that only raised the discard confirm — or was refused — changed nothing and
+        // must not announce a start or stop (#51).
+        if acted {
+            super::announce_capture(s, tx);
         }
-        super::announce_capture(s, tx);
     })
 }
 
@@ -691,25 +746,16 @@ fn failure(s: &AppState, k: &Kit) -> Option<El> {
                 .key("mic-open-settings"),
         );
     }
+    // No "Try again" here (#51): the record key below the callout is the one retry path — after
+    // a mic-denied failure it reads as a labelled retry with the fix in its help. Dismissing the
+    // callout (×) returns to Armed, where the same key records afresh.
     Some(
-        col()
-            .key("console-failure")
-            .w_full()
-            .gap(space::S1)
-            .child(
-                callout
-                    .closable()
-                    .on_close(|s: &mut AppState| dismiss_failure(s))
-                    .build(k),
-            )
-            .child(
-                Button::new("Try again")
-                    .variant(ButtonVariant::Ghost)
-                    .control_size(ControlSize::Small)
-                    .on_press(|s: &mut AppState| start_recording(s))
-                    .build(k)
-                    .key("record-retry"),
-            ),
+        col().key("console-failure").w_full().gap(space::S1).child(
+            callout
+                .closable()
+                .on_close(|s: &mut AppState| dismiss_failure(s))
+                .build(k),
+        ),
     )
 }
 

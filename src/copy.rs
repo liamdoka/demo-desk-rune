@@ -13,6 +13,16 @@ pub const SECTIONS_HEADER: &str = "SECTIONS";
 pub const ADD_SECTION: &str = "Add section";
 
 pub const RECORD_TAKE: &str = "Record take";
+pub const RECORD_NEW_TAKE: &str = "Record a new take";
+pub const RECORD_RETRY: &str = "Retry recording";
+/// Why the record key is disabled with no song open (#51).
+pub const RECORD_NO_SONG_HELP: &str = "Open a song to record a take.";
+/// Why the record key reads as a retry after a mic-denied failure (#51).
+pub const RECORD_MIC_BLOCKED_HELP: &str =
+    "Microphone access is blocked. Allow microphone access in System Settings, then try again.";
+/// What pressing record in a changed review does to the draft (#51).
+pub const RECORD_DISCARD_TRIM_HELP: &str =
+    "Starts a new take and discards the unsaved trim changes.";
 pub const STOP_RECORDING: &str = "Stop recording";
 pub const SAVE_AS_TAKE: &str = "Save as Take";
 pub const REVERT: &str = "Revert";

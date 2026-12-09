@@ -125,25 +125,50 @@ pub fn flush_pending(s: &mut AppState, tx: &mut Tx) {
 // --- user actions -----------------------------------------------------------
 
 /// The record key in `Armed`, `Review` and `Failed`: build a plan from the song and start.
-pub fn start_recording(s: &mut AppState) {
+/// Returns whether a take actually started or stopped, so the key's handler announces only a
+/// press that acted.
+///
+/// In Review with an unsaved trim draft this asks first (the shared confirm, #51): starting a
+/// new take discards the draft, and that must never be silent. Cancelling leaves the review and
+/// draft untouched; accepting discards the draft via [`confirm_record_over_draft`]. Every route
+/// to recording — the key, ⌘R, a retry — comes through here, so the guard cannot be bypassed.
+pub fn start_recording(s: &mut AppState) -> bool {
     match &s.console.capture {
-        Capture::Recording { .. } => {
-            stop_recording(s);
-            return;
-        }
-        Capture::Starting { .. } | Capture::Finishing { .. } => return,
+        Capture::Recording { .. } => return stop_recording(s),
+        Capture::Starting { .. } | Capture::Finishing { .. } => return false,
         _ => {}
     }
+    if s.console.reviewing().is_some_and(|review| review.changed()) {
+        s.overlays
+            .open(crate::ui::overlays::OverlayKey::ConfirmRecordOverDraft);
+        return false;
+    }
+    begin_recording(s)
+}
+
+/// The discard-confirm's accepted arm (#51): the draft the dialog asked about is discarded and
+/// the take starts. Re-checks the draft, so a stale dialog can never discard silently.
+pub fn confirm_record_over_draft(s: &mut AppState, tx: &mut Tx) {
+    if !s.console.reviewing().is_some_and(|review| review.changed()) {
+        return;
+    }
+    if begin_recording(s) {
+        announce_capture(s, tx);
+    }
+}
+
+/// Build the plan and feed `RecordPressed`. Returns whether the machine transitioned.
+fn begin_recording(s: &mut AppState) -> bool {
     // While a switch is pending, the sheet still holds the outgoing song.
     if s.doc.pending_song.is_some()
         || s.library.archive_write.is_some()
         || !s.audio.capture.available()
     {
-        return;
+        return false;
     }
     let now = format_timestamp(time::OffsetDateTime::now_utc());
     let Some(song) = s.doc.song.as_ref() else {
-        return;
+        return false;
     };
     let section = match s.selection {
         Selection::Section { song: id, section } if id == song.id => section,
@@ -169,16 +194,17 @@ pub fn start_recording(s: &mut AppState) {
     sync_bpm(s);
     s.console.attempt = s.console.attempt.wrapping_add(1);
     let attempt = s.console.attempt;
-    let _ = handle(s, Event::RecordPressed { attempt, plan });
+    handle(s, Event::RecordPressed { attempt, plan })
 }
 
-/// The record key in `Recording`: stop and finalise.
-pub fn stop_recording(s: &mut AppState) {
-    let _ = handle(s, Event::StopPressed);
+/// The record key in `Recording`: stop and finalise. Returns whether it transitioned.
+pub fn stop_recording(s: &mut AppState) -> bool {
+    handle(s, Event::StopPressed)
 }
 
 /// Tell assistive technology what the record key just did, if anything. Called by the key's own
-/// press handler and by ⌘R, so both routes announce once.
+/// press handler (only when the press acted, #51) and by the discard confirm's accepted arm, so
+/// each route announces once.
 pub fn announce_capture(s: &AppState, tx: &mut Tx) {
     if s.doc.pending_song.is_some() || (s.handle.is_some() && !rune::is_headless()) {
         return;
@@ -196,9 +222,9 @@ pub fn announce_capture(s: &AppState, tx: &mut Tx) {
     }
 }
 
-/// The small cancel on a starting/finishing take.
-pub fn cancel_recording(s: &mut AppState) {
-    let _ = handle(s, Event::CancelPressed);
+/// The small cancel on a starting/finishing take. Returns whether it transitioned.
+pub fn cancel_recording(s: &mut AppState) -> bool {
+    handle(s, Event::CancelPressed)
 }
 
 /// Open a take row in review. Peaks are decoded on a worker when the app has a handle.
