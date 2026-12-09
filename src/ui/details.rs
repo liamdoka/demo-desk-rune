@@ -1,4 +1,4 @@
-//! Song details, notes, the section editor and Export Lyrics. U13 owns the views.
+//! Song details, notes and the section editor. U13 owns the views.
 //!
 //! The popovers are built here and mounted by [`crate::ui::overlays`] (see [`details_body`] and
 //! [`section_body`]); the typed helpers below are the state transitions the bodies call.
@@ -11,7 +11,7 @@
 
 use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text};
 use rune_kit::headless;
-use rune_kit::{Button, ButtonVariant, Callout, ControlSize, Field, Kit, Switch, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Field, Kit, Switch, TextInput};
 
 use crate::app::{AppState, Selection};
 use crate::domain::{self, Section, SectionKind, Song};
@@ -75,8 +75,6 @@ pub struct DetailsUi {
     pub capo: TextEdit,
     pub selected_key: Option<String>,
     pub selected_meter: Option<String>,
-    /// Export's inline error, shown above the facts until the next attempt.
-    pub export_error: Option<String>,
     /// The song the editors were seeded from; a different document reseeds on next open.
     pub synced_song: Option<uuid::Uuid>,
     pub section: SectionDraft,
@@ -124,7 +122,6 @@ pub fn sync(s: &mut AppState) {
 pub fn open(s: &mut AppState) {
     sync(s);
     s.details.open = true;
-    s.details.export_error = None;
     s.overlays.open(OverlayKey::SongDetails);
 }
 
@@ -393,67 +390,6 @@ pub fn delete_pending_section(s: &mut AppState) -> bool {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Export Lyrics
-// ---------------------------------------------------------------------------------------------
-
-/// `"<Song name>.txt"`, with path separators made safe.
-pub fn export_file_name(song: &Song) -> String {
-    let base = normalized_name(&song.name).replace(['/', ':', '\\'], "-");
-    format!("{base}.txt")
-}
-
-/// Export the loaded song as plain lyrics (notes included, as the shipped app does).
-///
-/// The dialog is native/scripted; a cancelled dialog is a no-op, a failure lands in the details
-/// popover's inline banner, and the write itself runs on a worker.
-pub fn export_lyrics(s: &mut AppState, tx: &mut Tx) {
-    let Some(song) = song(s) else {
-        s.details.export_error = Some("There is no song to export.".to_string());
-        return;
-    };
-    let content = domain::plain_text(song, true);
-    let options = rune::FileDialogOptions {
-        title: "Export Lyrics".to_string(),
-        file_name: Some(export_file_name(song)),
-        ..Default::default()
-    }
-    .filter("Text", &["txt"]);
-
-    tx.save_file(
-        options,
-        move |s: &mut AppState, result: rune::FileDialogResult, _tx: &mut Tx| match result {
-            Ok(Some(path)) => {
-                s.details.export_error = None;
-                write_on_worker(s, path, content);
-            }
-            Ok(None) => {}
-            Err(error) => {
-                s.details.export_error = Some(format!("Couldn't export lyrics: {error}"));
-            }
-        },
-    );
-}
-
-/// Hand the finished text to a task; failures come back through the injected handle.
-fn write_on_worker(s: &mut AppState, path: std::path::PathBuf, content: String) {
-    let handle = s.handle.clone();
-    let shown = path.display().to_string();
-    let spawned = rune::task::spawn("export-lyrics", move || {
-        if let Err(error) = std::fs::write(&path, content.as_bytes())
-            && let Some(handle) = handle
-        {
-            let detail = format!("Couldn't write {shown}: {error}");
-            handle.update(move |s, _tx| {
-                s.details.export_error = Some(detail.clone());
-            });
-        }
-    });
-    if let Err(error) = spawned {
-        s.details.export_error = Some(format!("Couldn't start the export: {error}"));
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
 // Views
 // ---------------------------------------------------------------------------------------------
 
@@ -636,16 +572,6 @@ fn type_grid(s: &AppState, k: &Kit) -> El {
 /// (320 pt) instead of overflowing it.
 pub fn details_body(s: &AppState, k: &Kit) -> El {
     let mut body = col().key("song-details-body").w_full().gap(14.0);
-
-    if let Some(error) = &s.details.export_error {
-        body = body.child(
-            Callout::danger()
-                .title(error.clone())
-                .role("alert")
-                .build(k)
-                .w_full(),
-        );
-    }
 
     if song(s).is_none() {
         return body.child(
@@ -956,6 +882,7 @@ pub fn scene_details(s: &mut AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::actions::export_file_name;
     use crate::domain::fixtures;
     use crate::store::Store;
     use crate::testsupport::TempRoot;
@@ -1351,36 +1278,114 @@ mod tests {
         );
     }
 
-    #[test]
-    fn export_content_matches_plain_text() {
-        fn export_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-            let k = theme::kit(crate::ui::scheme(s), crate::ui::dark(s, cx));
-            col()
-                .w(320.0)
-                .h(200.0)
-                .padding(8.0)
-                .child(
-                    Button::new("Export")
-                        .on_press_tx(export_lyrics)
-                        .build(k)
-                        .key("test-export"),
-                )
-                .child(text(s.details.export_error.clone().unwrap_or_default()))
-        }
+    fn export_runtime(root: &TempRoot) -> Runtime<AppState> {
+        let app = rune::App::new(rune::AppSpec::new(
+            "Demo Desk",
+            (1180.0, 760.0),
+            AppState::default,
+            crate::ui::view,
+        ));
+        let handle = app.handle();
+        let state = state_with_song(root);
+        let mut rt = app
+            .init(move || AppState {
+                handle: Some(handle),
+                ..state
+            })
+            .headless_runtime(
+                (1180.0, 760.0),
+                Env {
+                    system_dark: true,
+                    scale: 1.0,
+                },
+            );
+        rt.frame(0.0);
+        rt.click("toolbar-more");
+        rt.frame(0.0);
+        rt.click("more-export");
+        rt.frame(0.0);
+        rt
+    }
 
+    fn wait_for_export(rt: &mut Runtime<AppState>, key: &str) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            rt.frame(0.0);
+            if rt.find(key).is_some() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn more_export_reports_failed_rename_and_removes_the_temporary_file() {
+        let root = TempRoot::new("u13-export-failure");
+        let blocked = root.path().join("Blocked.txt");
+        std::fs::create_dir(&blocked).expect("a directory cannot be exported over");
+        let mut rt = export_runtime(&root);
+        rt.resolve_file_dialog(Some(blocked.clone()))
+            .expect("export dialog");
+
+        assert!(wait_for_export(&mut rt, "export-callout"));
+        assert!(rt.find("song-details-content").is_none());
+        assert!(rt.find("toast-0").is_none());
+        assert!(blocked.is_dir());
+        assert_eq!(
+            std::fs::read_dir(root.path()).expect("directory").count(),
+            1
+        );
+
+        rt.update(crate::actions::open_settings);
+        rt.frame(0.0);
+        assert!(
+            rt.find("export-callout").is_some(),
+            "feedback stays visible in Settings"
+        );
+        rt.click("export-callout/close");
+        rt.frame(0.0);
+        assert!(
+            rt.find("export-callout").is_none(),
+            "feedback can be dismissed"
+        );
+    }
+
+    #[test]
+    fn more_export_preserves_existing_file_when_destination_is_read_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = TempRoot::new("u13-export-read-only");
+        let path = root.path().join("Half Light.txt");
+        std::fs::write(&path, "previous export").expect("existing export");
+        let mut rt = export_runtime(&root);
+        let owner_only = std::fs::metadata(root.path()).expect("root").permissions();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o500))
+            .expect("make the destination read-only");
+
+        let resolution = rt.resolve_file_dialog(Some(path.clone()));
+        let reported = resolution.is_ok() && wait_for_export(&mut rt, "export-callout");
+        std::fs::set_permissions(root.path(), owner_only).expect("restore permissions for cleanup");
+
+        resolution.expect("export dialog");
+        assert!(reported, "a failed export should show a root callout");
+        assert_eq!(
+            std::fs::read_to_string(path).expect("export"),
+            "previous export"
+        );
+    }
+
+    #[test]
+    fn more_export_replaces_existing_file_and_toasts() {
+        use std::io::Read;
         let root = TempRoot::new("u13-export");
         let path = root.path().join("Half Light.txt");
-        let s = state_with_song(&root);
-        let expected = domain::plain_text(s.doc.song.as_ref().expect("fixture"), true);
-
-        let env = Env {
-            system_dark: true,
-            scale: 1.0,
-        };
-        let mut rt = Runtime::new(s, export_view, (320.0, 200.0), env);
-        rt.frame(0.0);
-        rt.click("test-export");
-        rt.frame(0.0);
+        std::fs::write(&path, "previous export").expect("existing export");
+        let mut old_file = std::fs::File::open(&path).expect("open existing export");
+        let mut rt = export_runtime(&root);
+        let expected = domain::plain_text(rt.state.doc.song.as_ref().expect("fixture"), true);
 
         let (kind, options) = rt.file_dialog().expect("the save dialog is pending");
         assert_eq!(kind, rune::FileDialogKind::Save);
@@ -1391,23 +1396,27 @@ mod tests {
         );
 
         rt.resolve_file_dialog(Some(path.clone())).expect("dialog");
-        rt.frame(0.0);
-        rt.frame(0.0);
-
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut written = String::new();
-        while Instant::now() < deadline {
-            if let Ok(content) = std::fs::read_to_string(&path)
-                && content == expected
-            {
-                written = content;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        assert!(wait_for_export(&mut rt, "toast-0"));
+        assert_eq!(rt.state.overlays.toasts[0].text, crate::copy::EXPORT_SAVED);
+        assert!(rt.find("export-callout").is_none());
+        assert!(rt.find("song-details-content").is_none());
+        let written = std::fs::read_to_string(&path).expect("new export");
         assert_eq!(written, expected, "the file matches plain_text");
         assert!(written.starts_with("[Verse 1]"));
         assert!(written.contains("\nNotes\n"));
+
+        let mut previous = String::new();
+        old_file
+            .read_to_string(&mut previous)
+            .expect("old export handle");
+        assert_eq!(
+            previous, "previous export",
+            "the old file was never truncated"
+        );
+        assert_eq!(
+            std::fs::read_dir(root.path()).expect("directory").count(),
+            1
+        );
     }
 
     #[test]

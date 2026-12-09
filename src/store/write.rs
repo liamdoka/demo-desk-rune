@@ -40,31 +40,84 @@ pub fn write_json_atomic<T: Serialize + ?Sized>(path: &Path, value: &T) -> Resul
 
 /// Write `bytes` atomically to `path` (temp beside it → flush → `sync_all` → rename → sync dir).
 pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
-    let dir = match path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        Some(dir) => dir,
-        None => Path::new("."),
-    };
+    let dir = parent_dir(path);
     ensure_dir(dir)?;
+    replace_file(path, &temp_path(path), bytes).map_err(|source| StoreError::io(path, source))?;
+    sync_dir(dir).map_err(|source| StoreError::io(path, source))
+}
 
-    let temp = temp_path(path);
-    let result = (|| -> io::Result<()> {
-        let mut file = File::create(&temp)?;
+pub enum ExportWrite {
+    Saved,
+    DirectorySyncFailed(StoreError),
+}
+
+/// Export to the chosen directory. Once the rename commits, a directory sync error is a
+/// durability warning: the new file is already in place.
+pub fn write_export(path: &Path, text: &str) -> Result<ExportWrite, StoreError> {
+    let bytes = text.as_bytes();
+    let result = replace_file(path, &temp_path(path), bytes);
+    #[cfg(target_os = "macos")]
+    let result = match result {
+        // NSSavePanel can grant write access to the selected file without granting permission
+        // to create a sibling. Foundation provides a staging directory on the destination volume.
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            replace_from_macos_staging(path, bytes)
+        }
+        result => result,
+    };
+    result.map_err(|source| StoreError::io(path, source))?;
+    Ok(match sync_dir(parent_dir(path)) {
+        Ok(()) => ExportWrite::Saved,
+        Err(source) => ExportWrite::DirectorySyncFailed(StoreError::io(path, source)),
+    })
+}
+
+fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+#[cfg(target_os = "macos")]
+fn replace_from_macos_staging(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use objc2_foundation::{NSFileManager, NSSearchPathDirectory, NSSearchPathDomainMask, NSURL};
+
+    let dir = objc2::rc::autoreleasepool(|_| {
+        let url = NSURL::from_file_path(path)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid export path"))?;
+        NSFileManager::defaultManager()
+            .URLForDirectory_inDomain_appropriateForURL_create_error(
+                NSSearchPathDirectory::ItemReplacementDirectory,
+                NSSearchPathDomainMask::UserDomainMask,
+                Some(&url),
+                true,
+            )
+            .map_err(|error| io::Error::other(error.localizedDescription().to_string()))?
+            .to_file_path()
+            .ok_or_else(|| io::Error::other("no export staging path"))
+    })?;
+    let result = replace_file(path, &dir.join("lyrics.tmp"), bytes);
+    let _ = fs::remove_dir(dir);
+    result
+}
+
+fn replace_file(path: &Path, temp: &Path, bytes: &[u8]) -> io::Result<()> {
+    // Clean up only files we created ourselves.
+    let mut file = File::create_new(temp)?;
+    let result = (move || -> io::Result<()> {
         file.write_all(bytes)?;
         file.flush()?;
         // The bytes must reach the disk before the rename, or a crash can leave a named but
         // empty file, which is worse than the old one.
         file.sync_all()?;
         drop(file);
-        fs::rename(&temp, path)?;
-        sync_dir(dir)
+        Ok(())
     })();
-    match result {
-        Ok(()) => Ok(()),
-        Err(source) => {
-            let _ = fs::remove_file(&temp);
-            Err(StoreError::io(path, source))
-        }
+    let result = result.and_then(|()| fs::rename(temp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
     }
+    result
 }
 
 /// Remove a file, tolerating "already gone".
@@ -120,11 +173,7 @@ pub fn is_part(path: &Path) -> bool {
 /// Temp names sit in the destination directory, hidden, and unique per process and call.
 fn temp_path(path: &Path) -> PathBuf {
     let seq = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "store".to_string());
-    path.with_file_name(format!(".{name}.{}.{seq}.tmp", std::process::id()))
+    parent_dir(path).join(format!(".demo-desk.{}.{seq}.tmp", std::process::id()))
 }
 
 #[cfg(unix)]

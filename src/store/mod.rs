@@ -42,6 +42,7 @@ pub use migrate::MigrationReport;
 pub use scan::{ScanProblem, ScanReport, SongSummary};
 #[allow(unused_imports)]
 pub use sweep::SweepReport;
+pub use write::{ExportWrite, write_export};
 
 /// Everything that can go wrong talking to the store, with the path that caused it.
 #[derive(Debug)]

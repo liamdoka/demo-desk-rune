@@ -9,13 +9,15 @@
 //! `Kit::popover_escape`, which the shell's kit sets; `Dialog` always closes on Escape when it has
 //! an `on_close`). One popover exists at a time; a dialog is modal and blocks the window.
 
-use rune::{El, col, el, row, text};
+use std::ops::ControlFlow;
+
+use rune::{El, col, el, row, task, text};
 use rune_kit::shell::PaneState;
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Popover, Toast};
+use rune_kit::{Button, ButtonVariant, Callout, ControlSize, Dialog, Kit, Popover, Toast};
 
 use crate::app::AppState;
-use crate::theme;
 use crate::ui::{chrome, details};
+use crate::{copy, theme};
 
 /// The one open overlay. Popover keys and confirm keys share the enum so a unit opens either with
 /// [`Overlays::open`]; [`OverlayKey::is_confirm`] picks the component.
@@ -109,6 +111,13 @@ pub struct ToastNote {
     pub text: String,
 }
 
+pub enum ExportNotice {
+    Failure(String),
+    SyncWarning(String),
+}
+
+type ExportWork = Box<dyn FnOnce() + Send>;
+
 /// The overlay requests plus the shell's pane state.
 ///
 /// `AppState` is a Phase-0 file and its field list is fixed (ADR-5), so U08's two `PaneState`s live
@@ -119,6 +128,9 @@ pub struct Overlays {
     pub open: Option<OverlayKey>,
     /// Toast requests, oldest first.
     pub toasts: Vec<ToastNote>,
+    pub export_notice: Option<ExportNotice>,
+    pub export_attempt: u64,
+    export_worker: Option<task::Queue<ExportWork>>,
     /// The 232 pt library pane (`220…320`).
     pub sidebar_pane: PaneState,
     /// The 440 pt console pane (`400…460`).
@@ -135,6 +147,9 @@ impl Default for Overlays {
         Self {
             open: None,
             toasts: Vec::new(),
+            export_notice: None,
+            export_attempt: 0,
+            export_worker: None,
             sidebar_pane: PaneState::new(232.0).range(220.0, 320.0),
             console_pane: PaneState::new(440.0).range(400.0, 460.0),
             more: None,
@@ -144,6 +159,23 @@ impl Default for Overlays {
 }
 
 impl Overlays {
+    pub fn begin_export(&mut self) -> u64 {
+        self.export_attempt = self.export_attempt.wrapping_add(1);
+        self.export_notice = None;
+        self.export_attempt
+    }
+
+    /// Confirmed writes run in order so a slow export cannot overwrite a newer one.
+    pub(crate) fn enqueue_export(&mut self, work: impl FnOnce() + Send + 'static) -> bool {
+        let worker = self.export_worker.get_or_insert_with(|| {
+            task::queue("export-lyrics", |work: ExportWork| {
+                work();
+                ControlFlow::Continue(())
+            })
+        });
+        worker.send(Box::new(work)).is_ok()
+    }
+
     /// Opens `key`, replacing whatever was up (one popover at a time).
     pub fn open(&mut self, key: OverlayKey) {
         self.open = Some(key);
@@ -273,6 +305,44 @@ impl Overlays {
         });
         layer.push(chrome::toast_region(k, toasts));
     }
+}
+
+pub fn export_callout(s: &AppState, k: &Kit) -> Option<El> {
+    let callout = match s.overlays.export_notice.as_ref()? {
+        ExportNotice::Failure(detail) => Callout::danger()
+            .title(copy::EXPORT_FAILED)
+            .description(detail.clone())
+            .role("alert"),
+        ExportNotice::SyncWarning(detail) => Callout::warning()
+            .title(copy::EXPORT_SYNC_WARNING)
+            .description(detail.clone())
+            .role("status"),
+    };
+    Some(
+        row()
+            .w_full()
+            .px(theme::space::S3)
+            .py(theme::space::S1)
+            .child(
+                callout
+                    .on_close(|s: &mut AppState| s.overlays.export_notice = None)
+                    .build(k)
+                    .key("export-callout")
+                    .w_full(),
+            ),
+    )
+}
+
+pub fn scene_export_error(s: &mut AppState) {
+    crate::ui::sheet::scene_sheet(s);
+    s.overlays.export_notice = Some(ExportNotice::Failure(
+        "Half Light.txt: Permission denied".to_owned(),
+    ));
+}
+
+pub fn scene_export_saved(s: &mut AppState) {
+    crate::ui::sheet::scene_sheet(s);
+    s.overlays.toast(copy::EXPORT_SAVED);
 }
 
 /// The frame's overlay layer, for `rune_kit::root(body, layer)`.
