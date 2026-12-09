@@ -121,7 +121,8 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-/// Esc, first matching: a row menu, the topmost overlay, a selected chord chip, then playback.
+/// Esc, first matching: a row menu, the topmost overlay, then Settings' Done, then the
+/// workspace-only transients, then playback.
 fn escape(s: &mut AppState, tx: &mut Tx) {
     // Sidebar and take row menus live in the root overlay layer but not behind `overlays.open`,
     // so they are dismissed explicitly before the shared popover/confirm branch.
@@ -140,6 +141,13 @@ fn escape(s: &mut AppState, tx: &mut Tx) {
         s.overlays.close();
         return;
     }
+    // Settings is a screen, not a dialog: Escape is its Done. It comes before the workspace-only
+    // transients below because those surfaces are unmounted here; without this order a stale
+    // selected chip or take menu would swallow the first Esc (#48).
+    if s.screen == crate::app::Screen::Settings {
+        crate::ui::settings::done(s, tx);
+        return;
+    }
     // U12's in-view console surfaces, when they are not on the overlay layer.
     if s.console.input_open {
         s.console.input_open = false;
@@ -150,11 +158,6 @@ fn escape(s: &mut AppState, tx: &mut Tx) {
     }
     // A selected chip: Esc deselects (U11 owns the lane's other keys).
     if s.chords.selected.take().is_some() {
-        return;
-    }
-    // Settings is a screen, not a dialog: Escape is its Done.
-    if s.screen == crate::app::Screen::Settings {
-        crate::ui::settings::done(s, tx);
         return;
     }
     actions::stop_playback(s, tx);
@@ -494,6 +497,37 @@ mod tests {
     }
 
     #[test]
+    fn space_and_the_strip_play_are_inert_during_a_take() {
+        let root = TempRoot::new("keys-space-recording");
+        let mut s = song_state(&root);
+        s.console.capture = Capture::recording_for_test();
+        let mut rt = runtime(s);
+
+        rt.key(space());
+        rt.frame(0.0);
+        assert!(
+            rt.state.console.capture.is_recording(),
+            "Space did not touch the live take"
+        );
+        assert_eq!(
+            rt.state.audio.playback.state(),
+            PlaybackState::Idle,
+            "Space started no second audio path"
+        );
+        assert!(
+            matches!(&rt.state.error, Some(error) if error.kind == ErrorKind::CaptureBusy),
+            "the refused transport leaves an inline hint instead of a silent no-op: {:?}",
+            rt.state.error
+        );
+
+        // The strip's own play key is disabled in the same state and the action refuses too.
+        rt.click("strip-play");
+        rt.frame(0.0);
+        assert_eq!(rt.state.audio.playback.state(), PlaybackState::Idle);
+        assert!(rt.state.console.capture.is_recording());
+    }
+
+    #[test]
     fn esc_closes_popover_before_stopping_playback() {
         let root = TempRoot::new("keys-esc");
         let mut rt = runtime(song_state(&root));
@@ -656,6 +690,7 @@ mod settings_screen_keys {
     use super::tests::{escape, fire, runtime, song_state};
     use crate::app::Screen;
     use crate::testsupport::TempRoot;
+    use crate::ui::console::Capture;
 
     #[test]
     fn escape_is_done_on_the_settings_screen() {
@@ -673,6 +708,81 @@ mod settings_screen_keys {
         rt.key(escape());
         rt.frame(0.0);
         assert_eq!(rt.state.screen, Screen::Workspace);
+    }
+
+    /// #47: a live take's only stop control lives in the console, so Settings must not replace
+    /// it. ⌘, leaves both the screen and the capture state untouched.
+    #[test]
+    fn settings_is_refused_during_a_take() {
+        let root = TempRoot::new("keys-settings-take");
+        let mut rt = runtime(song_state(&root));
+        rt.update(|s, _| s.console.capture = Capture::recording_for_test());
+        rt.frame(0.0);
+
+        fire(&mut rt, "Settings…");
+        assert_eq!(
+            rt.state.screen,
+            Screen::Workspace,
+            "⌘, is refused while a take is live"
+        );
+        assert!(
+            rt.state.console.capture.is_recording(),
+            "the capture state is unchanged"
+        );
+        assert!(rt.find("workspace").is_some(), "the console stays visible");
+        assert!(rt.find("settings-screen").is_none());
+    }
+
+    /// #48: a chip selected before ⌘, is a workspace transient. Opening Settings clears it, and
+    /// Done is still one Esc away.
+    #[test]
+    fn chip_then_settings_then_escape_returns_in_one_press() {
+        let root = TempRoot::new("keys-settings-chip");
+        let mut rt = runtime(song_state(&root));
+
+        rt.click("chord-pill-0-0");
+        rt.frame(0.0);
+        assert!(rt.state.chords.selected.is_some(), "a chip is selected");
+
+        fire(&mut rt, "Settings…");
+        assert_eq!(rt.state.screen, Screen::Settings);
+        assert_eq!(
+            rt.state.chords.selected, None,
+            "Settings clears the hidden workspace selection on open"
+        );
+
+        rt.key(escape());
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.screen,
+            Screen::Workspace,
+            "the first Esc is Done, not an invisible deselect"
+        );
+    }
+
+    /// The ordering itself: even a workspace transient that somehow survives on the screen must
+    /// not steal Esc from Settings.
+    #[test]
+    fn escape_checks_settings_before_workspace_transients() {
+        let root = TempRoot::new("keys-settings-order");
+        let mut rt = runtime(song_state(&root));
+
+        fire(&mut rt, "Settings…");
+        assert_eq!(rt.state.screen, Screen::Settings);
+        rt.update(|s, _| {
+            s.chords.selected = Some((0, 0));
+            s.console.input_open = true;
+            s.console.menu_take = s.console.selected_take;
+        });
+        rt.frame(0.0);
+
+        rt.key(escape());
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.screen,
+            Screen::Workspace,
+            "Settings' Done runs before the workspace-only branches"
+        );
     }
 
     #[test]

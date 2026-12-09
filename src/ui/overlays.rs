@@ -413,9 +413,9 @@ fn more_menu(s: &AppState, k: &Kit) -> Vec<El> {
             rune_kit::MenuItem::new("Settings…")
                 .key("more-settings")
                 .shortcut("⌘,")
-                .on_select(|s: &mut AppState| {
+                .on_select_tx(|s: &mut AppState, tx: &mut rune::Tx| {
                     s.overlays.more = None;
-                    crate::ui::settings::open(s);
+                    crate::actions::open_settings(s, tx);
                 }),
         );
     let mut layer = Vec::new();

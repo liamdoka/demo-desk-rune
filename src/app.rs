@@ -107,6 +107,8 @@ pub enum ErrorKind {
     PlaybackBounds,
     /// The transport was pressed with nothing playable.
     NothingToPlay,
+    /// The transport was pressed while a take owned the output.
+    CaptureBusy,
     Store,
     Export,
 }

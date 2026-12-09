@@ -114,7 +114,11 @@ pub fn toggle_playback(s: &mut AppState, _tx: &mut Tx) {
 
 /// [`toggle_playback`] without a `Tx`, for the key map and tests.
 pub(crate) fn toggle_transport(s: &mut AppState) {
+    // A take owns the output: never start or resume a second audio path underneath it. The
+    // guard covers Starting as well as Recording/Finishing, so a pending permission prompt
+    // cannot be overtaken by an audition either.
     if s.console.capture.attempt().is_some() {
+        hint_capture_in_progress(s);
         return;
     }
     if s.audio.playback.is_active() {
@@ -145,6 +149,15 @@ fn hint_nothing_to_play(s: &mut AppState) {
     });
 }
 
+/// The inline hint for Space/Play while a take is in flight. Refusing silently looked like a
+/// broken transport; the hint names the state that has to finish first.
+fn hint_capture_in_progress(s: &mut AppState) {
+    s.error = Some(AppError {
+        kind: ErrorKind::CaptureBusy,
+        detail: "Finish or cancel the take before playing.".to_string(),
+    });
+}
+
 pub fn stop_playback(s: &mut AppState, _tx: &mut Tx) {
     s.audio.playback.stop();
 }
@@ -157,8 +170,8 @@ pub fn add_chord(s: &mut AppState, tx: &mut Tx) {
     crate::ui::chords::add_chord(s, tx);
 }
 
-pub fn open_settings(s: &mut AppState, _tx: &mut Tx) {
-    crate::ui::settings::open(s);
+pub fn open_settings(s: &mut AppState, tx: &mut Tx) {
+    crate::ui::settings::open(s, tx);
 }
 
 pub fn song_details(s: &mut AppState, _tx: &mut Tx) {
