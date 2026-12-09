@@ -1024,7 +1024,7 @@ pub fn layer(s: &AppState, cx: &mut rune::Cx<AppState>) -> Vec<rune::El> {
 // --- scenes -----------------------------------------------------------------
 
 fn scene_store() -> crate::store::Store {
-    crate::store::Store::with_root(std::env::temp_dir().join("demo-desk-chords-scene"))
+    crate::store::Store::for_scene("chords")
 }
 
 fn scene_open(s: &mut AppState, song: crate::domain::Song) {
