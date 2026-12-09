@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rune::{El, Env, Live, MicPermission, Runtime};
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::machine::app_error;
@@ -1115,11 +1116,187 @@ fn a_row_click_cannot_interrupt_a_recording() {
 }
 
 #[test]
-fn record_key_without_a_song_is_inert() {
+fn record_key_without_a_song_is_disabled_and_explains_why() {
     let mut state = AppState::default();
     assert!(state.doc.song.is_none());
-    start_recording(&mut state);
+    assert!(
+        !start_recording(&mut state),
+        "nothing starts without a song"
+    );
     assert_eq!(state.console.capture, Capture::Armed);
+
+    // #51: disabled in the a11y tree, with the reason as its description — not inert-but-enabled.
+    let mut rt = render(AppState::default());
+    let tree = rt.accessibility_json();
+    let key = a11y_node(&tree, "record-key").expect("the record key is in the tree");
+    assert_eq!(key["role"], "button");
+    assert_eq!(key["name"], crate::copy::RECORD_TAKE);
+    assert!(
+        a11y_states(key).contains(&"disabled"),
+        "the a11y tree reports the key disabled"
+    );
+    assert_eq!(key["description"], crate::copy::RECORD_NO_SONG_HELP);
+
+    rt.click("record-key");
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state.console.capture,
+        Capture::Armed,
+        "a disabled key cannot start anything"
+    );
+}
+
+#[test]
+fn mic_denied_record_key_is_the_single_retry_path() {
+    let root = TempRoot::new("u12-mic-retry");
+    let song = song_in(&root);
+    let mut state = app_with(song, &root);
+    // Permission would now be granted (the user fixed it in System Settings); the retry outcome
+    // must differ from the original denied attempt.
+    let (backend, _shared) = TestBackend::new(root.path().join("p"), root.path().join("T"));
+    state.audio.capture.set_backend(Box::new(backend));
+    state.console.capture = Capture::Failed {
+        error: AppError {
+            kind: ErrorKind::MicDenied,
+            detail: String::new(),
+        },
+        interrupted: false,
+    };
+    let mut rt = render(state);
+
+    // #51: no duplicate "Try again" beside the failure card; the key itself retries, labelled
+    // and described as such, and enabled.
+    assert!(
+        rt.find("record-retry").is_none(),
+        "the failure card's duplicate retry is gone"
+    );
+    assert!(rt.find("mic-open-settings").is_some());
+    let tree = rt.accessibility_json();
+    let key = a11y_node(&tree, "record-key").expect("the record key is in the tree");
+    assert_eq!(key["name"], crate::copy::RECORD_RETRY);
+    assert_eq!(key["description"], crate::copy::RECORD_MIC_BLOCKED_HELP);
+    assert!(
+        !a11y_states(key).contains(&"disabled"),
+        "the retry key is enabled"
+    );
+
+    rt.click("record-key");
+    rt.frame(0.0);
+    assert!(
+        rt.state.console.capture.is_recording(),
+        "the retry starts the take once permission is granted"
+    );
+}
+
+/// A song open in review, its draft changed iff `changed` (#51 guard tests).
+fn review_state(root: &TempRoot, changed: bool) -> AppState {
+    let song = song_in(root);
+    let mut state = app_with(song.clone(), root);
+    let (backend, _shared) = TestBackend::new(root.path().join("p"), root.path().join("T"));
+    state.audio.capture.set_backend(Box::new(backend));
+    let take = song.takes[0].clone();
+    let mut review = Review::new(take.id, 0.0, take.duration, take.duration, vec![0.5; 160]);
+    if changed {
+        review.draft_start = take.duration / 2.0;
+    }
+    state.console.capture = Capture::Review(review);
+    state
+}
+
+#[test]
+fn recording_over_an_unsaved_trim_draft_asks_first() {
+    let root = TempRoot::new("u12-record-over-draft");
+    let mut state = review_state(&root, true);
+    let before = state.console.capture.clone();
+
+    // #51: pressing record must not silently discard the draft — it raises the shared confirm.
+    assert!(
+        !start_recording(&mut state),
+        "a changed draft is never discarded silently"
+    );
+    assert_eq!(state.console.capture, before, "the review is untouched");
+    assert!(
+        state
+            .overlays
+            .is_open(crate::ui::overlays::OverlayKey::ConfirmRecordOverDraft),
+        "the discard confirm is raised"
+    );
+
+    // Cancelling (the shared confirm's Cancel only closes) leaves review and draft untouched.
+    state.overlays.close();
+    assert_eq!(state.console.capture, before);
+
+    // Accepting discards the draft and starts the take.
+    state
+        .overlays
+        .open(crate::ui::overlays::OverlayKey::ConfirmRecordOverDraft);
+    confirm_record_over_draft(&mut state, &mut rune::Tx::default());
+    assert!(
+        state.console.capture.is_recording(),
+        "the accepted confirm starts the take"
+    );
+}
+
+#[test]
+fn cancelling_the_discard_confirm_leaves_the_draft_untouched() {
+    let root = TempRoot::new("u12-discard-cancel");
+    let state = review_state(&root, true);
+    let Capture::Review(before) = state.console.capture.clone() else {
+        panic!("fixture opens a review");
+    };
+    let mut rt = shell_render(state);
+
+    // The key itself announces the cost before the press (#51).
+    let tree = rt.accessibility_json();
+    let key = a11y_node(&tree, "record-key").expect("the record key is in the tree");
+    assert_eq!(key["name"], crate::copy::RECORD_NEW_TAKE);
+    assert_eq!(key["description"], crate::copy::RECORD_DISCARD_TRIM_HELP);
+    assert!(
+        !a11y_states(key).contains(&"disabled"),
+        "the guarded key is enabled — the guard is the confirm"
+    );
+
+    rt.click("record-key");
+    rt.frame(0.0);
+    assert!(
+        rt.find("confirm-record-over-draft-dialog").is_some(),
+        "pressing record asks first"
+    );
+    assert!(
+        matches!(rt.state.console.capture, Capture::Review(_)),
+        "still in review while the question is up"
+    );
+
+    rt.click("confirm-record-over-draft-cancel");
+    rt.frame(0.0);
+    assert!(rt.find("confirm-record-over-draft-dialog").is_none());
+    assert_eq!(
+        rt.state.console.capture,
+        Capture::Review(before),
+        "cancelling leaves the review and its draft untouched"
+    );
+
+    // Asking again and accepting really does start the new take.
+    rt.click("record-key");
+    rt.frame(0.0);
+    rt.click("confirm-record-over-draft-accept");
+    rt.frame(0.0);
+    assert!(
+        rt.state.console.capture.is_recording(),
+        "the accepted confirm starts the take"
+    );
+}
+
+#[test]
+fn recording_from_an_unchanged_review_starts_immediately() {
+    let root = TempRoot::new("u12-record-unchanged-review");
+    let mut state = review_state(&root, false);
+    assert!(
+        start_recording(&mut state),
+        "an unchanged review has no draft to lose"
+    );
+    assert!(state.console.capture.is_recording());
+    assert_eq!(state.overlays.open, None, "no confirm is raised");
 }
 
 // --- scenes -----------------------------------------------------------------
@@ -1143,6 +1320,45 @@ fn render(state: AppState) -> Runtime<AppState> {
     );
     rt.frame(0.0);
     rt
+}
+
+/// The shell frame, whose root layer mounts the shared confirms (#51 dialog tests).
+fn shell_render(state: AppState) -> Runtime<AppState> {
+    let mut rt = Runtime::new(
+        state,
+        crate::ui::shell::view,
+        (1180.0, 760.0),
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+    );
+    rt.frame(0.0);
+    rt
+}
+
+fn a11y_walk<'a>(node: &'a Value, out: &mut Vec<&'a Value>) {
+    out.push(node);
+    for child in node["children"].as_array().into_iter().flatten() {
+        a11y_walk(child, out);
+    }
+}
+
+fn a11y_node<'a>(tree: &'a Value, key: &str) -> Option<&'a Value> {
+    let mut found = Vec::new();
+    a11y_walk(tree, &mut found);
+    found
+        .into_iter()
+        .find(|node| node["key"] == Value::String(key.to_string()))
+}
+
+fn a11y_states(node: &Value) -> Vec<&str> {
+    node["states"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect()
 }
 
 #[test]
@@ -1196,7 +1412,14 @@ fn scenes_render() {
     let rt = render(state);
     assert!(rt.find("console-failure").is_some());
     assert!(rt.find("mic-open-settings").is_some());
-    assert!(rt.find("record-retry").is_some());
+    assert!(
+        rt.find("record-retry").is_none(),
+        "the failure card's duplicate retry is gone (#51)"
+    );
+    assert!(
+        rt.find("record-key").is_some(),
+        "the record key is the single retry path"
+    );
 
     let mut state = AppState::default();
     state.console.store = Some(Store::with_root(root.path()));

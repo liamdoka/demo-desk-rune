@@ -140,7 +140,7 @@ pub(super) fn resolve_drag(s: &mut AppState, offset: usize, x: f32) {
     } else {
         -1
     };
-    let target = lane::nearest_free(s, line, &lyrics, rel, &name, exclude, f32::INFINITY);
+    let target = lane::nearest_free(s, line, &lyrics, rel, &name, exclude);
     if let Some(drag) = s.chords.drag.as_mut() {
         // `nearest_free` answers in sheet bytes; store the target the way `Chord::at` and
         // `move_chord` address a line (relative to its lyrics). Keeping absolute bytes here made

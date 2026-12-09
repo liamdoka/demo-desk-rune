@@ -67,16 +67,12 @@ pub struct SectionDraft {
 /// editors from the loaded document whenever the popover opens (or a scene sets one up).
 #[derive(Default)]
 pub struct DetailsUi {
-    /// Whether the details popover is showing (mirrors the overlay key for scenes).
-    pub open: bool,
     pub name: TextEdit,
     pub notes: TextEdit,
     pub bpm: TextEdit,
     pub capo: TextEdit,
     pub selected_key: Option<String>,
     pub selected_meter: Option<String>,
-    /// The song the editors were seeded from; a different document reseeds on next open.
-    pub synced_song: Option<uuid::Uuid>,
     pub section: SectionDraft,
     /// Section awaiting confirmation in `ConfirmDeleteSection`.
     pub pending_delete: Option<uuid::Uuid>,
@@ -98,7 +94,6 @@ fn song_mut(s: &mut AppState) -> Option<&mut Song> {
 /// Seed every editor from the loaded document. Idempotent; call when the popover opens.
 pub fn sync(s: &mut AppState) {
     let Some(song) = s.doc.song.as_ref() else {
-        s.details.synced_song = None;
         return;
     };
     let name = song.name.clone();
@@ -107,7 +102,6 @@ pub fn sync(s: &mut AppState) {
     let capo = song.capo.unwrap_or(0);
     let key = song.key.clone();
     let meter = song.time_signature.clone();
-    let id = song.id;
 
     s.details.name = TextEdit::new(name);
     s.details.notes = TextEdit::new(notes);
@@ -115,13 +109,11 @@ pub fn sync(s: &mut AppState) {
     s.details.capo = TextEdit::new(capo.to_string());
     s.details.selected_key = key;
     s.details.selected_meter = meter;
-    s.details.synced_song = Some(id);
 }
 
 /// Open Song Details: seed the fields from the document, then raise the overlay.
 pub fn open(s: &mut AppState) {
     sync(s);
-    s.details.open = true;
     s.overlays.open(OverlayKey::SongDetails);
 }
 
@@ -678,7 +670,6 @@ pub fn details_body(s: &AppState, k: &Kit) -> El {
                     .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
                         commit_name(s);
                         crate::ui::save::flush(s, tx);
-                        s.details.open = false;
                         s.overlays.close();
                     })
                     .build(k)
@@ -777,7 +768,6 @@ pub fn overlay_body(s: &AppState, k: &Kit, key: OverlayKey) -> Option<El> {
 /// Close Song Details, committing a blank name first (the shipped `.onDisappear(perform: save)`).
 pub fn close(s: &mut AppState) {
     commit_name(s);
-    s.details.open = false;
     s.overlays.close();
 }
 
@@ -871,7 +861,6 @@ pub fn section_body(s: &AppState, k: &Kit) -> El {
 pub fn scene_details(s: &mut AppState) {
     s.doc.song = Some(crate::domain::fixtures::small_song());
     sync(s);
-    s.details.open = true;
     s.overlays.open(OverlayKey::SongDetails);
 }
 

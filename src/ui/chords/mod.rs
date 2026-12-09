@@ -144,24 +144,6 @@ impl Default for ChordUi {
     }
 }
 
-impl ChordUi {
-    /// The selected chord, if the selection still addresses one.
-    pub fn selected_chord<'a>(&self, s: &'a AppState) -> Option<(usize, &'a Chord)> {
-        let (line, index) = self.selected?;
-        let chord = s
-            .doc
-            .song
-            .as_ref()?
-            .sections
-            .get(lane::section_of_paragraph(s, line)?)?
-            .lines
-            .get(lane::local_of_paragraph(s, line)?)?
-            .chords
-            .get(index)?;
-        Some((line, chord))
-    }
-}
-
 const UNDO_LIMIT: usize = 64;
 
 /// Rebase a chord offset to a scalar boundary inside `line`. `line.len()` is kept: it is the
@@ -415,7 +397,7 @@ pub fn move_chord(
     } else {
         -1
     };
-    if !lane::is_placement_free(s, to_line, to_rel as u32, &name, exclude, f32::INFINITY) {
+    if !lane::is_placement_free(s, to_line, to_rel as u32, &name, exclude) {
         return false;
     }
 
@@ -542,10 +524,10 @@ pub fn set_near(s: &mut AppState, caret: usize, name: &str) -> Option<usize> {
     while rel > 0 && !lyrics.is_char_boundary(rel) {
         rel -= 1;
     }
-    let target = if lane::is_placement_free(s, line, rel as u32, name, -1, f32::INFINITY) {
+    let target = if lane::is_placement_free(s, line, rel as u32, name, -1) {
         Some(rel)
     } else {
-        lane::nearest_free(s, line, &lyrics, rel, name, -1, f32::INFINITY)
+        lane::nearest_free(s, line, &lyrics, rel, name, -1)
             .map(|abs| abs.saturating_sub(slot.lyrics_start))
     }?;
     set_chord(s, line, target as u32, name).then_some(line)
@@ -803,7 +785,7 @@ fn validate_edit(s: &mut AppState) -> bool {
         } else {
             edit.index as isize
         };
-        lane::is_placement_free(s, edit.line, edit.at, &name, exclude, f32::INFINITY)
+        lane::is_placement_free(s, edit.line, edit.at, &name, exclude)
     };
     if let Some(edit) = s.chords.editing.as_mut() {
         edit.valid = valid;

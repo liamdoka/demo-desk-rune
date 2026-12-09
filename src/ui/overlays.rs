@@ -30,6 +30,8 @@ pub enum OverlayKey {
     ConfirmArchive,
     ConfirmDeleteSection,
     ConfirmDeleteTake,
+    /// Recording over an unsaved review trim draft asks first (#51).
+    ConfirmRecordOverDraft,
 }
 
 impl OverlayKey {
@@ -43,6 +45,7 @@ impl OverlayKey {
             Self::ConfirmArchive => "confirm-archive",
             Self::ConfirmDeleteSection => "confirm-delete-section",
             Self::ConfirmDeleteTake => "confirm-delete-take",
+            Self::ConfirmRecordOverDraft => "confirm-record-over-draft",
         }
     }
 
@@ -55,7 +58,7 @@ impl OverlayKey {
             Self::AddChord => "toolbar-add-chord",
             Self::InputMix => "console-input",
             Self::ConfirmArchive | Self::ConfirmDeleteSection => "sidebar",
-            Self::ConfirmDeleteTake => "console",
+            Self::ConfirmDeleteTake | Self::ConfirmRecordOverDraft => "console",
         }
     }
 
@@ -69,6 +72,7 @@ impl OverlayKey {
             Self::ConfirmArchive => "Archive song?",
             Self::ConfirmDeleteSection => "Delete section?",
             Self::ConfirmDeleteTake => "Delete take?",
+            Self::ConfirmRecordOverDraft => "Start a new take?",
         }
     }
 
@@ -76,7 +80,10 @@ impl OverlayKey {
     pub fn is_confirm(self) -> bool {
         matches!(
             self,
-            Self::ConfirmArchive | Self::ConfirmDeleteSection | Self::ConfirmDeleteTake
+            Self::ConfirmArchive
+                | Self::ConfirmDeleteSection
+                | Self::ConfirmDeleteTake
+                | Self::ConfirmRecordOverDraft
         )
     }
 
@@ -98,6 +105,7 @@ impl OverlayKey {
     fn accept_label(self) -> &'static str {
         match self {
             Self::ConfirmDeleteSection | Self::ConfirmDeleteTake => "Delete",
+            Self::ConfirmRecordOverDraft => "Record",
             _ => "Archive",
         }
     }
@@ -109,6 +117,7 @@ impl OverlayKey {
             Self::ConfirmDeleteTake => {
                 "The audio moves to the Trash only after this song is saved."
             }
+            Self::ConfirmRecordOverDraft => "Your unsaved trim changes will be discarded.",
             _ => "It leaves the library but stays on disk.",
         }
     }
@@ -460,6 +469,9 @@ pub fn accept(s: &mut AppState, tx: &mut Tx, key: OverlayKey) {
         }
         OverlayKey::ConfirmDeleteTake => {
             crate::ui::console::confirm_delete_take(s, tx);
+        }
+        OverlayKey::ConfirmRecordOverDraft => {
+            crate::ui::console::confirm_record_over_draft(s, tx);
         }
         _ => {}
     }

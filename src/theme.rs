@@ -16,7 +16,7 @@
 use std::sync::OnceLock;
 
 use rune::Color;
-use rune_kit::{Kit, KitEnv, PaletteFocus, PaletteSeed, Radius};
+use rune_kit::{Kit, PaletteFocus, PaletteSeed, Radius};
 
 /// Rune's core semantic tokens, re-exported so every view has one import root.
 #[allow(unused_imports)] // `radius`/`space` are used by units that have not landed yet.
@@ -72,8 +72,6 @@ pub mod metrics {
     pub const LANE_OFFSET: f32 = 17.0;
     /// The section rule sits this far above the line.
     pub const RULE_OFFSET: f32 = 30.0;
-    pub const RULE_W: f32 = 28.0;
-    pub const RULE_H: f32 = 2.0;
     /// The insertion marker's diameter.
     pub const HOVER_MARKER: f32 = 8.0;
     /// Rail opacity while a line is hovered (invisible at rest).
@@ -263,18 +261,6 @@ pub fn kit(scheme: usize, dark: bool) -> &'static Kit {
 fn slot(scheme: usize, dark: bool) -> usize {
     let scheme = scheme.min(crate::schemes::SCHEMES.len().saturating_sub(1));
     scheme * 2 + usize::from(dark)
-}
-
-/// An uncached kit for a full environment snapshot: what `KitTheme::new(|env| …)` in U08's shell
-/// calls. `KitTheme` keeps its own cache (four environments), so this never caches.
-pub fn kit_for(env: &KitEnv, scheme: usize) -> Kit {
-    build(
-        env.dark,
-        accent(scheme, env.dark),
-        focus_ring(scheme, env.dark),
-        env.increased_contrast,
-        env.text_scale,
-    )
 }
 
 fn build_for(scheme: &crate::schemes::Scheme, dark: bool) -> Kit {
