@@ -4,7 +4,12 @@
 //! (`Store::with_root(root.path())`); no global environment is mutated, so tests stay parallel.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Distinguishes roots created in the same clock tick: `SystemTime` is not guaranteed to advance
+/// between two calls, and tests run in parallel in one process.
+static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 
 /// A temporary directory removed on drop.
 pub struct TempRoot {
@@ -17,8 +22,11 @@ impl TempRoot {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let path =
-            std::env::temp_dir().join(format!("demo-desk-{tag}-{}-{nanos}", std::process::id()));
+        let seq = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "demo-desk-{tag}-{}-{nanos}-{seq}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&path);
         if let Err(err) = std::fs::create_dir_all(&path) {
             eprintln!("temp root {}: {err}", path.display());

@@ -96,6 +96,8 @@ pub enum ErrorKind {
     MicDenied,
     MicInUse,
     DiskFull,
+    CaptureEncode,
+    CaptureOverflow,
     MissingFile,
     /// A take exists but its audio could not be decoded.
     DecodeFailed,

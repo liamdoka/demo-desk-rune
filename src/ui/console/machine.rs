@@ -15,7 +15,7 @@
 use rune::MicPermission;
 
 use crate::app::{AppError, ErrorKind};
-use crate::audio::capture::{CaptureError, CapturedFile};
+use crate::audio::capture::{CaptureError, CapturedFile, WriteFailure};
 use crate::domain::{SectionId, SongId, TakeId};
 
 /// Everything one recording attempt needs, computed by the handler from the open song + clock.
@@ -135,7 +135,7 @@ impl Capture {
         }
     }
 
-    fn attempt(&self) -> Option<u64> {
+    pub(crate) fn attempt(&self) -> Option<u64> {
         match self {
             Self::Starting { attempt, .. }
             | Self::Recording { attempt, .. }
@@ -174,6 +174,10 @@ pub enum Event {
         error: AppError,
         interrupted: bool,
     },
+    WriterFailed {
+        attempt: u64,
+        error: AppError,
+    },
     TrimChanged {
         start: f64,
         end: f64,
@@ -208,6 +212,9 @@ pub enum Effect {
         attempt: u64,
     },
     StopCapture {
+        attempt: u64,
+    },
+    RecoverCapture {
         attempt: u64,
     },
     CancelCapture,
@@ -315,6 +322,20 @@ pub fn step(state: &mut Capture, event: Event) -> Vec<Effect> {
         (Capture::Recording { attempt, plan, .. }, Event::StopPressed) => {
             *state = Capture::Finishing { attempt, plan };
             vec![Effect::StopCapture { attempt }]
+        }
+
+        (
+            Capture::Recording { attempt, .. },
+            Event::WriterFailed {
+                attempt: result,
+                error,
+            },
+        ) if result == attempt => {
+            *state = Capture::Failed {
+                error,
+                interrupted: false,
+            };
+            vec![Effect::RecoverCapture { attempt }, Effect::SelectTake(None)]
         }
 
         (
@@ -494,26 +515,24 @@ pub fn app_error(error: &CaptureError) -> (AppError, bool) {
             },
             false,
         ),
-        CaptureError::Failed(message) => {
-            let lower = message.to_ascii_lowercase();
-            let kind = if lower.contains("disk")
-                || lower.contains("space")
-                || lower.contains("quota")
-            {
-                ErrorKind::DiskFull
-            } else if lower.contains("use") || lower.contains("busy") || lower.contains("device") {
-                ErrorKind::MicInUse
-            } else {
-                ErrorKind::Store
-            };
-            (
-                AppError {
-                    kind,
-                    detail: message.clone(),
+        CaptureError::Failed(message) => (
+            AppError {
+                kind: ErrorKind::MicInUse,
+                detail: message.clone(),
+            },
+            false,
+        ),
+        CaptureError::Write { kind, detail } => (
+            AppError {
+                kind: match kind {
+                    WriteFailure::DiskFull => ErrorKind::DiskFull,
+                    WriteFailure::Encode => ErrorKind::CaptureEncode,
+                    WriteFailure::Overflow => ErrorKind::CaptureOverflow,
                 },
-                false,
-            )
-        }
+                detail: detail.clone(),
+            },
+            false,
+        ),
         CaptureError::Store(message) | CaptureError::Io(message) => (
             AppError {
                 kind: ErrorKind::Store,

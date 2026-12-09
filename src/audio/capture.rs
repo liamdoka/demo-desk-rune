@@ -167,7 +167,7 @@ pub enum CaptureState {
     Idle,
     Recording,
     Finishing,
-    Failed(String),
+    Failed(CaptureError),
     Interrupted(String),
 }
 
@@ -189,6 +189,18 @@ pub enum CaptureError {
     Store(String),
     /// Renaming, removing or reading the take failed.
     Io(String),
+    /// Encoding failed or the bounded input queue could no longer keep up.
+    Write {
+        kind: WriteFailure,
+        detail: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteFailure {
+    DiskFull,
+    Encode,
+    Overflow,
 }
 
 impl std::fmt::Display for CaptureError {
@@ -205,6 +217,7 @@ impl std::fmt::Display for CaptureError {
             Self::NotRecording => formatter.write_str("Not recording."),
             Self::Interrupted(reason) | Self::Failed(reason) => formatter.write_str(reason),
             Self::Store(reason) | Self::Io(reason) => formatter.write_str(reason),
+            Self::Write { detail, .. } => formatter.write_str(detail),
         }
     }
 }
@@ -222,6 +235,10 @@ pub trait Backend: Send {
     fn devices(&self) -> Vec<InputDevice>;
     fn permission(&self) -> MicPermission;
     fn request_permission(&self, callback: PermissionCallback);
+    /// Rune's fake recorder follows the virtual clock of the runtime thread that started it.
+    fn uses_runtime_clock(&self) -> bool {
+        false
+    }
     /// Writes `<song>/.part/`, after the permission and channel-mode gates.
     fn start(&mut self, config: &CaptureConfig) -> Result<(), CaptureError>;
     /// Stops, renames to the configured take path, measures the file, writes its sidecar.
@@ -239,41 +256,49 @@ pub trait Backend: Send {
 
 /// The app-facing capture handle: one stable value in `AudioState`, whatever backend is inside.
 pub struct Capture {
-    backend: Box<dyn Backend>,
+    backend: Option<Box<dyn Backend>>,
+    idle_peaks: Peaks,
+    idle_level: Live<f32>,
 }
 
 impl Default for Capture {
     fn default() -> Self {
-        Self {
-            backend: Box::new(RecorderBackend::default()),
-        }
+        Self::new(Box::new(RecorderBackend::default()))
     }
 }
 
 impl Capture {
     pub fn new(backend: Box<dyn Backend>) -> Self {
-        Self { backend }
+        Self {
+            backend: Some(backend),
+            idle_peaks: Peaks::default(),
+            idle_level: Live::new(0.0),
+        }
     }
 
     /// Swap in the native bridge (U05) or a test double.
     pub fn set_backend(&mut self, backend: Box<dyn Backend>) {
-        self.backend = backend;
+        self.backend = Some(backend);
     }
 
-    pub fn backend(&self) -> &dyn Backend {
-        self.backend.as_ref()
+    pub fn take_backend(&mut self) -> Option<Box<dyn Backend>> {
+        self.backend.take()
     }
 
-    pub fn backend_mut(&mut self) -> &mut dyn Backend {
-        self.backend.as_mut()
+    pub fn available(&self) -> bool {
+        self.backend.is_some()
     }
 
     pub fn devices(&self) -> Vec<InputDevice> {
-        self.backend.devices()
+        self.backend
+            .as_ref()
+            .map_or_else(list_devices, |backend| backend.devices())
     }
 
     pub fn permission(&self) -> MicPermission {
-        self.backend.permission()
+        self.backend
+            .as_ref()
+            .map_or_else(Recorder::permission, |backend| backend.permission())
     }
 
     /// Ergonomic form of [`Backend::request_permission`] for callers holding a `Capture`.
@@ -281,42 +306,40 @@ impl Capture {
     where
         F: FnOnce(MicPermission) + Send + 'static,
     {
-        self.backend.request_permission(Box::new(callback));
-    }
-
-    pub fn start(&mut self, config: &CaptureConfig) -> Result<(), CaptureError> {
-        self.backend.start(config)
-    }
-
-    pub fn stop(&mut self) -> Result<CapturedFile, CaptureError> {
-        self.backend.stop()
-    }
-
-    pub fn cancel(&mut self) {
-        self.backend.cancel();
+        if let Some(backend) = &self.backend {
+            backend.request_permission(Box::new(callback));
+        }
     }
 
     pub fn state(&self) -> CaptureState {
-        self.backend.state()
+        self.backend
+            .as_ref()
+            .map_or(CaptureState::Finishing, |backend| backend.state())
     }
 
     pub fn elapsed(&self) -> f64 {
-        self.backend.elapsed()
+        self.backend
+            .as_ref()
+            .map_or(0.0, |backend| backend.elapsed())
     }
 
     pub fn level(&self) -> Live<f32> {
-        self.backend.level()
+        self.backend
+            .as_ref()
+            .map_or_else(|| self.idle_level.clone(), |backend| backend.level())
     }
 
     pub fn peaks(&self) -> &Peaks {
-        self.backend.peaks()
+        self.backend
+            .as_ref()
+            .map_or(&self.idle_peaks, |backend| backend.peaks())
     }
 
     /// Read the live values once per `poll`: advances the level-derived peak trace and returns
     /// the elapsed seconds for the timecode.
     pub fn poll(&self) -> f64 {
-        let _ = self.backend.level();
-        self.backend.elapsed()
+        let _ = self.level();
+        self.elapsed()
     }
 }
 
@@ -408,25 +431,17 @@ impl RecorderBackend {
         self.target = None;
     }
 
-    /// Terminal failure: discard the partial and report `state`.
-    fn fail(&mut self, state: CaptureState, error: CaptureError) -> CaptureError {
+    /// Terminal failure: discard the partial and report the typed cause.
+    fn fail(&mut self, error: CaptureError) -> CaptureError {
         if let Some(recorder) = self.recorder.take() {
             recorder.cancel();
         }
         self.discard_part();
-        self.state = state;
+        self.state = match &error {
+            CaptureError::Interrupted(reason) => CaptureState::Interrupted(reason.clone()),
+            _ => CaptureState::Failed(error.clone()),
+        };
         error
-    }
-
-    fn map_failure(message: String) -> CaptureError {
-        let lower = message.to_ascii_lowercase();
-        if lower.contains("denied") {
-            CaptureError::Denied
-        } else if lower.contains("restricted") {
-            CaptureError::Restricted
-        } else {
-            CaptureError::Failed(message)
-        }
     }
 
     /// The rate to ask for: the picked device's native rate when it is known, otherwise the
@@ -450,7 +465,7 @@ impl RecorderBackend {
                 CaptureState::Recording
             }
             RecorderState::Interrupted(reason) => CaptureState::Interrupted(reason),
-            RecorderState::Failed(reason) => CaptureState::Failed(reason),
+            RecorderState::Failed(reason) => CaptureState::Failed(CaptureError::Failed(reason)),
             // Future recorder phases read as idle until U15 reviews this mapping.
             _ => CaptureState::Idle,
         }
@@ -470,6 +485,10 @@ impl Backend for RecorderBackend {
         Recorder::request_permission(callback);
     }
 
+    fn uses_runtime_clock(&self) -> bool {
+        rune::is_headless()
+    }
+
     fn start(&mut self, config: &CaptureConfig) -> Result<(), CaptureError> {
         // A new attempt supersedes anything in flight; never leave a stale recorder behind.
         if self.recorder.is_some() {
@@ -480,29 +499,17 @@ impl Backend for RecorderBackend {
         //    gate records silence with no error.
         match Recorder::permission() {
             MicPermission::Denied => {
-                return Err(self.fail(
-                    CaptureState::Failed(copy::MIC_DENIED.to_string()),
-                    CaptureError::Denied,
-                ));
+                return Err(self.fail(CaptureError::Denied));
             }
             MicPermission::Restricted => {
-                return Err(self.fail(
-                    CaptureState::Failed(CaptureError::Restricted.to_string()),
-                    CaptureError::Restricted,
-                ));
+                return Err(self.fail(CaptureError::Restricted));
             }
             MicPermission::Granted | MicPermission::Undetermined => {}
         }
 
         // 2. Channel modes this backend cannot honour fail before any file exists.
         let Some(channels) = config.channels.recorder_channels() else {
-            return Err(self.fail(
-                CaptureState::Failed(format!(
-                    "The {} channel mode needs the alternative capture backend.",
-                    config.channels
-                )),
-                CaptureError::Unsupported(config.channels),
-            ));
+            return Err(self.fail(CaptureError::Unsupported(config.channels)));
         };
 
         // 3. Store paths: `.part/` is readied (stale recording removed) and the final take path
@@ -546,18 +553,8 @@ impl Backend for RecorderBackend {
         };
         // Permission can be answered and the device opened inside `start`; a refusal is final.
         match recorder.state() {
-            RecorderState::Failed(message) => {
-                let error = Self::map_failure(message);
-                let state = match error {
-                    CaptureError::Denied => CaptureState::Failed(copy::MIC_DENIED.to_string()),
-                    _ => CaptureState::Failed(error.to_string()),
-                };
-                Err(self.fail(state, error))
-            }
-            RecorderState::Interrupted(reason) => Err(self.fail(
-                CaptureState::Interrupted(reason.clone()),
-                CaptureError::Interrupted(reason),
-            )),
+            RecorderState::Failed(message) => Err(self.fail(CaptureError::Failed(message))),
+            RecorderState::Interrupted(reason) => Err(self.fail(CaptureError::Interrupted(reason))),
             _ => Ok(()),
         }
     }
@@ -570,31 +567,19 @@ impl Backend for RecorderBackend {
         // An interruption keeps what was captured on disk, but the product discards the partial
         // and leaves the prior takes alone.
         if let RecorderState::Interrupted(reason) = recorder.state() {
-            return Err(self.fail(
-                CaptureState::Interrupted(reason.clone()),
-                CaptureError::Interrupted(reason),
-            ));
+            return Err(self.fail(CaptureError::Interrupted(reason)));
         }
 
         self.state = CaptureState::Finishing;
         let recording = match recorder.stop() {
             Ok(recording) => recording,
             Err(message) => {
-                let error = if message == "not recording" {
-                    CaptureError::NotRecording
-                } else {
-                    Self::map_failure(message)
-                };
-                let state = CaptureState::Failed(error.to_string());
-                return Err(self.fail(state, error));
+                return Err(self.fail(CaptureError::Failed(message)));
             }
         };
 
         let Some(target) = self.target.clone() else {
-            return Err(self.fail(
-                CaptureState::Failed("the take had no destination".to_string()),
-                CaptureError::Io("the take had no destination".to_string()),
-            ));
+            return Err(self.fail(CaptureError::Io("the take had no destination".to_string())));
         };
 
         // 5. Rename before measuring: `Recorder` may have written `.wav` (fake/headless) or
@@ -604,17 +589,11 @@ impl Backend for RecorderBackend {
                 && let Err(error) = std::fs::create_dir_all(parent)
             {
                 let message = format!("{}: {error}", parent.display());
-                return Err(self.fail(
-                    CaptureState::Failed(message.clone()),
-                    CaptureError::Io(message),
-                ));
+                return Err(self.fail(CaptureError::Io(message)));
             }
             if let Err(error) = std::fs::rename(&recording.path, &target) {
                 let message = format!("{}: {error}", target.display());
-                return Err(self.fail(
-                    CaptureState::Failed(message.clone()),
-                    CaptureError::Io(message),
-                ));
+                return Err(self.fail(CaptureError::Io(message)));
             }
         }
 
@@ -625,10 +604,7 @@ impl Backend for RecorderBackend {
             Err(error) => {
                 let _ = std::fs::remove_file(&target);
                 let message = error.to_string();
-                return Err(self.fail(
-                    CaptureState::Failed(message.clone()),
-                    CaptureError::Io(message),
-                ));
+                return Err(self.fail(CaptureError::Io(message)));
             }
         };
         // The sidecar is a derived cache: a write failure must not throw away good audio.

@@ -71,6 +71,9 @@ fn is_undo(ev: &KeyEvent) -> bool {
 
 /// `App::on_key_capture`: sheet chord undo and bare keys, before anything with focus sees them.
 pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.library.archive_write.is_some() {
+        return true;
+    }
     // Other text fields own their own history, and ⌘Z cancels a composition before undoing.
     if is_undo(ev)
         && tx.focused() == Some("lyrics")

@@ -11,7 +11,7 @@
 
 use std::ops::ControlFlow;
 
-use rune::{El, col, el, row, task, text};
+use rune::{El, Tx, col, el, row, task, text};
 use rune_kit::shell::PaneState;
 use rune_kit::{Button, ButtonVariant, Callout, ControlSize, Dialog, Kit, Popover, Toast};
 
@@ -285,7 +285,7 @@ impl Overlays {
                 Button::new(key.accept_label())
                     .variant(ButtonVariant::Danger)
                     .control_size(ControlSize::Small)
-                    .on_press(move |s: &mut AppState| accept(s, key))
+                    .on_press_tx(move |s: &mut AppState, tx| accept(s, tx, key))
                     .build(k)
                     .key(format!("{}-accept", key.key())),
             );
@@ -348,6 +348,16 @@ pub fn scene_export_saved(s: &mut AppState) {
 /// The frame's overlay layer, for `rune_kit::root(body, layer)`.
 pub fn layer(s: &AppState, k: &Kit) -> Vec<El> {
     let mut layer = Vec::new();
+    if s.library.archive_write.is_some() {
+        // Keep the draft visible but stop interaction until its archived snapshot is committed.
+        Dialog::new("archive-progress", crate::copy::ARCHIVING_SONG)
+            .open(true)
+            .fit()
+            .width(360.0)
+            .click_outside(false)
+            .build(k, &mut layer);
+        return layer;
+    }
     let overlays = &s.overlays;
     if let Some(key) = overlays.open {
         if key.is_confirm() {
@@ -430,11 +440,11 @@ fn body(s: &AppState, k: &Kit, key: OverlayKey) -> El {
 /// The effect belongs to the unit that raised the dialog — U09 archives a song, U13 deletes a
 /// section — so this closes it and leaves one match arm for that unit to fill; the dialog
 /// plumbing (labels, footer, focus, Escape) is not duplicated.
-pub fn accept(s: &mut AppState, key: OverlayKey) {
+pub fn accept(s: &mut AppState, tx: &mut Tx, key: OverlayKey) {
     s.overlays.close();
     match key {
         OverlayKey::ConfirmArchive => {
-            crate::ui::library::archive_pending(s);
+            crate::ui::library::archive_pending(s, tx);
         }
         OverlayKey::ConfirmDeleteSection => {
             crate::ui::details::delete_pending_section(s);

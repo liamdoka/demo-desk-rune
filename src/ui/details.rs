@@ -364,8 +364,8 @@ pub fn request_delete_section(s: &mut AppState) -> bool {
 
 /// Run the confirmed delete. Returns whether a section was removed.
 ///
-/// `overlays::accept` has no `Tx`; the deletion lands in the document and the next flush writes
-/// it. The domain refuses the last section, so a stale confirm cannot empty the document.
+/// The deletion lands in the document and the next flush writes it. The domain refuses the last
+/// section, so a stale confirm cannot empty the document.
 pub fn delete_pending_section(s: &mut AppState) -> bool {
     let Some(id) = s.details.pending_delete.take() else {
         return false;

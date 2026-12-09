@@ -24,6 +24,9 @@ Visible differences from the shipped SwiftUI app (M9 + M10), and why. Every entr
    a failure shows a dismissible callout even when Song Details is closed. (U08/U13, #37)
 10. **One process owns the songs directory.** A forced second launch brings the first forward,
    protecting in-flight takes and song edits from a second writer. (U03, #57)
+11. **Native capture reports writer failures immediately.** Encoder failures and a full audio
+   buffer end the take with a specific callout. Any retained recording data is moved to
+   `Songs/_recovery/`, outside the launch sweep; it is not inserted as a take. (U05/U12, #45)
 
 ## Pending deliberate fixes
 

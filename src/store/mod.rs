@@ -224,6 +224,15 @@ impl Store {
         Ok(path)
     }
 
+    /// Reserve a unique recovery destination outside any song folder so launch cleanup,
+    /// archive expiry and a retry cannot remove audio retained after a writer failure.
+    #[cfg(all(feature = "native-capture", target_os = "macos"))]
+    pub fn prepare_capture_recovery(&self, id: SongId) -> Result<PathBuf, StoreError> {
+        let dir = self.root.join("_recovery");
+        write::ensure_dir(&dir)?;
+        Ok(dir.join(format!("{id}-{}.m4a", uuid::Uuid::new_v4())))
+    }
+
     // --- read -------------------------------------------------------------
 
     /// Sidebar rows only: read-only, tolerant, newest first. Blocking; run it on a worker.

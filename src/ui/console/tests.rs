@@ -5,7 +5,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use rune::{El, Env, Live, MicPermission, Runtime};
 use uuid::Uuid;
@@ -507,6 +509,8 @@ struct TestBackend {
     level: Live<f32>,
     peaks: Peaks,
     permission: MicPermission,
+    start_gate: Option<Receiver<()>>,
+    stop_gate: Option<Receiver<()>>,
 }
 
 impl TestBackend {
@@ -524,6 +528,8 @@ impl TestBackend {
                 level: Live::new(0.4),
                 peaks: Peaks::default(),
                 permission: MicPermission::Granted,
+                start_gate: None,
+                stop_gate: None,
             },
             shared,
         )
@@ -544,6 +550,10 @@ impl Backend for TestBackend {
     }
 
     fn start(&mut self, _config: &CaptureConfig) -> Result<(), CaptureError> {
+        if let Some(gate) = self.start_gate.take() {
+            gate.recv_timeout(Duration::from_secs(2))
+                .expect("test releases start");
+        }
         let mut shared = self.shared.lock().unwrap();
         if let Some(parent) = shared.part.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -555,6 +565,10 @@ impl Backend for TestBackend {
     }
 
     fn stop(&mut self) -> Result<crate::audio::capture::CapturedFile, CaptureError> {
+        if let Some(gate) = self.stop_gate.take() {
+            gate.recv_timeout(Duration::from_secs(2))
+                .expect("test releases stop");
+        }
         let mut shared = self.shared.lock().unwrap();
         if let Some(parent) = shared.target.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -562,7 +576,10 @@ impl Backend for TestBackend {
         std::fs::rename(&shared.part, &shared.target)
             .map_err(|error| CaptureError::Io(error.to_string()))?;
         shared.started = false;
-        Ok(captured(2.0))
+        Ok(crate::audio::capture::CapturedFile {
+            part: shared.target.clone(),
+            ..captured(2.0)
+        })
     }
 
     fn cancel(&mut self) {
@@ -594,6 +611,106 @@ impl Backend for TestBackend {
 
     fn peaks(&self) -> &Peaks {
         &self.peaks
+    }
+}
+
+#[test]
+fn real_record_key_paints_starting_while_backend_start_is_blocked() {
+    let root = TempRoot::new("capture-slow-start");
+    let song = song_in(&root);
+    let mut state = app_with(song, &root);
+    let (release, gate) = mpsc::channel();
+    let (mut backend, _) =
+        TestBackend::new(root.path().join("take.part"), root.path().join("take.m4a"));
+    backend.start_gate = Some(gate);
+    state.audio.capture.set_backend(Box::new(backend));
+    state.console.capture_jobs.async_in_test = true;
+    let mut rt = render(state);
+
+    let started_start = Instant::now();
+    rt.click("record-key");
+    rt.frame(0.0);
+    assert!(
+        started_start.elapsed() < Duration::from_millis(250),
+        "the Start frame waited for the backend"
+    );
+    assert!(
+        rt.find("console-starting").is_some(),
+        "Starting paints before the worker returns"
+    );
+    assert!(matches!(rt.state.console.capture, Capture::Starting { .. }));
+
+    release.send(()).unwrap();
+    wait_for_capture(&mut rt, |s| s.console.capture.is_recording());
+    cancel_recording(&mut rt.state);
+    wait_for_capture(&mut rt, |s| s.audio.capture.available());
+    assert_eq!(rt.state.console.capture, Capture::Armed);
+}
+
+#[test]
+fn real_record_key_paints_finishing_while_finalization_is_blocked() {
+    for cancel in [false, true] {
+        let root = TempRoot::new("capture-slow-stop");
+        let song = song_in(&root);
+        let owner = song.id;
+        let mut state = app_with(song, &root);
+        let target = root.path().join("take.m4a");
+        let (release, gate) = mpsc::channel();
+        let (mut backend, _) = TestBackend::new(root.path().join("take.part"), target.clone());
+        backend.stop_gate = Some(gate);
+        state.audio.capture.set_backend(Box::new(backend));
+        state.console.capture_jobs.async_in_test = true;
+        let mut rt = render(state);
+
+        rt.click("record-key");
+        wait_for_capture(&mut rt, |s| s.console.capture.is_recording());
+        rt.frame(0.0);
+        let started_stop = Instant::now();
+        rt.click("record-key");
+        rt.frame(0.0);
+        // The gated backend needs the full two seconds. A frame budget is 17 ms; 250 ms leaves
+        // room for a cold debug render while still proving the frame never waits for finalise.
+        assert!(
+            started_stop.elapsed() < Duration::from_millis(250),
+            "the Stop frame waited for the backend"
+        );
+        assert!(
+            rt.find("console-finishing").is_some(),
+            "Finishing paints before the worker returns"
+        );
+        assert!(
+            matches!(&rt.state.console.capture, Capture::Finishing { plan, .. } if plan.song == owner)
+        );
+
+        if cancel {
+            rt.click("record-cancel");
+            assert_eq!(rt.state.console.capture, Capture::Armed);
+            // Retrying before the same backend is back must not reuse the output path.
+            rt.click("record-key");
+            assert_eq!(rt.state.console.capture, Capture::Armed);
+        }
+        release.send(()).unwrap();
+        wait_for_capture(&mut rt, |s| s.audio.capture.available());
+        let take_count = rt.state.doc.song.as_ref().unwrap().takes.len();
+        if cancel {
+            assert_eq!(take_count, 2);
+            assert_eq!(rt.state.console.capture, Capture::Armed);
+            assert!(!target.exists(), "a late canceled take must be removed");
+        } else {
+            assert_eq!(take_count, 3);
+            assert!(rt.state.console.reviewing().is_some());
+            assert!(target.is_file());
+        }
+    }
+}
+
+fn wait_for_capture(rt: &mut Runtime<AppState>, ready: impl Fn(&AppState) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !ready(&rt.state) {
+        rt.update_if(|s, tx| super::app_poll(s, 0.0, tx));
+        rt.frame(0.0);
+        assert!(Instant::now() < deadline, "capture task did not finish");
+        std::thread::yield_now();
     }
 }
 
@@ -919,8 +1036,21 @@ fn app_errors_map_to_the_shipped_callouts() {
     let (interrupted_error, warning) = app_error(&CaptureError::Interrupted("unplugged".into()));
     assert_eq!(interrupted_error.kind, ErrorKind::MicInUse);
     assert!(warning);
-    let (disk, _) = app_error(&CaptureError::Failed("the disk is full".into()));
+    let (disk, _) = app_error(&CaptureError::Write {
+        kind: crate::audio::capture::WriteFailure::DiskFull,
+        detail: "OSStatus -34".into(),
+    });
     assert_eq!(disk.kind, ErrorKind::DiskFull);
+    let (encode, _) = app_error(&CaptureError::Write {
+        kind: crate::audio::capture::WriteFailure::Encode,
+        detail: "OSStatus -1".into(),
+    });
+    assert_eq!(encode.kind, ErrorKind::CaptureEncode);
+    let (overflow, _) = app_error(&CaptureError::Write {
+        kind: crate::audio::capture::WriteFailure::Overflow,
+        detail: "buffer full".into(),
+    });
+    assert_eq!(overflow.kind, ErrorKind::CaptureOverflow);
     let (busy, _) = app_error(&CaptureError::Failed("device is in use".into()));
     assert_eq!(busy.kind, ErrorKind::MicInUse);
 }

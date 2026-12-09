@@ -1,9 +1,8 @@
 //! Autosave machine. U10 owns this.
 //!
-//! Explicit states, a one-second debounce on the frame clock, latest-wins writes fenced by an
-//! attempt number, and the flush points the orchestrator wires. No filesystem work runs in a
-//! handler, `view` or `poll`: a dirty document is handed to a worker through
-//! the sheet's document queue and lands through [`rune::AppHandle::update_if`].
+//! Explicit states, a one-second debounce on the frame clock, and completions fenced by an
+//! attempt number. A dirty document is handed to a worker through the sheet's document queue
+//! and lands through [`rune::AppHandle::update_if`].
 //!
 //! ```text
 //! edit ──▶ Dirty { since, attempt } ──(poll: clock ≥ since + 1 s)──▶ Writing { attempt }
@@ -11,16 +10,15 @@
 //!                                       update_if(attempt) ────────────┘
 //! ```
 //!
-//! **Latest wins.** `Writing` gates a second spawn, so at most one write is in flight. An edit
-//! while it runs moves the machine to `Dirty` with a higher attempt; the stale write's landing
-//! finds `Writing { other }` and changes nothing, so it cannot clear the newer dirty flag. The
-//! next `poll` (the landing always triggers one) writes the newer snapshot.
+//! An edit while a write is queued moves the machine to `Dirty` with a higher attempt. Only the
+//! completion of the current attempt can clear the machine, so a late completion cannot clear a
+//! newer dirty flag.
 //!
-//! **Ordering.** Writes serialise on [`SheetDoc::write_lock`](crate::ui::sheet::SheetDoc), so the
-//! blocking flush at close/quit waits out an in-flight write instead of being overtaken by it.
+//! The document queue writes snapshots in order, including snapshots of songs no longer open.
+//! The blocking lifecycle flush waits at the tail of that same queue.
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use rune::{CloseResponse, Tx, WakeKey};
@@ -96,13 +94,15 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
         return false;
     }
     tx.cancel_wake(WAKE);
-    start_write(s, attempt, Some(tx));
+    start_write(s, attempt, tx);
     true
 }
 
 /// Writes any dirty document now. Wire it to: field blur, song switch, section add/rename/delete
 /// (before the mutation), ⌘S, and a `Tx`-carrying close request.
 pub fn flush(s: &mut AppState, tx: &mut Tx) {
+    // A take can have just stopped, before the console's next poll marks the document dirty.
+    crate::ui::console::flush_pending(s, tx);
     if sheet::refresh(s) {
         mark_dirty(s, tx);
     }
@@ -111,7 +111,7 @@ pub fn flush(s: &mut AppState, tx: &mut Tx) {
         return;
     };
     tx.cancel_wake(WAKE);
-    start_write(s, attempt, Some(tx));
+    start_write(s, attempt, tx);
 }
 
 /// Writes the current document synchronously, for lifecycle hooks where the process may exit
@@ -119,27 +119,45 @@ pub fn flush(s: &mut AppState, tx: &mut Tx) {
 /// [`on_quit`], which are those hooks).
 ///
 /// It always writes a loaded song — even one the machine thinks is clean — so quit cannot lose a
-/// change that never reached `on_input_change`. The write serialises on the document's lock, so an
-/// in-flight worker finishes first and cannot overwrite this newer snapshot.
+/// change that never reached `on_input_change`. With an empty sheet it still drains the queue:
+/// there may be an outgoing song's write or archive waiting to reach disk.
 pub fn flush_blocking(s: &mut AppState) {
     sheet::refresh(s);
-    let Some(song) = s.doc.song.clone() else {
-        return;
+    let snapshot = s.doc.song.clone().map(|song| {
+        let archive = s.library.archive_receipt(song.id);
+        (sheet::store(s), song, archive)
+    });
+    let write = move || {
+        let (store, song, archive) = snapshot?;
+        write_snapshot(store, song, archive)
     };
-    let Some(store) = sheet::store(s) else {
-        s.error = Some(AppError {
-            kind: ErrorKind::Store,
-            detail: "no application support folder".to_string(),
-        });
+    let outcome = if s.doc.worker.is_some() {
+        let (done, result) = mpsc::sync_channel(1);
+        if let Err(work) = s.doc.enqueue(move || {
+            let _ = done.send(write());
+        }) {
+            work();
+        }
+        match result.recv() {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                s.save = SaveMachine::Idle;
+                s.error = Some(AppError {
+                    kind: ErrorKind::Store,
+                    detail: format!("Document worker stopped before flushing: {error}"),
+                });
+                return;
+            }
+        }
+    } else {
+        write()
+    };
+    let Some(outcome) = outcome else {
         return;
     };
     s.doc.next_attempt = s.doc.next_attempt.wrapping_add(1);
     let attempt = s.doc.next_attempt;
     s.save = SaveMachine::Writing { attempt };
-    let lock = s.doc.write_lock.clone();
-    let newest = s.doc.newest.clone();
-    newest.store(attempt, Ordering::SeqCst);
-    let outcome = write(&store, &song, &lock, &newest, attempt);
     land(s, attempt, outcome, None);
 }
 
@@ -201,74 +219,67 @@ fn remember_selection(s: &AppState) {
 /// The production app always has a handle — it is injected in `main` — so handlers never touch
 /// the disk. A headless runtime without one (unit tests, scenes) runs the same write inline so the
 /// machine still settles.
-fn start_write(s: &mut AppState, attempt: u64, tx: Option<&mut Tx>) {
+fn start_write(s: &mut AppState, attempt: u64, tx: &mut Tx) {
     let Some(song) = s.doc.song.clone() else {
         s.save = SaveMachine::Idle;
         return;
     };
-    let Some(store) = sheet::store(s) else {
+    let store = sheet::store(s);
+    if store.is_none() {
         s.save = SaveMachine::Idle;
-        s.error = Some(AppError {
-            kind: ErrorKind::Store,
-            detail: "no application support folder".to_string(),
-        });
+        report_failure(s, StoreError::NoDataDir, Some(tx));
         return;
-    };
-    let lock = s.doc.write_lock.clone();
-    let newest = s.doc.newest.clone();
-    newest.store(attempt, Ordering::SeqCst);
+    }
     s.save = SaveMachine::Writing { attempt };
 
+    let archive = s.library.archive_receipt(song.id);
+    let write = move || write_snapshot(store, song, archive);
     let Some(handle) = s.handle.clone() else {
-        let outcome = write(&store, &song, &lock, &newest, attempt);
-        land(s, attempt, outcome, tx);
+        if let Some(outcome) = write() {
+            land(s, attempt, outcome, Some(tx));
+        }
         return;
     };
 
-    // A refused thread is not a lost write: fall back to the same work inline.
-    let fallback = (store.clone(), song.clone(), lock.clone(), newest.clone());
-    let queued = s.doc.enqueue(move || {
-        let outcome = write(&store, &song, &lock, &newest, attempt);
-        handle.update_if(move |s, tx| land(s, attempt, outcome, Some(tx)));
-    });
-    if !queued {
-        let (store, song, lock, newest) = fallback;
-        let outcome = write(&store, &song, &lock, &newest, attempt);
-        land(s, attempt, outcome, tx);
+    if let Err(work) = s.doc.enqueue(move || {
+        if let Some(outcome) = write() {
+            handle.update_if(move |s, tx| land(s, attempt, outcome, Some(tx)));
+        }
+    }) {
+        work();
     }
 }
 
-/// One document write, serialised on the document's lock.
-///
-/// A snapshot older than [`SheetDoc::newest`](crate::ui::sheet::SheetDoc) is skipped, so a blocking
-/// flush at quit that got the lock first is never overwritten by a queued worker.
-fn write(
-    store: &Store,
-    song: &Song,
-    lock: &Mutex<()>,
-    newest: &AtomicU64,
-    attempt: u64,
-) -> Result<(), StoreError> {
-    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if newest.load(Ordering::SeqCst) != attempt {
-        return Ok(());
+/// A save queued behind an archive is still needed if the archive fails. On success it must
+/// never replace the archived snapshot with a draft whose `archived_at` is unset.
+fn write_snapshot(
+    store: Option<Store>,
+    song: Song,
+    archive: Option<Arc<AtomicBool>>,
+) -> Option<Result<(), StoreError>> {
+    if archive.is_some_and(|receipt| receipt.load(Ordering::Acquire)) {
+        return None;
     }
-    store.save(song)
+    Some(
+        store
+            .ok_or(StoreError::NoDataDir)
+            .and_then(|store| store.save(&song)),
+    )
 }
 
-/// Lands a finished write. A stale attempt (a newer edit owns the machine) changes nothing.
+/// Lands a finished write. Stale completions can report failures without changing save state.
 fn land(
     s: &mut AppState,
     attempt: u64,
     outcome: Result<(), StoreError>,
     tx: Option<&mut Tx>,
 ) -> bool {
-    if !matches!(s.save, SaveMachine::Writing { attempt: current } if current == attempt) {
-        return false;
+    let current = matches!(s.save, SaveMachine::Writing { attempt: current } if current == attempt);
+    if current {
+        s.save = SaveMachine::Idle;
     }
-    s.save = SaveMachine::Idle;
     match outcome {
-        Ok(()) => {
+        Ok(()) if current => {
             s.doc.writes = s.doc.writes.wrapping_add(1);
             if s.error
                 .as_ref()
@@ -278,56 +289,30 @@ fn land(
             }
             true
         }
+        Ok(()) => false,
         Err(error) => {
-            s.error = Some(AppError {
-                kind: ErrorKind::Store,
-                detail: error.to_string(),
-            });
-            // The banner is `role="alert"` already; the live region also covers a save that fails
-            // while the sheet has focus and the banner is off screen.
-            if let Some(tx) = tx {
-                tx.announce(
-                    crate::copy::ANNOUNCE_SAVE_FAILED,
-                    rune::LiveRegion::Assertive,
-                );
-            }
+            report_failure(s, error, tx);
             true
         }
+    }
+}
+
+pub(crate) fn report_failure(s: &mut AppState, error: impl std::fmt::Display, tx: Option<&mut Tx>) {
+    s.error = Some(AppError {
+        kind: ErrorKind::Store,
+        detail: error.to_string(),
+    });
+    if let Some(tx) = tx {
+        tx.announce(
+            crate::copy::ANNOUNCE_SAVE_FAILED,
+            rune::LiveRegion::Assertive,
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::fixtures;
-    use crate::testsupport::TempRoot;
-
-    #[test]
-    fn a_superseded_snapshot_is_never_written() {
-        let root = TempRoot::new("save-skip");
-        let store = Store::with_root(root.path().join("Songs"));
-        let song = fixtures::empty_song();
-        let lock = Mutex::new(());
-        let newest = AtomicU64::new(2);
-
-        match write(&store, &song, &lock, &newest, 1) {
-            Ok(()) => {}
-            Err(error) => panic!("skip should not fail: {error}"),
-        }
-        assert!(
-            !store.song_file(song.id).exists(),
-            "an older snapshot must not land after a newer flush"
-        );
-
-        match write(&store, &song, &lock, &newest, 2) {
-            Ok(()) => {}
-            Err(error) => panic!("write: {error}"),
-        }
-        assert!(
-            store.song_file(song.id).exists(),
-            "the newest snapshot lands"
-        );
-    }
 
     #[test]
     fn save_machine_defaults_to_idle_and_reports_its_attempt() {

@@ -114,6 +114,9 @@ pub fn toggle_playback(s: &mut AppState, _tx: &mut Tx) {
 
 /// [`toggle_playback`] without a `Tx`, for the key map and tests.
 pub(crate) fn toggle_transport(s: &mut AppState) {
+    if s.console.capture.attempt().is_some() {
+        return;
+    }
     if s.audio.playback.is_active() {
         s.audio.playback.toggle();
         return;
@@ -147,6 +150,9 @@ pub fn stop_playback(s: &mut AppState, _tx: &mut Tx) {
 }
 
 pub fn add_chord(s: &mut AppState, tx: &mut Tx) {
+    if s.library.archive_write.is_some() {
+        return;
+    }
     to_workspace(s);
     crate::ui::chords::add_chord(s, tx);
 }
@@ -156,6 +162,9 @@ pub fn open_settings(s: &mut AppState, _tx: &mut Tx) {
 }
 
 pub fn song_details(s: &mut AppState, _tx: &mut Tx) {
+    if s.library.archive_write.is_some() {
+        return;
+    }
     to_workspace(s);
     crate::ui::details::open(s);
 }

@@ -92,7 +92,10 @@ mod tests {
         assert_ne!(other, owner);
 
         rt.click("record-key");
-        rt.frame(0.0);
+        // Starting runs on the capture worker so the frame paints immediately.
+        wait_for(&mut rt, "recording after start", |s| {
+            s.console.capture.is_recording()
+        });
         let Capture::Recording { plan, .. } = &rt.state.console.capture else {
             panic!("expected recording, got {:?}", rt.state.console.capture);
         };
@@ -119,13 +122,26 @@ mod tests {
         );
 
         rt.click("record-key");
-        assert!(
-            matches!(rt.state.console.capture, Capture::Review(_)),
-            "expected review after stopping, got {:?}",
-            rt.state.console.capture
-        );
+        // Finalise runs on the capture worker; wait for it so the take row exists before the
+        // one-second debounce can save it.
+        wait_for(&mut rt, "review after stopping", |s| {
+            matches!(s.console.capture, Capture::Review(_))
+        });
         // Navigate before the one-second debounce can write the newly finished row.
+        let (release_read, wait) = std::sync::mpsc::channel::<()>();
+        assert!(
+            rt.state
+                .doc
+                .enqueue(move || {
+                    let _ = wait.recv_timeout(Duration::from_secs(5));
+                })
+                .is_ok()
+        );
         rt.click(&format!("song-{other}"));
+        // The UI thread has requested the next song, but its load has not yet landed.
+        rt.click("record-key");
+        assert!(matches!(rt.state.console.capture, Capture::Review(_)));
+        drop(release_read);
         wait_for(&mut rt, "switch to the other song", |s| {
             s.doc.song_id() == Some(other)
         });
@@ -165,7 +181,7 @@ mod tests {
         assert!(rt.state.doc.song_id().is_some());
 
         // Hold the outgoing song open with a pending load that cannot land between clicks.
-        rt.update(|s, _| s.doc.loading = true);
+        rt.update(|s, _| s.doc.pending_song = s.doc.song_id());
         rt.click("record-key");
         assert_eq!(
             rt.state.console.capture,
@@ -385,11 +401,9 @@ mod tests {
             rt.state.library.songs.first().map(|row| row.name.as_str()),
             Some("Half Light")
         );
-        assert_eq!(
-            store.load(id).ok().map(|song| song.name),
-            Some("Half Light".to_string()),
-            "the rename reached the store"
-        );
+        let renamed = store.load(id).expect("renamed song");
+        assert_eq!(renamed.name, "Half Light", "the rename reached the store");
+        assert_eq!(renamed.takes.len(), 2, "the rename kept both take rows");
 
         let export = root.path().join("Half Light.txt");
         // Export is a File command in the toolbar's overflow, not a button beside Add Chord.
