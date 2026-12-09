@@ -121,6 +121,9 @@ fn rail(s: &AppState, k: &Kit) -> El {
 
     col()
         .key("settings-rail")
+        .role("radiogroup")
+        .label("Settings pages")
+        .focus_group()
         .w(RAIL_W)
         .h_full()
         .fill(k.c.bg_deep)
@@ -149,8 +152,11 @@ fn rail_item(s: &AppState, k: &Kit, tab: SettingsTab) -> El {
         })
         .hover_fill(k.c.hover)
         .press_fill(k.c.pressed)
-        .role("button")
+        .role("radio")
         .label(tab.title())
+        .checked(selected)
+        // The group's roving focus enters on the selected page, as a tablist/radiogroup does.
+        .focus_selected(selected)
         .focusable(true)
         .press_on_return()
         .focus_ring(2.0, 0.0, k.c.border_focus)
@@ -231,7 +237,9 @@ fn description(tab: SettingsTab) -> &'static str {
         SettingsTab::Recording => {
             "Defaults for the next take. The input device lives in the console's Input & Mix."
         }
-        SettingsTab::Shortcuts => "Every command and its key, as the menus bind them.",
+        SettingsTab::Shortcuts => {
+            "Every menu command and its key, plus the bare keys the window handles."
+        }
         SettingsTab::About => "Version, build and where your songs live.",
     }
 }
@@ -299,7 +307,14 @@ fn appearance(s: &AppState, k: &Kit) -> El {
 fn theme_grid(s: &AppState, k: &Kit) -> El {
     const COLUMNS: usize = 3;
     let count = crate::schemes::SCHEMES.len();
-    let mut grid = col().key("settings-themes").w_full().py(16.0).gap(10.0);
+    let mut grid = col()
+        .key("settings-themes")
+        .role("radiogroup")
+        .label("Theme")
+        .focus_group()
+        .w_full()
+        .py(16.0)
+        .gap(10.0);
     let mut start = 0;
     while start < count {
         let end = (start + COLUMNS).min(count);
@@ -359,8 +374,10 @@ fn theme_card(s: &AppState, k: &Kit, index: usize) -> El {
             },
         )
         .hover_fill(k.c.hover)
-        .role("button")
+        .role("radio")
         .label(format!("{} theme", scheme.name))
+        .checked(selected)
+        .focus_selected(selected)
         .focusable(true)
         .press_on_return()
         .focus_ring(2.0, 0.0, k.c.border_focus)
@@ -511,57 +528,86 @@ fn recording(s: &AppState, k: &Kit) -> El {
     )
 }
 
+/// The shortcut page is the menu map, not a copy of it: groups and rows are generated from
+/// [`crate::menus::COMMANDS`] so a new menu item appears here automatically. Bare keys never
+/// live in the menu, so they get a section of their own from [`crate::keys::BARE_KEYS`].
 fn shortcuts(k: &Kit) -> El {
-    col()
-        .w_full()
-        .gap(28.0)
-        .child(section(
-            k,
-            "Song",
-            shortcut_rows(
-                k,
-                &[
-                    ("New song", &["⌘", "N"]),
-                    ("Save", &["⌘", "S"]),
-                    ("Export lyrics", &["⌘", "E"]),
-                    ("Add chord", &["⌘", "K"]),
-                    ("Song details", &["⌘", "I"]),
-                    ("Record", &["⌘", "R"]),
-                ],
-            ),
-        ))
-        .child(section(
-            k,
-            "View",
-            shortcut_rows(
-                k,
-                &[
-                    ("Search songs", &["⌘", "F"]),
-                    ("Focus mode", &["⇧", "⌘", "F"]),
-                    ("Settings", &["⌘", ","]),
-                ],
-            ),
-        ))
+    let mut page = col().key("settings-shortcuts").w_full().gap(28.0);
+    for (heading, commands) in shortcut_groups() {
+        page = page.child(section(k, heading, shortcut_rows(k, &commands)));
+    }
+    page.child(section(k, "Other keys", bare_key_rows(k)))
 }
 
-fn shortcut_rows(k: &Kit, rows: &[(&'static str, &'static [&'static str])]) -> Vec<El> {
-    let last = rows.len().saturating_sub(1);
-    rows.iter()
+/// [`crate::menus::COMMANDS`] grouped by the menu each item lives in, in first-appearance order.
+/// `None` is the application menu, which the page names "App" (macOS puts Settings… there).
+fn shortcut_groups() -> Vec<(&'static str, Vec<&'static crate::menus::Command>)> {
+    let mut groups: Vec<(&'static str, Vec<&'static crate::menus::Command>)> = Vec::new();
+    for command in crate::menus::COMMANDS {
+        let heading = command.menu.unwrap_or("App");
+        match groups.iter_mut().find(|(name, _)| *name == heading) {
+            Some((_, commands)) => commands.push(command),
+            None => groups.push((heading, vec![command])),
+        }
+    }
+    groups
+}
+
+fn shortcut_rows(k: &Kit, commands: &[&crate::menus::Command]) -> Vec<El> {
+    let last = commands.len().saturating_sub(1);
+    commands
+        .iter()
         .enumerate()
-        .map(|(index, (label, caps))| {
-            row()
-                .w_full()
-                .py(12.0)
-                .justify_between()
-                .center_y()
-                .border_sides(
-                    [0.0, 0.0, if index == last { 0.0 } else { 0.5 }, 0.0],
-                    k.c.border_base,
-                )
-                .child(text(*label).font(type_::ROW_TITLE).color(k.c.text_base))
-                .child(Keybind::new(caps).build(k))
+        .map(|(index, command)| {
+            let caps = shortcut_caps(command.shortcut);
+            shortcut_row(k, command.title, &caps, index == last)
         })
         .collect()
+}
+
+fn bare_key_rows(k: &Kit) -> Vec<El> {
+    let last = crate::keys::BARE_KEYS.len().saturating_sub(1);
+    crate::keys::BARE_KEYS
+        .iter()
+        .enumerate()
+        .map(|(index, bare)| shortcut_row(k, bare.action, bare.keys, index == last))
+        .collect()
+}
+
+/// A menu shortcut as the keycaps a menu shows: ⌘N, ⇧⌘F. `menu_keycaps` keeps the accelerator
+/// names rather than translating the physical key through the current layout.
+fn shortcut_caps(spec: &str) -> Vec<String> {
+    spec.parse::<rune::Shortcut>()
+        .map(|shortcut| shortcut.menu_keycaps())
+        .unwrap_or_default()
+}
+
+/// The row's element key, derived from its visible label: `settings-shortcut-new-song`.
+fn shortcut_key(label: &str) -> String {
+    let mut key = String::from("settings-shortcut-");
+    for c in label.chars() {
+        if c.is_ascii_alphanumeric() {
+            key.push(c.to_ascii_lowercase());
+        } else if !key.ends_with('-') {
+            key.push('-');
+        }
+    }
+    key.trim_end_matches('-').to_owned()
+}
+
+fn shortcut_row<S: AsRef<str>>(k: &Kit, label: &str, caps: &[S], last: bool) -> El {
+    row()
+        .key(shortcut_key(label))
+        .w_full()
+        .py(12.0)
+        .justify_between()
+        .center_y()
+        .border_sides(
+            [0.0, 0.0, if last { 0.0 } else { 0.5 }, 0.0],
+            k.c.border_base,
+        )
+        .child(text(label).font(type_::ROW_TITLE).color(k.c.text_base))
+        .child(Keybind::new(caps).build(k))
 }
 
 /// About: the centred block OpenCode's About page uses — mark, name, version, one line of
@@ -832,6 +878,159 @@ mod tests {
         // About is the centred block, with no page header of its own.
         assert!(rt.find("settings-about").is_some());
         assert!(rt.find("settings-header").is_none());
+    }
+
+    /// The rail is one roving radio group: Tab enters on the selected page, arrows move the
+    /// selection, and Tab leaves instead of stepping through every page.
+    #[test]
+    fn the_rail_is_one_tab_stop_and_arrows_change_pages() {
+        let mut rt = runtime(AppState::default());
+        rt.update(crate::actions::open_settings);
+        rt.frame(0.0);
+
+        let mut reached = false;
+        for _ in 0..40 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::default(),
+            });
+            rt.frame(0.0);
+            if rt.presented_focus_key() == Some("settings-tab-appearance") {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab reaches the selected page in the rail");
+
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Down,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.settings_tab,
+            SettingsTab::Lyrics,
+            "Down moves the radio"
+        );
+        assert_eq!(rt.presented_focus_key(), Some("settings-tab-lyrics"));
+
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Up,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.settings_tab,
+            SettingsTab::Appearance,
+            "Up moves back"
+        );
+
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Tab,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.0);
+        assert_ne!(
+            rt.presented_focus_key(),
+            Some("settings-tab-lyrics"),
+            "the radiogroup is one Tab stop, not five"
+        );
+    }
+
+    #[test]
+    fn the_shortcuts_page_is_generated_from_the_menu_map() {
+        let mut rt = runtime(AppState::default());
+        rt.update(crate::actions::open_settings);
+        rt.frame(0.0);
+        rt.click("settings-tab-shortcuts");
+        rt.frame(0.0);
+
+        assert!(rt.find("settings-shortcuts").is_some());
+        for command in crate::menus::COMMANDS {
+            let key = shortcut_key(command.title);
+            assert!(
+                rt.find(&key).is_some(),
+                "{} appears from COMMANDS, not a copy of it",
+                command.title
+            );
+        }
+        for bare in crate::keys::BARE_KEYS {
+            let key = shortcut_key(bare.action);
+            assert!(
+                rt.find(&key).is_some(),
+                "{} is listed in the bare-key section",
+                bare.action
+            );
+        }
+
+        // The mounted page reads back the map's titles and keycaps, not a stale label.
+        fn walk(node: &serde_json::Value, out: &mut Vec<String>) {
+            if let Some(name) = node["name"].as_str() {
+                out.push(name.to_owned());
+            }
+            for child in node["children"].as_array().into_iter().flatten() {
+                walk(child, out);
+            }
+        }
+        let mut names = Vec::new();
+        walk(&rt.accessibility_json(), &mut names);
+        for command in crate::menus::COMMANDS {
+            assert!(
+                names.iter().any(|name| name == command.title),
+                "{} is labelled on the page",
+                command.title
+            );
+            let caps = shortcut_caps(command.shortcut);
+            assert!(
+                names.iter().any(|name| *name == caps.join(" ")),
+                "{} shows its menu keycaps ({})",
+                command.title,
+                caps.join(" ")
+            );
+        }
+        for bare in crate::keys::BARE_KEYS {
+            assert!(
+                names.iter().any(|name| name == bare.action),
+                "{} is labelled on the page",
+                bare.action
+            );
+            assert!(
+                names.iter().any(|name| name == &bare.keys.join(" ")),
+                "{} shows its keycaps",
+                bare.action
+            );
+        }
+    }
+
+    /// The page's groups are the menu map's own groups: every command appears exactly once,
+    /// under its menu. Grouping by menu moves an item next to its menu siblings (Settings… after
+    /// the File items), so order within a group, not across groups, follows `COMMANDS`.
+    #[test]
+    fn shortcut_groups_follow_the_menu_map() {
+        let groups = shortcut_groups();
+        let mut titles: Vec<&str> = groups
+            .iter()
+            .flat_map(|(_, commands)| commands.iter().map(|command| command.title))
+            .collect();
+        let mut expected: Vec<&str> = crate::menus::COMMANDS
+            .iter()
+            .map(|command| command.title)
+            .collect();
+        titles.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(titles, expected, "every command appears exactly once");
+
+        for (heading, commands) in groups {
+            assert!(!commands.is_empty(), "no empty menu group");
+            for command in commands {
+                assert_eq!(
+                    command.menu.unwrap_or("App"),
+                    heading,
+                    "{} is grouped by its menu",
+                    command.title
+                );
+            }
+        }
     }
 
     #[test]

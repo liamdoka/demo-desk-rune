@@ -26,6 +26,38 @@ use crate::actions;
 use crate::app::{AppState, Selection};
 use crate::ui::details::SectionDraft;
 
+/// A bare-key row for Settings › Shortcuts.
+///
+/// Bare keys live outside [`crate::menus::COMMANDS`] because they are capture-guarded and must
+/// never be menu equivalents. This table is the single source the page renders, so a new bare
+/// binding is listed as soon as it is added here.
+pub struct BareKey {
+    /// Keycaps as `Keybind` draws them.
+    pub keys: &'static [&'static str],
+    /// What the binding does, in the page's words.
+    pub action: &'static str,
+}
+
+/// Every bare key `on_key_capture` handles, in the order the page lists them.
+pub const BARE_KEYS: &[BareKey] = &[
+    BareKey {
+        keys: &["Space"],
+        action: "Play / pause",
+    },
+    BareKey {
+        keys: &["Esc"],
+        action: "Close or stop",
+    },
+    BareKey {
+        keys: &["Return"],
+        action: "Rename selection",
+    },
+    BareKey {
+        keys: &["Delete"],
+        action: "Delete selection",
+    },
+];
+
 /// `AppSpec::on_key`: the unfocused window map (and the focused field's fallback).
 ///
 /// Undo a chord when no field has focus. Redo is owned by the text editor.
