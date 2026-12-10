@@ -8,8 +8,6 @@
 //! UTF-16 code unit because TextKit ranges are UTF-16; Rust stores a UTF-8 byte offset. Every
 //! function here keeps offsets on a scalar boundary.
 
-use std::collections::BTreeMap;
-
 use super::document::{Chord, Line};
 
 /// Largest `at` not past the end of `text` that is on a UTF-8 scalar boundary.
@@ -21,24 +19,35 @@ fn floor_char_boundary(text: &str, at: usize) -> usize {
     at
 }
 
-/// Trim names, drop empties, clamp to the line length (on a scalar boundary), sort ascending and
-/// keep the last chord at an offset (`SongDocument.swift:136-150`).
+/// Trim names, drop empties, clamp to the line length (on a scalar boundary), and stable-sort
+/// ascending by offset.
+///
+/// Multiple *distinct* chords may share one offset (#83): they are preserved in their original
+/// (insertion) order, which the lane paints fanned to the right. Only an exact duplicate — the
+/// same clamped offset and a case-insensitively equal name — is dropped, deterministically
+/// keeping the first occurrence, so a paste/undo rebuild cannot stack invisible duplicates.
 pub fn normalize_chords(line: &mut Line) {
-    let mut by_at: BTreeMap<u32, String> = BTreeMap::new();
+    let mut chords: Vec<Chord> = Vec::with_capacity(line.chords.len());
     for chord in &line.chords {
         let name = chord.name.trim();
         if name.is_empty() {
             continue;
         }
-        let at = floor_char_boundary(&line.lyrics, chord.at as usize);
-        // Last mark at an offset wins: a paste/undo rebuild must stay deterministic instead of
-        // stacking invisible duplicates.
-        by_at.insert(at as u32, name.to_string());
+        let at = floor_char_boundary(&line.lyrics, chord.at as usize) as u32;
+        let duplicate = chords
+            .iter()
+            .any(|kept| kept.at == at && kept.name.eq_ignore_ascii_case(name));
+        if duplicate {
+            continue;
+        }
+        chords.push(Chord {
+            at,
+            name: name.to_string(),
+        });
     }
-    line.chords = by_at
-        .into_iter()
-        .map(|(at, name)| Chord { at, name })
-        .collect();
+    // `sort_by_key` is stable: chords that clamped onto one offset keep insertion order.
+    chords.sort_by_key(|chord| chord.at);
+    line.chords = chords;
 }
 
 impl Line {
@@ -86,7 +95,10 @@ pub fn common_suffix_bytes(a: &str, b: &str, prefix: usize) -> usize {
 /// - chords after the change shift by the byte delta,
 /// - a chord sitting exactly on a pure insertion point stays at that offset, so typing at the
 ///   chord's character keeps the chord there (`U02`),
-/// - the result is snapped to scalar boundaries, clamped, sorted, and de-duplicated last-wins.
+/// - the result is snapped to scalar boundaries, clamped, and stable-sorted by offset.
+///
+/// Multiple distinct chords at one offset survive in insertion order (#83); only an exact
+/// duplicate (same mapped offset, case-insensitively equal name) is dropped, keeping the first.
 ///
 /// Idempotent for normalized input: `rebase(t, t, chords) == chords`.
 pub fn rebase_chords(prev: &str, next: &str, chords: &[Chord]) -> Vec<Chord> {
@@ -95,7 +107,7 @@ pub fn rebase_chords(prev: &str, next: &str, chords: &[Chord]) -> Vec<Chord> {
     let prev_end = prev.len() - suffix;
     let delta = next.len() as i64 - prev.len() as i64;
 
-    let mut by_at: BTreeMap<u32, String> = BTreeMap::new();
+    let mut rebased: Vec<Chord> = Vec::with_capacity(chords.len());
     for chord in chords {
         let at = chord.at as usize;
         let mapped = if at < prefix {
@@ -108,13 +120,21 @@ pub fn rebase_chords(prev: &str, next: &str, chords: &[Chord]) -> Vec<Chord> {
         } else {
             (at as i64 + delta).clamp(0, next.len() as i64) as usize
         };
-        let mapped = floor_char_boundary(next, mapped);
-        by_at.insert(mapped as u32, chord.name.clone());
+        let mapped = floor_char_boundary(next, mapped) as u32;
+        let duplicate = rebased
+            .iter()
+            .any(|kept| kept.at == mapped && kept.name.eq_ignore_ascii_case(&chord.name));
+        if duplicate {
+            continue;
+        }
+        rebased.push(Chord {
+            at: mapped,
+            name: chord.name.clone(),
+        });
     }
-    by_at
-        .into_iter()
-        .map(|(at, name)| Chord { at, name })
-        .collect()
+    // Stable: distinct chords that land on one offset keep their input order (#83).
+    rebased.sort_by_key(|chord| chord.at);
+    rebased
 }
 
 /// Convert one UTF-16 code-unit offset (TextKit) into a UTF-8 byte offset.

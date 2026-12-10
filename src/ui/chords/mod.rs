@@ -29,23 +29,33 @@ use crate::theme::metrics;
 
 /// One chord mutation, newest last. Enough to reverse a set, a clear or a move; the log is capped
 /// so a long editing session cannot grow it without bound.
+///
+/// Every variant carries the affected chip's index (#83), because several distinct chords may
+/// share one offset: undo must rename, remove or restore *that* chip, never its whole cluster.
+/// Indices are positions in the line's `chords` vec at the moment of the mutation; undo runs
+/// newest-first within one text generation, so each delta is reversed against exactly the state
+/// its own mutation produced.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChordDelta {
     Set {
         line: usize,
+        index: usize,
         at: u32,
         before: Option<String>,
         after: String,
     },
     Clear {
         line: usize,
+        index: usize,
         at: u32,
         before: String,
     },
     Move {
         from_line: usize,
+        from_index: usize,
         from_at: u32,
         to_line: usize,
+        to_index: usize,
         to_at: u32,
         name: String,
     },
@@ -188,8 +198,23 @@ fn record(s: &mut AppState, delta: ChordDelta) {
 
 // --- mutations --------------------------------------------------------------
 
-/// Set a chord at `at` in `line`, replacing one already there. `at` is relative to
-/// `Line::lyrics`. Returns whether anything changed.
+/// Where a new chord at `at` joins a sorted chord list: after every chord at or before it, so
+/// a chip added to an existing cluster lands last in its offset group (insertion order, #83).
+fn insertion_index(chords: &[Chord], at: u32) -> usize {
+    chords
+        .iter()
+        .position(|chord| chord.at > at)
+        .unwrap_or(chords.len())
+}
+
+/// Set a chord at `at` in `line`. `at` is relative to `Line::lyrics`. Returns whether anything
+/// changed.
+///
+/// This is the offset-addressed form, for callers that hold no chip index (`set_near`, the
+/// empty-line Add Chord path): with no chord at `rel` it inserts a new one; with chords there
+/// it renames only the *first* of them, leaving any same-offset siblings untouched (#83).
+/// Callers that do hold an index must use [`set_chord_at_index`] so the addressed chip — not
+/// the first of its cluster — is the one that changes.
 pub fn set_chord(s: &mut AppState, line: usize, at: u32, name: &str) -> bool {
     let name = name.trim();
     if name.is_empty() {
@@ -211,26 +236,36 @@ pub fn set_chord(s: &mut AppState, line: usize, at: u32, name: &str) -> bool {
     else {
         return false;
     };
-    let before = target
+    let first = target
         .chords
         .iter()
-        .find(|chord| chord.at as usize == rel)
-        .map(|chord| chord.name.clone());
-    if before.as_deref() == Some(name) {
-        return false;
+        .position(|chord| chord.at as usize == rel);
+    let (index, before) = match first {
+        Some(index) => {
+            let before = target.chords[index].name.clone();
+            if before == name {
+                return false;
+            }
+            // Renaming the first chip onto a sibling's name would mint an exact duplicate.
+            let sibling_named = target.chords.iter().enumerate().any(|(other, chord)| {
+                other != index && chord.at as usize == rel && chord.name.eq_ignore_ascii_case(name)
+            });
+            if sibling_named {
+                return false;
+            }
+            (index, Some(before))
+        }
+        None => (insertion_index(&target.chords, rel as u32), None),
+    };
+    match &before {
+        Some(_) => target.chords[index].name = name.to_string(),
+        None => target.chords.insert(index, Chord::new(rel as u32, name)),
     }
-    target.chords.retain(|chord| chord.at as usize != rel);
-    target.chords.push(Chord::new(rel as u32, name));
-    target.chords.sort_by_key(|chord| chord.at);
-    let index = target
-        .chords
-        .iter()
-        .position(|chord| chord.at as usize == rel)
-        .unwrap_or(0);
     record(
         s,
         ChordDelta::Set {
             line,
+            index,
             at: rel as u32,
             before,
             after: name.to_string(),
@@ -241,8 +276,62 @@ pub fn set_chord(s: &mut AppState, line: usize, at: u32, name: &str) -> bool {
     true
 }
 
-/// Remove the chord exactly at `at` (relative to the line). Returns whether one was removed.
-pub fn clear_chord(s: &mut AppState, line: usize, at: u32) -> bool {
+/// Rename the chord at `index` in `line` to `name`, leaving every other chord — including
+/// same-offset siblings — untouched (#83). Returns whether anything changed.
+pub fn set_chord_at_index(s: &mut AppState, line: usize, index: usize, name: &str) -> bool {
+    let name = name.trim();
+    if name.is_empty() {
+        return false;
+    }
+    let Some(slot) = lane::slot_for(s, line) else {
+        return false;
+    };
+    let Some(target) = s
+        .doc
+        .song
+        .as_mut()
+        .and_then(|song| song.lines.get_mut(slot.line))
+    else {
+        return false;
+    };
+    let Some(chord) = target.chords.get(index) else {
+        return false;
+    };
+    if chord.name == name {
+        return false;
+    }
+    let at = chord.at;
+    let sibling_named = target.chords.iter().enumerate().any(|(other, sibling)| {
+        other != index && sibling.at == at && sibling.name.eq_ignore_ascii_case(name)
+    });
+    if sibling_named {
+        return false;
+    }
+    let before = target.chords[index].name.clone();
+    target.chords[index].name = name.to_string();
+    record(
+        s,
+        ChordDelta::Set {
+            line,
+            index,
+            at,
+            before: Some(before),
+            after: name.to_string(),
+        },
+    );
+    s.chords.selected = Some((line, index));
+    s.chords.hover_line = Some(line);
+    true
+}
+
+/// Add a brand-new chord at `at` in `line` without disturbing any chord already there (#83):
+/// the new chip joins the end of its offset group. An exact duplicate (same offset,
+/// case-insensitive name) is refused. Returns whether a chord was added.
+pub(super) fn add_new_chord(s: &mut AppState, line: usize, at: u32, name: &str) -> bool {
+    let name = name.trim();
+    if name.is_empty() {
+        return false;
+    }
     let Some(slot) = lane::slot_for(s, line) else {
         return false;
     };
@@ -259,19 +348,83 @@ pub fn clear_chord(s: &mut AppState, line: usize, at: u32) -> bool {
     else {
         return false;
     };
-    let Some(position) = target
+    let duplicate = target
+        .chords
+        .iter()
+        .any(|chord| chord.at as usize == rel && chord.name.eq_ignore_ascii_case(name));
+    if duplicate {
+        return false;
+    }
+    let index = insertion_index(&target.chords, rel as u32);
+    target.chords.insert(index, Chord::new(rel as u32, name));
+    record(
+        s,
+        ChordDelta::Set {
+            line,
+            index,
+            at: rel as u32,
+            before: None,
+            after: name.to_string(),
+        },
+    );
+    s.chords.selected = Some((line, index));
+    s.chords.hover_line = Some(line);
+    true
+}
+
+/// Remove the first chord exactly at `at` (relative to the line), leaving any same-offset
+/// siblings in place (#83). Returns whether one was removed. Callers holding a chip index
+/// must prefer [`clear_chord_at_index`].
+pub fn clear_chord(s: &mut AppState, line: usize, at: u32) -> bool {
+    let Some(slot) = lane::slot_for(s, line) else {
+        return false;
+    };
+    let text = s.doc.edit.text.clone();
+    let lyrics = lane::line_text(&text, &slot).to_string();
+    let Some(rel) = clamp_rel(&lyrics, at) else {
+        return false;
+    };
+    let Some(target) = s
+        .doc
+        .song
+        .as_ref()
+        .and_then(|song| song.lines.get(slot.line))
+    else {
+        return false;
+    };
+    let Some(index) = target
         .chords
         .iter()
         .position(|chord| chord.at as usize == rel)
     else {
         return false;
     };
-    let removed = target.chords.remove(position);
+    clear_chord_at_index(s, line, index)
+}
+
+/// Remove the chord at `index` in `line` only (#83). Returns whether one was removed.
+pub fn clear_chord_at_index(s: &mut AppState, line: usize, index: usize) -> bool {
+    let Some(slot) = lane::slot_for(s, line) else {
+        return false;
+    };
+    let Some(target) = s
+        .doc
+        .song
+        .as_mut()
+        .and_then(|song| song.lines.get_mut(slot.line))
+    else {
+        return false;
+    };
+    if index >= target.chords.len() {
+        return false;
+    }
+    let removed = target.chords.remove(index);
     record(
         s,
         ChordDelta::Clear {
             line,
-            at: rel as u32,
+            index,
+            at: removed.at,
             before: removed.name,
         },
     );
@@ -300,8 +453,14 @@ pub fn clear_under_caret(s: &mut AppState, caret: usize) -> Option<usize> {
         .song
         .as_ref()
         .and_then(|song| song.lines.get(slot.line))?;
-    if target.chords.iter().any(|chord| chord.at as usize == rel) {
-        return clear_chord(s, line, rel as u32).then_some(line);
+    // The caret holds no chip index, so the first chip on its character is the one cleared;
+    // same-offset siblings stay (#83). The word search below resolves an index directly.
+    if let Some(index) = target
+        .chords
+        .iter()
+        .position(|chord| chord.at as usize == rel)
+    {
+        return clear_chord_at_index(s, line, index).then_some(line);
     }
 
     let whitespace = |at: usize| {
@@ -327,13 +486,16 @@ pub fn clear_under_caret(s: &mut AppState, caret: usize) -> Option<usize> {
     let found = target
         .chords
         .iter()
-        .find(|chord| (chord.at as usize) >= start && (chord.at as usize) <= end)
-        .map(|chord| chord.at)?;
-    clear_chord(s, line, found).then_some(line)
+        .position(|chord| (chord.at as usize) >= start && (chord.at as usize) <= end)?;
+    clear_chord_at_index(s, line, found).then_some(line)
 }
 
-/// Move a chord from one line/byte to another, refusing occupied targets. A successful move
-/// records undo and arms autosave.
+/// Move the first chord at `from_at` from one line/byte to another, refusing occupied
+/// targets. A successful move records undo and arms autosave.
+///
+/// This offset-addressed form is for callers holding no chip index; it resolves the first
+/// chord at the source offset and delegates to [`move_chord_at_index`], so it moves exactly
+/// that one chip even when same-offset siblings stay behind (#83).
 pub fn move_chord(
     s: &mut AppState,
     from_line: usize,
@@ -342,9 +504,42 @@ pub fn move_chord(
     to_at: u32,
     tx: &mut Tx,
 ) -> bool {
-    if from_line == to_line && from_at == to_at {
+    let Some(from_slot) = lane::slot_for(s, from_line) else {
         return false;
-    }
+    };
+    let text = s.doc.edit.text.clone();
+    let from_text = lane::line_text(&text, &from_slot).to_string();
+    let Some(from_rel) = clamp_rel(&from_text, from_at) else {
+        return false;
+    };
+    let Some(source_index) = s
+        .doc
+        .song
+        .as_ref()
+        .and_then(|song| song.lines.get(from_slot.line))
+        .and_then(|line| {
+            line.chords
+                .iter()
+                .position(|chord| chord.at as usize == from_rel)
+        })
+    else {
+        return false;
+    };
+    move_chord_at_index(s, from_line, source_index, to_line, to_at, tx)
+}
+
+/// Move the chord at `from_index` in `from_line` to `to_at` in `to_line`, refusing occupied
+/// targets (cluster-aware, via [`lane::is_placement_free`]). Only that chip moves; its
+/// same-offset siblings stay put and repack (#83). A successful move records index-addressed
+/// undo and arms autosave.
+pub fn move_chord_at_index(
+    s: &mut AppState,
+    from_line: usize,
+    from_index: usize,
+    to_line: usize,
+    to_at: u32,
+    tx: &mut Tx,
+) -> bool {
     let Some(from_slot) = lane::slot_for(s, from_line) else {
         return false;
     };
@@ -354,102 +549,102 @@ pub fn move_chord(
     let text = s.doc.edit.text.clone();
     let from_text = lane::line_text(&text, &from_slot).to_string();
     let to_text = lane::line_text(&text, &to_slot).to_string();
+    let Some(source) = s
+        .doc
+        .song
+        .as_ref()
+        .and_then(|song| song.lines.get(from_slot.line))
+        .and_then(|line| line.chords.get(from_index))
+        .map(|chord| (chord.at, chord.name.clone()))
+    else {
+        return false;
+    };
+    let (from_at, name) = source;
     let Some(from_rel) = clamp_rel(&from_text, from_at) else {
         return false;
     };
     let Some(to_rel) = clamp_rel(&to_text, to_at) else {
         return false;
     };
-    let source = s
-        .doc
-        .song
-        .as_ref()
-        .and_then(|song| song.lines.get(from_slot.line))
-        .and_then(|line| {
-            line.chords
-                .iter()
-                .position(|chord| chord.at as usize == from_rel)
-        });
-    let Some(source_index) = source else {
+    let same_line = from_slot.line == to_slot.line;
+    if same_line && from_rel == to_rel {
         return false;
-    };
-    let name = s
-        .doc
-        .song
-        .as_ref()
-        .and_then(|song| song.lines.get(from_slot.line))
-        .and_then(|line| line.chords.get(source_index))
-        .map(|chord| chord.name.clone());
-    let Some(name) = name else {
-        return false;
-    };
-    let exclude = if from_line == to_line {
-        source_index as isize
-    } else {
-        -1
-    };
+    }
+    let exclude = if same_line { from_index as isize } else { -1 };
     if !lane::is_placement_free(s, to_line, to_rel as u32, &name, exclude) {
         return false;
     }
 
-    if from_line == to_line {
-        if let Some(line) = s
+    let to_index = if same_line {
+        let Some(line) = s
             .doc
             .song
             .as_mut()
             .and_then(|song| song.lines.get_mut(from_slot.line))
-        {
-            line.chords.remove(source_index);
-            line.chords.push(Chord::new(to_rel as u32, name.clone()));
-            line.chords.sort_by_key(|chord| chord.at);
-        }
-    } else {
-        let mut removed = None;
-        if let Some(line) = s
-            .doc
-            .song
-            .as_mut()
-            .and_then(|song| song.lines.get_mut(from_slot.line))
-            && source_index < line.chords.len()
-        {
-            removed = Some(line.chords.remove(source_index));
-        }
-        if let Some(chord) = removed
-            && let Some(line) = s
-                .doc
-                .song
-                .as_mut()
-                .and_then(|song| song.lines.get_mut(to_slot.line))
-        {
-            line.chords.push(Chord::new(to_rel as u32, chord.name));
-            line.chords.sort_by_key(|chord| chord.at);
-        } else {
+        else {
+            return false;
+        };
+        if from_index >= line.chords.len() {
             return false;
         }
-    }
+        line.chords.remove(from_index);
+        let at = insertion_index(&line.chords, to_rel as u32);
+        line.chords
+            .insert(at, Chord::new(to_rel as u32, name.clone()));
+        at
+    } else {
+        let removed = s
+            .doc
+            .song
+            .as_mut()
+            .and_then(|song| song.lines.get_mut(from_slot.line))
+            .filter(|line| from_index < line.chords.len())
+            .map(|line| line.chords.remove(from_index));
+        let Some(removed) = removed else {
+            return false;
+        };
+        let inserted = s
+            .doc
+            .song
+            .as_mut()
+            .and_then(|song| song.lines.get_mut(to_slot.line))
+            .map(|line| {
+                let at = insertion_index(&line.chords, to_rel as u32);
+                line.chords
+                    .insert(at, Chord::new(to_rel as u32, name.clone()));
+                at
+            });
+        match inserted {
+            Some(at) => at,
+            None => {
+                // Put the chip back where it was rather than losing it to a vanished target.
+                if let Some(line) = s
+                    .doc
+                    .song
+                    .as_mut()
+                    .and_then(|song| song.lines.get_mut(from_slot.line))
+                {
+                    let at = from_index.min(line.chords.len());
+                    line.chords.insert(at, removed);
+                }
+                return false;
+            }
+        }
+    };
 
     record(
         s,
         ChordDelta::Move {
             from_line,
+            from_index,
             from_at: from_rel as u32,
             to_line,
+            to_index,
             to_at: to_rel as u32,
-            name: name.clone(),
+            name,
         },
     );
-    let index = s
-        .doc
-        .song
-        .as_ref()
-        .and_then(|song| song.lines.get(to_slot.line))
-        .and_then(|line| {
-            line.chords
-                .iter()
-                .position(|chord| chord.at as usize == to_rel)
-        })
-        .unwrap_or(0);
-    s.chords.selected = Some((to_line, index));
+    s.chords.selected = Some((to_line, to_index));
     s.chords.hover_line = Some(to_line);
     crate::ui::save::mark_dirty(s, tx);
     true
@@ -485,7 +680,7 @@ pub fn nudge(s: &mut AppState, line: usize, index: usize, delta: isize, tx: &mut
     let Some(target) = target else {
         return false;
     };
-    move_chord(s, line, chord, line, target as u32, tx)
+    move_chord_at_index(s, line, index, line, target as u32, tx)
 }
 
 /// Set a chord near `caret`: the caret's own character if free, else the nearest free character on
@@ -534,21 +729,34 @@ fn undo_last(s: &mut AppState) -> bool {
     let changed = match delta.clone() {
         ChordDelta::Set {
             line,
+            index,
             at,
             before,
-            after: _,
+            after,
         } => match before {
-            Some(name) => set_without_log(s, line, at, &name),
-            None => remove_without_log(s, line, at).is_some(),
+            Some(name) => rename_without_log(s, line, index, at, &after, &name),
+            None => remove_without_log(s, line, index, at, &after).is_some(),
         },
-        ChordDelta::Clear { line, at, before } => set_without_log(s, line, at, &before),
+        ChordDelta::Clear {
+            line,
+            index,
+            at,
+            before,
+        } => insert_without_log(s, line, index, at, &before),
         ChordDelta::Move {
             from_line,
+            from_index,
             from_at,
             to_line,
+            to_index,
             to_at,
             name,
-        } => move_without_log(s, to_line, to_at, from_line, from_at, &name),
+        } => move_without_log(
+            s,
+            (to_line, to_index, to_at),
+            (from_line, from_index, from_at),
+            &name,
+        ),
     };
     if changed {
         s.doc.revision = s.doc.revision.wrapping_add(1);
@@ -574,7 +782,49 @@ pub fn undo(s: &mut AppState, tx: &mut Tx) -> bool {
     true
 }
 
-fn set_without_log(s: &mut AppState, line: usize, at: u32, name: &str) -> bool {
+/// The position undo should act on: the recorded index when it still carries the recorded
+/// `(at, name)`, else the first chord matching both. Exact `(at, name)` pairs are unique (the
+/// setters and normalization dedupe them), so the fallback cannot pick a same-offset sibling
+/// with a different name (#83).
+fn addressed_position(chords: &[Chord], index: usize, at: u32, name: &str) -> Option<usize> {
+    if chords
+        .get(index)
+        .is_some_and(|chord| chord.at == at && chord.name == name)
+    {
+        return Some(index);
+    }
+    chords
+        .iter()
+        .position(|chord| chord.at == at && chord.name == name)
+}
+
+/// Insert `chord` at its recorded index when that slot keeps the list sorted by offset —
+/// restoring a cleared chip's exact place inside its cluster — else at the sorted insertion
+/// point. Returns the position used.
+fn insert_at_recorded(chords: &mut Vec<Chord>, index: usize, chord: Chord) -> usize {
+    let at = chord.at;
+    let recorded_fits = index <= chords.len()
+        && (index == 0 || chords[index - 1].at <= at)
+        && (index == chords.len() || chords[index].at >= at);
+    let position = if recorded_fits {
+        index
+    } else {
+        insertion_index(chords, at)
+    };
+    chords.insert(position, chord);
+    position
+}
+
+/// Undo-side rename of the one addressed chip (#83). `current` is the name the mutation left
+/// behind; it must still sit at the recorded index/offset.
+fn rename_without_log(
+    s: &mut AppState,
+    line: usize,
+    index: usize,
+    at: u32,
+    current: &str,
+    name: &str,
+) -> bool {
     let Some(slot) = lane::slot_for(s, line) else {
         return false;
     };
@@ -586,27 +836,69 @@ fn set_without_log(s: &mut AppState, line: usize, at: u32, name: &str) -> bool {
     else {
         return false;
     };
-    target.chords.retain(|chord| chord.at != at);
-    target.chords.push(Chord::new(at, name));
-    target.chords.sort_by_key(|chord| chord.at);
+    let Some(position) = addressed_position(&target.chords, index, at, current) else {
+        return false;
+    };
+    let sibling_named = target.chords.iter().enumerate().any(|(other, chord)| {
+        other != position && chord.at == at && chord.name.eq_ignore_ascii_case(name)
+    });
+    if sibling_named {
+        return false;
+    }
+    target.chords[position].name = name.to_string();
     true
 }
 
-fn remove_without_log(s: &mut AppState, line: usize, at: u32) -> Option<String> {
+/// Undo-side removal of the one addressed chip (#83).
+fn remove_without_log(
+    s: &mut AppState,
+    line: usize,
+    index: usize,
+    at: u32,
+    name: &str,
+) -> Option<String> {
     let slot = lane::slot_for(s, line)?;
     let target = s.doc.song.as_mut()?.lines.get_mut(slot.line)?;
-    let index = target.chords.iter().position(|chord| chord.at == at)?;
-    Some(target.chords.remove(index).name)
+    let position = addressed_position(&target.chords, index, at, name)?;
+    Some(target.chords.remove(position).name)
 }
 
+/// Undo-side restore of a cleared chip at its recorded index (#83), refusing an exact
+/// duplicate that would make the restore ambiguous.
+fn insert_without_log(s: &mut AppState, line: usize, index: usize, at: u32, name: &str) -> bool {
+    let Some(slot) = lane::slot_for(s, line) else {
+        return false;
+    };
+    let Some(target) = s
+        .doc
+        .song
+        .as_mut()
+        .and_then(|song| song.lines.get_mut(slot.line))
+    else {
+        return false;
+    };
+    let duplicate = target
+        .chords
+        .iter()
+        .any(|chord| chord.at == at && chord.name.eq_ignore_ascii_case(name));
+    if duplicate {
+        return false;
+    }
+    insert_at_recorded(&mut target.chords, index, Chord::new(at, name));
+    true
+}
+
+/// Undo-side move of the one addressed chip back to its recorded index and offset (#83).
+/// Same-offset siblings in both lines are left exactly as they are. Endpoints are
+/// `(paragraph, chord index, offset)` triples, mirroring [`ChordDelta::Move`].
 fn move_without_log(
     s: &mut AppState,
-    from_line: usize,
-    from_at: u32,
-    to_line: usize,
-    to_at: u32,
+    from: (usize, usize, u32),
+    to: (usize, usize, u32),
     name: &str,
 ) -> bool {
+    let (from_line, from_index, from_at) = from;
+    let (to_line, to_index, to_at) = to;
     let Some(from_slot) = lane::slot_for(s, from_line) else {
         return false;
     };
@@ -619,33 +911,51 @@ fn move_without_log(
         .as_mut()
         .and_then(|song| song.lines.get_mut(from_slot.line))
         .and_then(|line| {
-            let index = line.chords.iter().position(|chord| chord.at == from_at)?;
-            Some(line.chords.remove(index))
+            let position = addressed_position(&line.chords, from_index, from_at, name)?;
+            Some((position, line.chords.remove(position)))
         });
-    if removed.is_none() {
+    let Some((from_position, removed)) = removed else {
         return false;
-    }
-    if let Some(line) = s
+    };
+    let restore = |s: &mut AppState| {
+        if let Some(line) = s
+            .doc
+            .song
+            .as_mut()
+            .and_then(|song| song.lines.get_mut(from_slot.line))
+        {
+            insert_at_recorded(&mut line.chords, from_position, removed);
+        }
+    };
+    let Some(target) = s
         .doc
         .song
         .as_mut()
         .and_then(|song| song.lines.get_mut(to_slot.line))
-    {
-        line.chords.retain(|chord| chord.at != to_at);
-        line.chords.push(Chord::new(to_at, name));
-        line.chords.sort_by_key(|chord| chord.at);
-        true
-    } else {
-        false
+    else {
+        restore(s);
+        return false;
+    };
+    let duplicate = target
+        .chords
+        .iter()
+        .any(|chord| chord.at == to_at && chord.name.eq_ignore_ascii_case(name));
+    if duplicate {
+        restore(s);
+        return false;
     }
+    insert_at_recorded(&mut target.chords, to_index, Chord::new(to_at, name));
+    true
 }
 
 // --- editing ----------------------------------------------------------------
 
 /// Anchor the editor from the chord's byte: the line's window rect plus [`lane::chip_x`]. The
 /// chip's keyed highlight cannot anchor a chip that does not exist yet, and the byte anchor is
-/// the shipped geometry (`chipRect` + the 3 pt editor offset).
-fn anchor_edit(s: &AppState, line: usize, at: u32, tx: &mut Tx) {
+/// the shipped geometry (`chipRect` + the 3 pt editor offset). Editing a pill inside a
+/// same-offset cluster adds that pill's fan offset (#83), so the editor opens over the addressed
+/// chip rather than over its first sibling; a new chip anchors at its (free) offset.
+fn anchor_edit(s: &AppState, line: usize, index: Option<usize>, at: u32, tx: &mut Tx) {
     let Some(slot) = lane::slot_for(s, line) else {
         return;
     };
@@ -655,7 +965,19 @@ fn anchor_edit(s: &AppState, line: usize, at: u32, tx: &mut Tx) {
     while rel > 0 && !lyrics.is_char_boundary(rel) {
         rel -= 1;
     }
-    let x = lane::chip_x(lyrics, rel, lane::lyric_style(s));
+    let fan = match index {
+        Some(index) => s
+            .doc
+            .song
+            .as_ref()
+            .and_then(|song| song.lines.get(slot.line))
+            .map_or(0.0, |chord_line| {
+                lane::cluster_offset(lyrics, &chord_line.chords, index, lane::chord_style(s))
+            }),
+        None => 0.0,
+    };
+    let x = lane::chip_x(lyrics, rel, lane::lyric_style(s)) + fan;
+    let expected_index = index.unwrap_or(NEW_CHIP);
     let abs = slot.lyrics_start + rel;
     let y_in_lane = (metrics::LANE_OFFSET - metrics::CHIP_H) * 0.5;
     tx.text_line("lyrics", abs, move |s: &mut AppState, line_rect, _| {
@@ -665,7 +987,7 @@ fn anchor_edit(s: &AppState, line: usize, at: u32, tx: &mut Tx) {
         let Some(edit) = s.chords.editing.as_mut() else {
             return;
         };
-        if edit.line != line || edit.at != at {
+        if edit.line != line || edit.at != at || edit.index != expected_index {
             return;
         }
         edit.anchor = Some([
@@ -703,7 +1025,7 @@ pub fn begin_edit(s: &mut AppState, line: usize, index: usize, initial: Option<&
         edit,
         anchor: None,
     });
-    anchor_edit(s, line, chord.at, tx);
+    anchor_edit(s, line, Some(index), chord.at, tx);
     tx.focus_when_shown("inline-chord-field", true);
 }
 
@@ -747,7 +1069,7 @@ pub(super) fn begin_add(s: &mut AppState, line: usize, abs: usize, tx: &mut Tx) 
         edit: TextEdit::new(""),
         anchor: None,
     });
-    anchor_edit(s, line, at, tx);
+    anchor_edit(s, line, None, at, tx);
     tx.focus_when_shown("inline-chord-field", true);
 }
 
@@ -764,7 +1086,32 @@ fn validate_edit(s: &mut AppState) -> bool {
         } else {
             edit.index as isize
         };
-        lane::is_placement_free(s, edit.line, edit.at, &name, exclude)
+        // Validate against the addressed chip's own offset (#83): its siblings at the same
+        // offset are cluster mates, not obstacles, but renaming onto a sibling's exact name
+        // would mint a duplicate, so that draft is invalid too.
+        let (at, sibling_named) = match lane::slot_for(s, edit.line) {
+            Some(slot) => {
+                let target = s
+                    .doc
+                    .song
+                    .as_ref()
+                    .and_then(|song| song.lines.get(slot.line));
+                let at = target
+                    .and_then(|line| line.chords.get(edit.index))
+                    .map(|chord| chord.at)
+                    .unwrap_or(edit.at);
+                let sibling_named = target.is_some_and(|line| {
+                    line.chords.iter().enumerate().any(|(other, chord)| {
+                        other != edit.index
+                            && chord.at == at
+                            && chord.name.eq_ignore_ascii_case(&name)
+                    })
+                });
+                (at, sibling_named)
+            }
+            None => (edit.at, false),
+        };
+        !sibling_named && lane::is_placement_free(s, edit.line, at, &name, exclude)
     };
     if let Some(edit) = s.chords.editing.as_mut() {
         edit.valid = valid;
@@ -788,7 +1135,8 @@ pub(super) fn commit_edit(s: &mut AppState, tx: &mut Tx) -> bool {
     if name.is_empty() {
         s.chords.editing = None;
         s.chords.selected = None;
-        if index != NEW_CHIP && clear_chord(s, line, at) {
+        // Clearing the draft clears only the addressed chip (#83), never its cluster.
+        if index != NEW_CHIP && clear_chord_at_index(s, line, index) {
             crate::ui::save::mark_dirty(s, tx);
         }
         tx.focus("lyrics", false);
@@ -797,7 +1145,14 @@ pub(super) fn commit_edit(s: &mut AppState, tx: &mut Tx) -> bool {
     if !validate_edit(s) {
         return false;
     }
-    if !set_chord(s, line, at, &name) {
+    // An existing chip is renamed by index; a new chip is added without disturbing any chord
+    // already at the offset (#83).
+    let applied = if index == NEW_CHIP {
+        add_new_chord(s, line, at, &name)
+    } else {
+        set_chord_at_index(s, line, index, &name)
+    };
+    if !applied {
         // The name was already this (or the line changed under the editor): close without a
         // write, as the shipped field did.
         s.chords.editing = None;
@@ -862,14 +1217,8 @@ pub(super) fn apply_popover(s: &mut AppState, tx: &mut Tx) -> bool {
     }
     let target = popover.target;
     let applied = match target {
-        Some((line, index)) => s
-            .doc
-            .song
-            .as_ref()
-            .and_then(|song| song.lines.get(line))
-            .and_then(|line| line.chords.get(index))
-            .map(|chord| chord.at)
-            .is_some_and(|at| set_chord(s, line, at, &name)),
+        // The popover target is one chip: rename that index only (#83).
+        Some((line, index)) => set_chord_at_index(s, line, index, &name),
         None => set_near(s, s.doc.edit.focus, &name).is_some(),
     };
     if applied {
@@ -890,14 +1239,8 @@ pub(super) fn apply_popover_name(s: &mut AppState, name: &str, tx: &mut Tx) {
 pub(super) fn clear_popover(s: &mut AppState, tx: &mut Tx) {
     let target = s.chords.popover.as_ref().and_then(|popover| popover.target);
     let cleared = match target {
-        Some((line, index)) => s
-            .doc
-            .song
-            .as_ref()
-            .and_then(|song| song.lines.get(line))
-            .and_then(|line| line.chords.get(index))
-            .map(|chord| chord.at)
-            .is_some_and(|at| clear_chord(s, line, at)),
+        // Clear only the targeted chip (#83).
+        Some((line, index)) => clear_chord_at_index(s, line, index),
         None => clear_under_caret(s, s.doc.edit.focus).is_some(),
     };
     s.chords.popover = None;
@@ -966,18 +1309,11 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Delete | Key::Backspace => {
-            let at = s
-                .doc
-                .song
-                .as_ref()
-                .and_then(|song| song.lines.get(line))
-                .and_then(|line| line.chords.get(index))
-                .map(|chord| chord.at);
-            let Some(at) = at else {
+            // Delete the selected chip by index (#83): same-offset siblings stay selected-safe.
+            if !clear_chord_at_index(s, line, index) {
                 s.chords.selected = None;
                 return true;
-            };
-            clear_chord(s, line, at);
+            }
             crate::ui::save::mark_dirty(s, tx);
             tx.focus("lyrics", false);
             true

@@ -22,6 +22,8 @@ const ANCHOR: char = '\u{200b}';
 const CHIP_VPAD: f32 = 2.5;
 /// The shipped collision pad, in points.
 pub(super) const COLLISION_PAD: f32 = 2.0;
+/// Horizontal gap between pills fanned from one chord offset (#83), in points.
+pub(super) const CLUSTER_GAP: f32 = 4.0;
 
 /// One paragraph and the line it belongs to. Paragraph indices are global (`\n`-delimited),
 /// while chord offsets are relative to the line's lyrics. `line` is the flat `Song::lines`
@@ -206,33 +208,90 @@ fn rect(chip_x: f32, name: &str, chord: TextStyle) -> (f32, f32) {
     (chip_x, chip_x + width)
 }
 
+/// The clamped, scalar-boundary relative byte a chord paints from: its cluster group key.
+/// An end-of-line chord has no glyph but still owns the append slot's x, and an empty line's
+/// only slot is 0.
+pub(super) fn bounded_rel(lyrics: &str, at: usize) -> usize {
+    let mut rel = at.min(lyrics.len());
+    while rel > 0 && !lyrics.is_char_boundary(rel) {
+        rel -= 1;
+    }
+    rel
+}
+
+/// The painted `(left, right)` of every chord on a line, in `chords` order (#83).
+///
+/// Chords sharing one bounded offset fan to the right from that offset's anchor x: the first
+/// sits at the anchor, each next one after its predecessor plus [`CLUSTER_GAP`]. A single chord
+/// therefore paints exactly where it always did. An empty line's cluster starts at x 0.
+pub(super) fn painted_rects(
+    lyrics: &str,
+    chords: &[crate::domain::Chord],
+    style: TextStyle,
+    chord_style: TextStyle,
+) -> Vec<(f32, f32)> {
+    let mut rects = Vec::with_capacity(chords.len());
+    // One fan cursor per offset group, so interleaved (unnormalized) input still fans by
+    // offset rather than restarting at the anchor.
+    let mut cursors: std::collections::BTreeMap<usize, f32> = std::collections::BTreeMap::new();
+    for chord in chords {
+        let bound = bounded_rel(lyrics, chord.at as usize);
+        let cursor = cursors
+            .entry(bound)
+            .or_insert_with(|| chip_x(lyrics, bound, style));
+        let (left, right) = rect(*cursor, &chord.name, chord_style);
+        rects.push((left, right));
+        *cursor = right + CLUSTER_GAP;
+    }
+    rects
+}
+
+/// How far right of its anchor the chord at `index` paints, from the widths of the earlier
+/// chords sharing its offset. Zero for a single chord (and for a cluster's first pill).
+pub(super) fn cluster_offset(
+    lyrics: &str,
+    chords: &[crate::domain::Chord],
+    index: usize,
+    chord_style: TextStyle,
+) -> f32 {
+    let Some(target) = chords.get(index) else {
+        return 0.0;
+    };
+    let bound = bounded_rel(lyrics, target.at as usize);
+    let mut offset = 0.0;
+    for chord in &chords[..index] {
+        if bounded_rel(lyrics, chord.at as usize) == bound {
+            offset += chip_width(&chord.name, chord_style) + CLUSTER_GAP;
+        }
+    }
+    offset
+}
+
 /// The left edge and full width of the chips on one line: the hover rail spans the chip run, not
-/// the whole sheet. Columns come from the lyric `style`; chip widths from the chord style.
+/// the whole sheet. With clusters the run is measured from the pills' painted (fanned) rects,
+/// so the rail covers a cluster's actual extents (#83). An empty line's cluster starts at 0.
 fn chip_run(
     chords: &[crate::domain::Chord],
     lyrics: &str,
     style: TextStyle,
-    chord: TextStyle,
+    chord_style: TextStyle,
 ) -> Option<(f32, f32)> {
-    if lyrics.is_empty() {
-        return None;
-    }
-    let mut left = f32::INFINITY;
-    let mut right = f32::NEG_INFINITY;
-    for chord_entry in chords {
-        let (x, x_right) = rect(
-            chip_x(lyrics, chord_entry.at as usize, style),
-            &chord_entry.name,
-            chord,
-        );
-        left = left.min(x);
-        right = right.max(x_right);
-    }
-    right.is_finite().then_some((left, right - left))
+    let rects = painted_rects(lyrics, chords, style, chord_style);
+    let left = rects.iter().map(|rect| rect.0).reduce(f32::min)?;
+    let right = rects.iter().map(|rect| rect.1).reduce(f32::max)?;
+    Some((left, right - left))
 }
 
-/// A candidate slot is free when its bounds expanded by the 2 pt collision pad do not intersect
-/// another chip. `exclude` is the chord's own index during a move or a rename.
+/// A candidate slot is free when the candidate's painted extent, expanded by the 2 pt collision
+/// pad against every other chip, does not intersect a chip anchored elsewhere. `exclude` is the
+/// chord's own index during a move or a rename.
+///
+/// Cluster-aware (#83): the scene tested is the *post-operation* one — the excluded chip removed
+/// (its former cluster repacks left) or renamed in place, every other chip at its fanned painted
+/// rect — so a cluster never creates invisible overlap with the candidate or with the next
+/// anchor. A brand-new occupant (`exclude` naming no chip at this offset) may not join an
+/// anchor that already carries a chord: clusters arise from data edits (clamping, paste, whole-
+/// line replacement), and renames of a member stay free because the member remains in place.
 pub(super) fn is_placement_free(
     s: &AppState,
     line: usize,
@@ -257,7 +316,6 @@ pub(super) fn is_placement_free(
     }
     let style = lyric_style(s);
     let chord = chord_style(s);
-    let (x, right) = rect(chip_x(lyrics, rel, style), name, chord);
     let Some(target) = s
         .doc
         .song
@@ -266,20 +324,56 @@ pub(super) fn is_placement_free(
     else {
         return false;
     };
-    for (index, other) in target.chords.iter().enumerate() {
+    let chords = &target.chords;
+    let is_rename = exclude >= 0
+        && chords
+            .get(exclude as usize)
+            .is_some_and(|chord| bounded_rel(lyrics, chord.at as usize) == rel);
+    if !is_rename
+        && chords
+            .iter()
+            .any(|chord| bounded_rel(lyrics, chord.at as usize) == rel)
+    {
+        return false;
+    }
+    // The hypothetical post-operation line, in painted order.
+    let mut hypo: Vec<crate::domain::Chord> = Vec::with_capacity(chords.len() + 1);
+    let mut candidate = 0usize;
+    for (index, other) in chords.iter().enumerate() {
         if index as isize == exclude {
+            if is_rename {
+                candidate = hypo.len();
+                hypo.push(crate::domain::Chord::new(at, name));
+            }
+            // Otherwise the excluded chip is moving away: its old cluster repacks without it.
+        } else {
+            hypo.push(other.clone());
+        }
+    }
+    if !is_rename {
+        candidate = hypo
+            .iter()
+            .position(|chord| bounded_rel(lyrics, chord.at as usize) > rel)
+            .unwrap_or(hypo.len());
+        hypo.insert(candidate, crate::domain::Chord::new(at, name));
+    }
+    let rects = painted_rects(lyrics, &hypo, style, chord);
+    // The candidate group's painted extent: for a rename inside a cluster, a wider name also
+    // pushes the following pills right, so the whole repacked group is what must stay clear.
+    let (mut group_left, mut group_right) = rects[candidate];
+    for (index, chord) in hypo.iter().enumerate() {
+        if bounded_rel(lyrics, chord.at as usize) == rel {
+            group_left = group_left.min(rects[index].0);
+            group_right = group_right.max(rects[index].1);
+        }
+    }
+    for (index, other) in hypo.iter().enumerate() {
+        if bounded_rel(lyrics, other.at as usize) == rel {
             continue;
         }
-        // Use the chord's own column, not its glyph range: an end-of-line chord has no glyph but
-        // still owns the append slot's x.
-        let mut other_rel = (other.at as usize).min(lyrics.len());
-        while other_rel > 0 && !lyrics.is_char_boundary(other_rel) {
-            other_rel -= 1;
-        }
-        let (other_x, other_right) = rect(chip_x(lyrics, other_rel, style), &other.name, chord);
-        let other_left = other_x - COLLISION_PAD;
-        let other_right = other_right + COLLISION_PAD;
-        if x < other_right && other_left < right {
+        let other_left = rects[index].0 - COLLISION_PAD;
+        let other_right = rects[index].1 + COLLISION_PAD;
+        if group_left < other_right && other_left < group_right {
             return false;
         }
     }
@@ -524,7 +618,7 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
             }
             let key = format!("chord-{}-{index}", paragraph);
             let at = chord.at as usize;
-            let x = match cx.layout(&key) {
+            let anchor_x = match cx.layout(&key) {
                 Some(rect) => rect[0] - field_x,
                 // A chord past the last character has no glyph to key a highlight to; its pill
                 // sits at the measured end of the line, the x the drop and collision rules use.
@@ -533,6 +627,11 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
                 // The first frame has no highlight layout yet; the next sees it.
                 None => continue,
             };
+            // Same-offset chords fan right from the anchor (#83): the first pill is byte-identical
+            // to the single-chord geometry, each next pill clears its predecessor by the gap.
+            // Every cluster member's highlight covers the same glyph, so their layout x agrees
+            // and the fan offset alone separates them into hit-testable pills.
+            let x = anchor_x + cluster_offset(lyrics, &line.chords, index, cstyle);
             let y = (metrics::LANE_OFFSET - metrics::CHIP_H) * 0.5;
             let selected = s.chords.selected == Some((paragraph, index));
             let hidden = hide_dragged(s, paragraph, index);

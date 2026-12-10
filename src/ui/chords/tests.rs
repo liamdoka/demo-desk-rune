@@ -932,6 +932,364 @@ fn click_marker_inserts_at_the_clicked_column_on_a_line_widget_lane() {
     );
 }
 
+// --- Same-offset clusters (#83) ----------------------------------------------
+
+/// Three distinct chords at offset 0 on a wide-glyph line (wide advances keep a far column
+/// clearly beyond the cluster's painted extent in every test font).
+fn cluster_state(lyrics: &str) -> AppState {
+    let mut s = AppState::default();
+    let mut song = fixtures::empty_song();
+    song.lines[0].lyrics = lyrics.to_string();
+    song.lines[0].chords = vec![Chord::new(0, "C"), Chord::new(0, "G"), Chord::new(0, "Am")];
+    song.lines.push(Line::new("second line"));
+    s.doc.open(song);
+    s
+}
+
+const WIDE_LINE: &str = "WWWWWWWWWWWWWWWW";
+
+#[test]
+fn same_offset_pills_mount_at_three_non_overlapping_rects() {
+    let rt = runtime(cluster_state(WIDE_LINE));
+    let rects = [
+        rect(&rt, "chord-pill-0-0"),
+        rect(&rt, "chord-pill-0-1"),
+        rect(&rt, "chord-pill-0-2"),
+    ];
+    for (window, name) in rects.iter().zip(["C", "G", "Am"]) {
+        assert!(
+            (window[2] - lane::chip_width(name, lane::chord_style(&rt.state))).abs() <= 0.5,
+            "pill for {name} keeps its shipped width: {window:?}"
+        );
+    }
+    assert!(
+        rects[0][1] == rects[1][1] && rects[1][1] == rects[2][1],
+        "all three pills share the lane row: {rects:?}"
+    );
+    for pair in rects.windows(2) {
+        let gap = pair[1][0] - (pair[0][0] + pair[0][2]);
+        assert!(
+            (gap - lane::CLUSTER_GAP).abs() <= 0.5,
+            "adjacent cluster pills fan with the {0} pt gap, not on top of each other: {rects:?}",
+            lane::CLUSTER_GAP
+        );
+    }
+    // The measured painted rects fan the same way the pills mount.
+    let state = cluster_state(WIDE_LINE);
+    let lyrics = lane::line_text(
+        &state.doc.edit.text,
+        &lane::slot_for(&state, 0).expect("paragraph 0"),
+    )
+    .to_string();
+    let chords = &state.doc.song.as_ref().expect("open").lines[0].chords;
+    let painted = lane::painted_rects(&lyrics, chords, lyric_style(), lane::chord_style(&state));
+    assert_eq!(painted.len(), 3);
+    assert_eq!(painted[0].0, 0.0, "the first pill sits at the anchor x");
+    assert!(
+        (painted[1].0 - (painted[0].1 + lane::CLUSTER_GAP)).abs() <= 0.01
+            && (painted[2].0 - (painted[1].1 + lane::CLUSTER_GAP)).abs() <= 0.01,
+        "painted rects fan right by width + gap: {painted:?}"
+    );
+}
+
+#[test]
+fn empty_line_cluster_paints_from_the_line_start() {
+    let mut s = AppState::default();
+    let mut song = fixtures::empty_song();
+    song.lines[0].chords = vec![Chord::new(0, "C"), Chord::new(0, "G"), Chord::new(0, "Am")];
+    s.doc.open(song);
+    let rt = runtime(s);
+
+    let field = rect(&rt, "lyrics");
+    let first = rect(&rt, "chord-pill-0-0");
+    assert!(
+        (first[0] - field[0]).abs() <= 1.0,
+        "an empty line's cluster starts at its line start: pill {first:?}, field {field:?}"
+    );
+    let second = rect(&rt, "chord-pill-0-1");
+    let third = rect(&rt, "chord-pill-0-2");
+    assert!(
+        second[0] >= first[0] + first[2] - 0.5 && third[0] >= second[0] + second[2] - 0.5,
+        "the empty-line pills fan without overlap: {first:?} {second:?} {third:?}"
+    );
+}
+
+#[test]
+fn editing_one_cluster_chip_leaves_the_other_two() {
+    let mut rt = runtime(cluster_state(WIDE_LINE));
+    rt.click("chord-pill-0-1");
+    assert_eq!(
+        rt.state.chords.selected,
+        Some((0, 1)),
+        "the middle fanned pill is separately hit-testable"
+    );
+
+    key(&mut rt, Key::Enter);
+    assert!(
+        rt.state.chords.editing.is_some(),
+        "Enter edits the middle chip"
+    );
+    rt.frame(0.0);
+    let editor = rect(&rt, "inline-chord-field");
+    let middle = rect(&rt, "chord-pill-0-1");
+    assert!(
+        editor[0] >= middle[0] - 0.5 && editor[0] < middle[0] + middle[2],
+        "the editor anchors over the addressed (fanned) pill, not the cluster anchor: \
+         editor {editor:?}, pill {middle:?}"
+    );
+    key(&mut rt, Key::Text("D".to_string()));
+    key(&mut rt, Key::Enter);
+
+    assert_eq!(
+        offsets_of(&rt.state, 0),
+        vec![
+            ("C".to_string(), 0),
+            ("D".to_string(), 0),
+            ("Am".to_string(), 0)
+        ],
+        "only the addressed chip was renamed"
+    );
+    assert_eq!(rt.state.chords.selected, Some((0, 1)));
+}
+
+#[test]
+fn delete_key_removes_only_the_selected_cluster_chip() {
+    let mut rt = runtime(cluster_state(WIDE_LINE));
+    rt.click("chord-pill-0-0");
+    assert_eq!(rt.state.chords.selected, Some((0, 0)));
+
+    let delete = KeyEvent {
+        key: Key::Delete,
+        mods: Mods::default(),
+    };
+    rt.update(|s, tx| {
+        assert!(crate::keys::on_key_capture(s, &delete, tx));
+    });
+    rt.frame(0.0);
+
+    assert_eq!(
+        offsets_of(&rt.state, 0),
+        vec![("G".to_string(), 0), ("Am".to_string(), 0)],
+        "only the first cluster chip was deleted"
+    );
+    assert!(
+        rt.find("chord-pill-0-2").is_none(),
+        "two pills remain, re-keyed by index"
+    );
+}
+
+#[test]
+fn context_menu_clear_removes_only_that_cluster_chip() {
+    let mut rt = runtime(cluster_state(WIDE_LINE));
+    let (x, y) = match rt.find("chord-pill-0-1") {
+        Some(point) => point,
+        None => panic!("the middle cluster pill is mounted"),
+    };
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(0.0);
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state
+            .chords
+            .context
+            .map(|context| (context.line, context.index)),
+        Some((0, 1)),
+        "the context menu is armed on the middle chip"
+    );
+
+    let (x, y) = match rt.find("chord-context-clear") {
+        Some(point) => point,
+        None => panic!("Clear Chord is mounted"),
+    };
+    click(&mut rt, x, y);
+
+    assert_eq!(
+        offsets_of(&rt.state, 0),
+        vec![("C".to_string(), 0), ("Am".to_string(), 0)],
+        "only the right-clicked chip was cleared"
+    );
+    assert!(rt.state.chords.context.is_none());
+}
+
+#[test]
+fn popover_clear_removes_only_the_target_cluster_chip() {
+    let mut s = cluster_state(WIDE_LINE);
+    s.chords.selected = Some((0, 1));
+    chords::add_chord(&mut s, &mut rune::Tx::default());
+    let mut rt = runtime(s);
+    assert_eq!(
+        rt.state.chords.popover.as_ref().and_then(|p| p.target),
+        Some((0, 1)),
+        "setup: the popover targets the middle chip"
+    );
+
+    let (x, y) = match rt.find("add-chord-clear") {
+        Some(point) => point,
+        None => panic!("Clear is mounted"),
+    };
+    click(&mut rt, x, y);
+
+    assert!(rt.state.chords.popover.is_none(), "the popover closed");
+    assert_eq!(
+        offsets_of(&rt.state, 0),
+        vec![("C".to_string(), 0), ("Am".to_string(), 0)],
+        "only the popover's target chip was cleared"
+    );
+}
+
+#[test]
+fn placement_free_accounts_for_fanned_cluster_extents() {
+    let s = cluster_state(WIDE_LINE);
+    assert!(
+        !lane::is_placement_free(&s, 0, 0, "D", -1),
+        "a new occupant may not join an occupied anchor"
+    );
+    assert!(
+        !lane::is_placement_free(&s, 0, 1, "D", -1),
+        "byte 1 sits under the cluster's painted extent"
+    );
+    assert!(
+        !lane::is_placement_free(&s, 0, 5, "D", -1),
+        "byte 5 sits under the last fanned pill, invisible to anchor-only geometry"
+    );
+    assert!(
+        lane::is_placement_free(&s, 0, 14, "D", -1),
+        "a column clear of the cluster's extent is free"
+    );
+    assert!(
+        lane::is_placement_free(&s, 0, 0, "D", 1),
+        "renaming a cluster member in place does not collide with its siblings"
+    );
+}
+
+#[test]
+fn nudge_moves_only_the_addressed_chip_next_to_a_cluster() {
+    let mut s = AppState::default();
+    let mut song = fixtures::empty_song();
+    song.lines[0].lyrics = WIDE_LINE.to_string();
+    song.lines[0].chords = vec![
+        Chord::new(0, "C"),
+        Chord::new(0, "G"),
+        Chord::new(0, "Am"),
+        Chord::new(14, "D"),
+    ];
+    song.lines.push(Line::new("second line"));
+    s.doc.open(song);
+    let mut tx = rune::Tx::default();
+
+    // One character from the cluster is still under its siblings' painted extent, so the
+    // nudge is refused whole — no chip in the cluster changes.
+    assert!(
+        !chords::nudge(&mut s, 0, 1, 1, &mut tx),
+        "a cluster member cannot nudge into its siblings' painted extent"
+    );
+    assert_eq!(
+        offsets_of(&s, 0),
+        vec![
+            ("C".to_string(), 0),
+            ("G".to_string(), 0),
+            ("Am".to_string(), 0),
+            ("D".to_string(), 14)
+        ]
+    );
+
+    // The far chip nudges by index; the cluster is untouched.
+    assert!(chords::nudge(&mut s, 0, 3, 1, &mut tx), "D nudges right");
+    assert_eq!(
+        offsets_of(&s, 0),
+        vec![
+            ("C".to_string(), 0),
+            ("G".to_string(), 0),
+            ("Am".to_string(), 0),
+            ("D".to_string(), 15)
+        ]
+    );
+    assert_eq!(s.chords.selected, Some((0, 3)));
+    assert!(chords::nudge(&mut s, 0, 3, -1, &mut tx), "D nudges back");
+    assert_eq!(
+        offsets_of(&s, 0).last().map(|(_, at)| *at),
+        Some(14),
+        "only D moved"
+    );
+}
+
+#[test]
+fn drag_moves_only_the_addressed_cluster_chip() {
+    let mut rt = runtime(cluster_state(WIDE_LINE));
+    let (lyrics, rect) = line_at(&rt, 0);
+    assert_eq!(lyrics, WIDE_LINE);
+    let from = match rt.find("chord-pill-0-1") {
+        Some(point) => point,
+        None => panic!("the middle cluster pill is mounted"),
+    };
+
+    drag(&mut rt, from, char_centre(&lyrics, rect, 14, -8.0));
+
+    assert_eq!(
+        offsets_of(&rt.state, 0),
+        vec![
+            ("C".to_string(), 0),
+            ("Am".to_string(), 0),
+            ("G".to_string(), 14)
+        ],
+        "only the dragged middle chip moved; its siblings kept offset 0 and order"
+    );
+}
+
+#[test]
+fn cluster_undo_restores_only_the_addressed_chip() {
+    let mut s = cluster_state(WIDE_LINE);
+    let mut tx = rune::Tx::default();
+
+    assert!(chords::set_chord_at_index(&mut s, 0, 1, "D"));
+    assert_eq!(
+        offsets_of(&s, 0),
+        vec![
+            ("C".to_string(), 0),
+            ("D".to_string(), 0),
+            ("Am".to_string(), 0)
+        ]
+    );
+    assert!(chords::undo(&mut s, &mut tx), "rename undoes");
+    assert_eq!(
+        offsets_of(&s, 0),
+        vec![
+            ("C".to_string(), 0),
+            ("G".to_string(), 0),
+            ("Am".to_string(), 0)
+        ]
+    );
+
+    assert!(chords::clear_chord_at_index(&mut s, 0, 1));
+    assert_eq!(
+        offsets_of(&s, 0),
+        vec![("C".to_string(), 0), ("Am".to_string(), 0)]
+    );
+    assert!(chords::undo(&mut s, &mut tx), "clear undoes");
+    assert_eq!(
+        offsets_of(&s, 0),
+        vec![
+            ("C".to_string(), 0),
+            ("G".to_string(), 0),
+            ("Am".to_string(), 0)
+        ],
+        "the cleared chip returns at its recorded index inside the cluster"
+    );
+
+    assert!(chords::move_chord_at_index(&mut s, 0, 1, 0, 14, &mut tx));
+    assert!(chords::undo(&mut s, &mut tx), "move undoes");
+    assert_eq!(
+        offsets_of(&s, 0),
+        vec![
+            ("C".to_string(), 0),
+            ("G".to_string(), 0),
+            ("Am".to_string(), 0)
+        ],
+        "the moved chip returns to its recorded index; siblings never changed"
+    );
+}
+
 // --- Add Chord popover (#24) -------------------------------------------------
 
 fn rect(rt: &Runtime<AppState>, key: &str) -> [f32; 4] {
