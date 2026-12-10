@@ -3,9 +3,9 @@
 //!
 //! A chord normally decorates one character. The plain rebase drops chords inside replaced text,
 //! but a deletion with no replacement text clamps them toward the deletion point instead of
-//! dropping them — spreading to the nearest available spots when the point itself is taken, and
-//! bunching at the front only once the line is empty — so clearing a line char by char keeps
-//! every chord;
+//! dropping them — moving forward to the nearest available spot when the point itself is taken,
+//! and bunching at the point itself when no forward spot is free — so clearing a line char by
+//! char keeps every chord, in its original order;
 //! the sheet layer adds two survival rules (#80): replacing a line's entire
 //! lyrics keeps that line's chord names clamped to the new text, and a deliberate two-line join
 //! shifts the lower line's chords onto the merged line. The migration source stores chord offsets as a
@@ -31,29 +31,24 @@ fn boundaries(text: &str) -> Vec<usize> {
         .collect()
 }
 
-/// The nearest available spot to `intended` among `boundaries`: the intended spot itself
-/// when free, else the smallest free boundary after it (appended past the occupant), else
-/// the largest free boundary before it. `None` when every boundary is occupied.
-fn nearest_available(
+/// The smallest available spot at or after `intended` among `boundaries`: the intended
+/// spot itself when free, else the smallest free boundary after it (appended past the
+/// occupant). `None` when no boundary at or after `intended` is free.
+///
+/// Never behind `intended`: a displaced chord must not leapfrog chords sitting before the
+/// deletion point — falling backward past them inverted their musical order (a later chord
+/// landed left of an earlier one, overlapping it). Callers stack at `intended` instead,
+/// where the lane fans same-offset pills in input order.
+fn forward_available(
     intended: usize,
     boundaries: &[usize],
     occupied: &std::collections::BTreeSet<usize>,
 ) -> Option<usize> {
-    if !occupied.contains(&intended) {
-        return Some(intended);
-    }
     boundaries
         .iter()
         .copied()
-        .filter(|at| *at > intended && !occupied.contains(at))
+        .filter(|at| *at >= intended && !occupied.contains(at))
         .min()
-        .or_else(|| {
-            boundaries
-                .iter()
-                .copied()
-                .filter(|at| *at < intended && !occupied.contains(at))
-                .max()
-        })
 }
 
 /// Trim names, drop empties, clamp to the line length (on a scalar boundary), and stable-sort
@@ -67,10 +62,10 @@ fn nearest_available(
 /// duplicates: both survive there (stacked), because the clamp must not destroy a chord.
 ///
 /// Chords whose offset had to clamp (past the end, or floored off a scalar) are placed after
-/// every chord that kept its offset, and append to the nearest available spot when their
-/// clamped spot is taken — so a whole-line replacement that shrinks the line spreads its
-/// surviving chords over the tail instead of piling them all on the append slot. When no
-/// spot is available (an empty line) they keep the clamped spot, stacked as before.
+/// every chord that kept its offset, and append to the nearest available spot at or after
+/// their clamped spot when it is taken. They never move behind it: falling backward past a
+/// kept chord would invert their order. When no spot at or after it is available they keep
+/// the clamped spot, stacked in input order (the lane fans same-offset pills).
 pub fn normalize_chords(line: &mut Line) {
     let boundaries = boundaries(&line.lyrics);
     let displaced = |at: usize| {
@@ -126,7 +121,7 @@ pub fn normalize_chords(line: &mut Line) {
             continue;
         }
         let intended = floor_char_boundary(&line.lyrics, chord.at as usize);
-        let spot = nearest_available(intended, &boundaries, &occupied).unwrap_or(intended);
+        let spot = forward_available(intended, &boundaries, &occupied).unwrap_or(intended);
         place(
             &mut placed,
             &mut occupied,
@@ -185,9 +180,10 @@ pub fn common_suffix_bytes(a: &str, b: &str, prefix: usize) -> usize {
 /// - chords inside a pure deletion — no replacement text in the span — clamp to the deletion
 ///   point instead of dropping, so backspacing or forward-deleting a line empty leaves its
 ///   chords bunched at offset 0 rather than destroying them one character at a time; a clamped
-///   chord whose spot is already occupied appends to the nearest available spot instead
-///   (forward first, then backward), so displaced chords never stack on one position while
-///   the line still has a free one,
+///   chord whose spot is already occupied appends to the nearest available spot at or after
+///   the deletion point instead, and stacks at the deletion point when there is none — never
+///   behind it, where it would leapfrog (and overlap) a chord that kept its place before
+///   the deletion, inverting the two chords' order,
 /// - chords after the change shift by the byte delta,
 /// - a chord sitting exactly on a pure insertion point stays at that offset, so typing at the
 ///   chord's character keeps the chord there,
@@ -268,7 +264,8 @@ fn rebase_inner(prev: &str, next: &str, chords: &[Chord], caret_rel: Option<usiz
     let pure_deletion = next_end == prefix;
     // Chords clamped out of a pure-deletion span are placed second, after every chord that
     // kept or shifted its anchor, so a clamped chord can tell which spots are taken and
-    // append to the nearest available one instead of stacking on an occupied position.
+    // append to the nearest available one at or after the deletion point instead of
+    // stacking on an occupied position.
     let clamped = |at: usize| pure_deletion && at >= prefix && at < prev_end;
 
     fn place(
@@ -342,9 +339,10 @@ fn rebase_inner(prev: &str, next: &str, chords: &[Chord], caret_rel: Option<usiz
             .filter(|(_, chord)| clamped(chord.at as usize))
         {
             let intended = floor_char_boundary(next, prefix);
-            // Nearest available spot (forward first, then backward); no spot at all (an
-            // empty line, or every boundary taken) keeps the intended spot, stacked.
-            let spot = nearest_available(intended, &boundaries, &occupied);
+            // Nearest available spot at or after the deletion point; none there (the line
+            // ends there, or every later boundary is taken) keeps the intended spot,
+            // stacked in input order behind the chords already there.
+            let spot = forward_available(intended, &boundaries, &occupied);
             place(
                 &mut rebased,
                 &mut occupied,
