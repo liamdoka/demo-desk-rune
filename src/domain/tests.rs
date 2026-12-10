@@ -664,9 +664,9 @@ fn rebase_typing_at_the_chord_keeps_it_at_that_offset() {
 #[test]
 fn rebase_deleting_the_chorded_character_clamps_to_the_deletion_point() {
     let rebased = rebase_chords("Hello", "Hllo", &chords(&[(1, "E"), (2, "L")]));
-    // A pure deletion keeps its chords: "E" slides to the deletion point, joining the
-    // second chord as it rides its character left.
-    assert_eq!(rebased, chords(&[(1, "E"), (1, "L")]));
+    // A pure deletion keeps its chords: "L" rides its character left to the deletion
+    // point, and "E" — whose spot that now occupies — appends to the next available spot.
+    assert_eq!(rebased, chords(&[(1, "L"), (2, "E")]));
 }
 
 #[test]
@@ -694,11 +694,34 @@ fn rebase_deleting_everything_keeps_chords_at_zero() {
 }
 
 #[test]
-fn rebase_emoji_never_splits_a_scalar() {
-    // "Hi 👋" is 7 bytes (H i space + 4-byte emoji). Deleting the emoji clamps its chord to
-    // the deletion point, where the end anchor also lands after shifting left by four bytes.
+fn rebase_pure_deletion_spreads_clamped_chords_to_available_spots() {
+    // Deleting "Mel" clamps all three chords to the deletion point (byte 2); instead of
+    // stacking them on one occupied spot, each takes the nearest available spot after it.
+    let rebased = rebase_chords(
+        "I Melody",
+        "I ody",
+        &chords(&[(2, "A"), (3, "A"), (4, "B")]),
+    );
+    assert_eq!(rebased, chords(&[(2, "A"), (3, "A"), (4, "B")]));
+}
+
+#[test]
+fn rebase_pure_deletion_clamp_avoids_an_occupied_spot() {
+    // The clamped chord's spot is taken by a chord that shifted into it: it appends to
+    // the next available spot forward, or backward when the line ends there.
+    let rebased = rebase_chords("Hello", "Hllo", &chords(&[(1, "E"), (2, "L")]));
+    assert_eq!(rebased, chords(&[(1, "L"), (2, "E")]));
     let rebased = rebase_chords("Hi 👋", "Hi ", &chords(&[(3, "C"), (7, "G")]));
-    assert_eq!(rebased, chords(&[(3, "C"), (3, "G")]));
+    assert_eq!(rebased, chords(&[(2, "C"), (3, "G")]));
+}
+
+#[test]
+fn rebase_emoji_never_splits_a_scalar() {
+    // "Hi 👋" is 7 bytes (H i space + 4-byte emoji). Deleting the emoji clamps its chord
+    // toward the deletion point, which the end anchor takes by shifting left four bytes;
+    // the clamped chord appends to the nearest available spot behind it.
+    let rebased = rebase_chords("Hi 👋", "Hi ", &chords(&[(3, "C"), (7, "G")]));
+    assert_eq!(rebased, chords(&[(2, "C"), (3, "G")]));
     for chord in &rebased {
         assert!("Hi ".is_char_boundary(chord.at as usize));
     }

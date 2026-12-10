@@ -2556,7 +2556,7 @@ mod tests {
     fn paste_is_one_undo_step_for_text_plus_chords() {
         // The paste is a single `TextEdit::paste`, so one Cmd+Z reverts the pasted text. The
         // model rebase that follows is a pure deletion, which now clamps rather than drops:
-        // the pasted chords stay bunched at the paste point instead of reverting with the
+        // the pasted chords stay spread from the paste point instead of reverting with the
         // text. (Chords the paste overwrote by replacing a selection are not resurrected —
         // the same lossy rebase plain typing has always had; this test covers the
         // collapsed-caret insertion.)
@@ -2588,8 +2588,8 @@ mod tests {
         assert_eq!(song.lines[2].lyrics, "omega");
         assert_eq!(
             song.lines[2].chords,
-            vec![Chord::new(0, "C"), Chord::new(0, "G")],
-            "the pure-deletion rebase bunches the pasted chords at the undo point: {:?}",
+            vec![Chord::new(0, "C"), Chord::new(1, "G")],
+            "the pure-deletion rebase spreads the pasted chords from the undo point: {:?}",
             song.lines[2].chords
         );
         assert_eq!(
@@ -2744,12 +2744,40 @@ mod tests {
         assert_eq!(song.lines[1].lyrics, "");
         assert_eq!(
             song.lines[1].chords,
-            vec![Chord::new(0, "D"), Chord::new(0, "A")],
-            "forward-deleting the line empty keeps its chords, bunched at the front"
+            vec![Chord::new(0, "A"), Chord::new(0, "D")],
+            "forward-deleting the line empty keeps its chords, bunched at the front \
+             (A lands on the deletion point as the survivor of the last steps, so D \
+             appends after it before both settle at 0 on the empty line)"
         );
         assert_eq!(
             song.lines[0].chords,
             vec![Chord::new(0, "C"), Chord::new(6, "G")]
+        );
+    }
+
+    #[test]
+    fn deleting_chorded_words_spreads_their_chords_to_available_spots() {
+        // Deleting "Mel" from "I Melody" pure-deletes the span its three chords sat on.
+        // They must not stack on the deletion point: each takes the nearest available
+        // spot after it (the surviving "ody" letters), so no two chords overlap.
+        let root = TempRoot::new("sheet-delete-spread-chords");
+        let mut song = fixtures::empty_song();
+        song.lines[0].lyrics = "I Melody".to_string();
+        song.lines[0].chords = vec![Chord::new(2, "A"), Chord::new(3, "A"), Chord::new(4, "B")];
+        song.lines.push(Line::new("omega"));
+        let mut rt = headless(&root, Some(song));
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+
+        caret_at(&mut rt, starts[0]);
+        select(&mut rt, starts[0] + 2, starts[0] + 5);
+        press(&mut rt, Key::Backspace, Mods::default());
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines[0].lyrics, "I ody");
+        assert_eq!(
+            song.lines[0].chords,
+            vec![Chord::new(2, "A"), Chord::new(3, "A"), Chord::new(4, "B")],
+            "displaced chords spread to the nearest available spots instead of overlapping"
         );
     }
 
