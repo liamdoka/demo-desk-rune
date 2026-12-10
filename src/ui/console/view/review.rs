@@ -39,12 +39,12 @@ pub(super) fn review_sheet(s: &AppState, k: &Kit, review: &Review) -> El {
     col()
         .key("review-sheet")
         .w_full()
-        // A half-point top rule (drawn inside the sheet's bounds, so it adds no height)
-        // separates the sheet from the list/strip area above it.
-        .border_sides([0.5, 0.0, 0.0, 0.0], k.c.border_muted)
+        // No top rule: whitespace separates the sheet from the list above (the pane's gap
+        // plus this top padding), instead of a hairline the header text sat against.
+        .pt(space::S3)
         // The pane's bottom padding is 0 (the footer used to carry it), so the sheet carries
         // its own clearance for the decision row.
-        .pb(space::S2)
+        .pb(space::S3)
         .child(review_card(s, k, review))
 }
 
@@ -71,7 +71,7 @@ pub(super) fn review_card(s: &AppState, k: &Kit, review: &Review) -> El {
     col()
         .key("console-review")
         .w_full()
-        .gap(space::S2)
+        .gap(space::S3)
         .child(
             row()
                 .w_full()
@@ -107,7 +107,7 @@ pub(super) fn review_card(s: &AppState, k: &Kit, review: &Review) -> El {
                 }),
         )
         .child(trim_card(s, k, review))
-        .child(review_transport(s, k, review))
+        .child(review_transport(s, k))
         .child(
             row()
                 .w_full()
@@ -136,53 +136,60 @@ pub(super) fn review_card(s: &AppState, k: &Kit, review: &Review) -> El {
         )
 }
 
-/// A just-recorded take's first review: Just recorded header with the duration, "Take N" and
-/// its section tag (the tag carries the section, so the title does not repeat it), the trim
-/// waveform, the in-sheet transport over the draft, and exactly the two decisions — Try again
-/// discards the take and records over, Done commits the draft trim to the row. No Save as
-/// Take, Revert or Trash here.
+/// A just-recorded take's first review: Just recorded header, "Take N" with its draft
+/// duration underneath and its section tag (the tag carries the section, so the title does
+/// not repeat it), the trim waveform, the in-sheet transport over the draft, and exactly the
+/// two decisions — Try again discards the take and records over, Done commits the draft trim
+/// to the row. No Save as Take, Revert or Trash here.
+///
+/// The draft duration appears once, under the title (mirroring an opened take's header);
+/// the trim card shows the start–end range it is measured over, and the transport carries
+/// no readout of its own. Groups sit a `S3` apart; the header's own rows a tighter `S2`.
 fn fresh_card(s: &AppState, k: &Kit, review: &Review, name: &str, take: Option<&Take>) -> El {
     let title = take.map_or_else(|| name.to_owned(), |take| format!("Take {}", take.number));
     col()
         .key("console-review")
         .w_full()
-        .gap(space::S2)
+        .gap(space::S3)
         .child(
-            row()
+            col()
                 .w_full()
-                .justify_between()
-                .center_y()
-                .child(live_label(k, "JUST RECORDED"))
+                .gap(space::S2)
+                .child(row().w_full().child(live_label(k, "JUST RECORDED")))
                 .child(
-                    text(format_duration(review.duration))
-                        .font(type_::meta(k))
-                        .color(k.c.text_muted),
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .center_y()
+                        .gap(space::S1)
+                        .child(
+                            col()
+                                .gap(2.0)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .child(
+                                    text(title)
+                                        .font(type_::title_lg(k))
+                                        .color(k.c.text_base)
+                                        .truncate(),
+                                )
+                                .child(
+                                    text(format_duration(review.draft_duration()))
+                                        .font(type_::meta(k))
+                                        .color(k.c.text_muted),
+                                ),
+                        )
+                        .child(section_tag_for(
+                            s,
+                            k,
+                            take.and_then(|take| take.section),
+                            take.map(|take| take.section_snapshot.as_str())
+                                .unwrap_or_default(),
+                        )),
                 ),
         )
-        .child(
-            row()
-                .w_full()
-                .justify_between()
-                .center_y()
-                .gap(space::S1)
-                .child(
-                    col().grow(1.0).min_w(0.0).child(
-                        text(title)
-                            .font(type_::title_lg(k))
-                            .color(k.c.text_base)
-                            .truncate(),
-                    ),
-                )
-                .child(section_tag_for(
-                    s,
-                    k,
-                    take.and_then(|take| take.section),
-                    take.map(|take| take.section_snapshot.as_str())
-                        .unwrap_or_default(),
-                )),
-        )
         .child(trim_card(s, k, review))
-        .child(review_transport(s, k, review))
+        .child(review_transport(s, k))
         .child(
             row()
                 .key("review-decisions")
@@ -218,10 +225,10 @@ fn fresh_card(s: &AppState, k: &Kit, review: &Review, name: &str, take: Option<&
 
 /// The review transport (both review modes): three compact icon-only buttons — 28 pt squares
 /// in the kit's neutral bordered skin, so they read as transport controls, not primary
-/// actions — plus the trim readouts at the trailing edge. Icon-only keeps the row inside the
-/// 284 pt content width with the readout unclipped. Play is disabled while already playing,
-/// Pause while not playing, Stop while nothing is loaded.
-fn review_transport(s: &AppState, k: &Kit, review: &Review) -> El {
+/// actions. No trailing readout: the trim card already shows the draft range these buttons
+/// play, so repeating it here only duplicated the numbers. Play is disabled while already
+/// playing, Pause while not playing, Stop while nothing is loaded.
+fn review_transport(s: &AppState, k: &Kit) -> El {
     let state = s.audio.playback.state();
     let playing = state == PlaybackState::Playing;
     let transport =
@@ -262,17 +269,6 @@ fn review_transport(s: &AppState, k: &Kit, review: &Review) -> El {
             !active,
             stop_review,
         ))
-        .child(el().grow(1.0).a11y_hidden())
-        .child(
-            text(format!(
-                "{} – {}",
-                trim_clock(review.draft_start),
-                trim_clock(review.draft_end)
-            ))
-            .key("review-trim-readout")
-            .font(type_::mono_caption(k))
-            .color(k.c.text_muted),
-        )
 }
 
 fn done_button(k: &Kit, changed: bool) -> El {
@@ -294,7 +290,7 @@ fn missing_card(k: &Kit, review: &Review, name: &str) -> El {
     col()
         .key("console-missing")
         .w_full()
-        .gap(space::S2)
+        .gap(space::S3)
         .child(
             row()
                 .w_full()
@@ -418,7 +414,7 @@ fn trim_card(s: &AppState, k: &Kit, review: &Review) -> El {
 
     chrome::card_surface(
         k,
-        col().key("trim-card").gap(space::S1).child(canvas).child(
+        col().key("trim-card").gap(space::S2).child(canvas).child(
             row()
                 .w_full()
                 .items_center()
@@ -442,12 +438,7 @@ fn trim_card(s: &AppState, k: &Kit, review: &Review) -> El {
                 )
                 .child(trim_slider(
                     k, "trim-end", "Trim end", end, duration, start, end, false,
-                ))
-                .child(
-                    text(format!("  ·  {}", format_duration(review.draft_duration())))
-                        .font(type_::mono_caption(k))
-                        .color(k.c.text_muted),
-                ),
+                )),
         ),
     )
 }

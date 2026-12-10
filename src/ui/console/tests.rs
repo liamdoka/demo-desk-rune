@@ -2528,6 +2528,10 @@ fn scenes_render() {
         rt.find("review-try-again").is_none(),
         "an existing-take review has no Try again"
     );
+    assert!(
+        rt.find("review-trim-readout").is_none(),
+        "the transport does not repeat the trim card's start–end readout"
+    );
 
     // The fresh-review scene: the just-recorded row is hidden from the list, the sheet carries
     // the transport and exactly Try again / Done, and the pinned take stays above it.
@@ -2554,7 +2558,13 @@ fn scenes_render() {
     ] {
         assert!(rt.find(key).is_some(), "console-review-fresh misses {key}");
     }
-    for key in ["review-save", "review-revert", "review-trash", "record-key"] {
+    for key in [
+        "review-save",
+        "review-revert",
+        "review-trash",
+        "record-key",
+        "review-trim-readout",
+    ] {
         assert!(
             rt.find(key).is_none(),
             "console-review-fresh shows no {key}"
