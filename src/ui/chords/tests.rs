@@ -1478,3 +1478,95 @@ fn losing_focus_commits_a_valid_new_chord_and_clears_hover() {
         "focus left the inline field"
     );
 }
+
+// --- Inline chord field sizing (#82) --------------------------------------------
+
+/// The inline field is content-sized from the `C` placeholder while empty, grows with every
+/// keystroke and shrinks on Backspace, anchored at its left edge throughout.
+#[test]
+fn inline_chord_field_grows_and_shrinks_with_the_draft() {
+    let mut rt = runtime(fixture());
+    open_new_chord_editor(&mut rt);
+
+    let empty = rect(&rt, "inline-chord-field");
+    let placeholder_width = lane::chip_width("C") + 16.0;
+    assert!(
+        empty[2] < 40.0,
+        "the empty field is minimal, not the old 78 pt wide: {empty:?}"
+    );
+    assert!(
+        (empty[2] - placeholder_width).abs() <= 1.0,
+        "empty width {} is the C placeholder plus padding ({placeholder_width})",
+        empty[2]
+    );
+
+    for ch in "Gmaj7".chars() {
+        key(&mut rt, Key::Text(ch.to_string()));
+    }
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state
+            .chords
+            .editing
+            .as_ref()
+            .map(|edit| edit.edit.text.as_str()),
+        Some("Gmaj7"),
+        "setup: the draft reached the field"
+    );
+    let grown = rect(&rt, "inline-chord-field");
+    assert!(
+        grown[2] > empty[2],
+        "typing Gmaj7 grew the field: {} -> {}",
+        empty[2],
+        grown[2]
+    );
+    // No clipping: the field covers the text measured in its own style, plus its horizontal
+    // padding (6 pt a side) and border (1 pt a side), and the chip-based sizing.
+    let field_text = measure("Gmaj7", &[], theme::type_::mono(11.0, 600.0), None).0;
+    assert!(
+        grown[2] + 1.0 >= field_text + 14.0,
+        "Gmaj7 field {} fits its text ({field_text}) plus padding",
+        grown[2]
+    );
+    assert!(
+        grown[2] + 1.0 >= lane::chip_width("Gmaj7") + 16.0,
+        "Gmaj7 field {} fits the measured chip width plus padding ({})",
+        grown[2],
+        lane::chip_width("Gmaj7") + 16.0
+    );
+    assert!(
+        (grown[0] - empty[0]).abs() <= 1.0,
+        "the left anchor stayed put while growing: empty {empty:?}, grown {grown:?}"
+    );
+
+    for _ in 0..4 {
+        key(&mut rt, Key::Backspace);
+    }
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state
+            .chords
+            .editing
+            .as_ref()
+            .map(|edit| edit.edit.text.as_str()),
+        Some("G"),
+        "setup: Backspace trimmed the draft to G"
+    );
+    let shrunk = rect(&rt, "inline-chord-field");
+    assert!(
+        shrunk[2] < grown[2],
+        "backspacing to G shrank the field: {} -> {}",
+        grown[2],
+        shrunk[2]
+    );
+    assert!(
+        (shrunk[2] - (lane::chip_width("G") + 16.0)).abs() <= 1.0,
+        "shrunk width {} is the G chip width plus padding ({})",
+        shrunk[2],
+        lane::chip_width("G") + 16.0
+    );
+    assert!(
+        (shrunk[0] - empty[0]).abs() <= 1.0,
+        "the left anchor stayed put while shrinking: empty {empty:?}, shrunk {shrunk:?}"
+    );
+}
