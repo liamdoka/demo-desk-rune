@@ -81,6 +81,37 @@ pub struct LyricClipboard {
     pub lines: Vec<Vec<Chord>>,
 }
 
+/// One recorded text state for chord undo/redo: the synced text and every line's chords
+/// at that state, by paragraph index. When the editor text returns to a recorded state
+/// (field undo/redo), chords restore from here instead of rebasing forward from the
+/// damaged intermediate state — the rebase is lossy (clamping/deduping destroys original
+/// positions), so without snapshots undo could never restore them.
+pub(crate) struct ChordHistoryEntry {
+    hash: u64,
+    text: String,
+    chords: Vec<Vec<Chord>>,
+}
+
+impl ChordHistoryEntry {
+    fn new(text: String, chords: Vec<Vec<Chord>>) -> Self {
+        let hash = fnv1a(text.as_bytes());
+        Self { hash, text, chords }
+    }
+}
+
+/// FNV-1a 64-bit: a cheap deterministic digest to short-circuit history text compares.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// Bound on [`SheetDoc::chord_history`] entries; older states fall back to plain rebase.
+const CHORD_HISTORY_MAX: usize = 48;
+
 /// The loaded song and its editor.
 #[derive(Default)]
 pub struct SheetDoc {
@@ -114,6 +145,11 @@ pub struct SheetDoc {
     /// document, not `AppState`, beside the editor whose selection produced it. A paste only
     /// honours it when the clipboard text still matches exactly.
     pub clipboard: Option<LyricClipboard>,
+    /// Chord snapshots per recorded text state, for undo/redo restoration (see
+    /// [`ChordHistoryEntry`]). Seeded on [`SheetDoc::open`]; matched by exact text.
+    pub(crate) chord_history: Vec<ChordHistoryEntry>,
+    /// Which [`Self::chord_history`] entry the current synced text corresponds to.
+    pub(crate) chord_history_index: usize,
 }
 
 pub(crate) type DocumentWork = Box<dyn FnOnce() + Send>;
@@ -130,8 +166,12 @@ impl SheetDoc {
             .unwrap_or(0);
         let mut edit = TextEdit::new(text.clone());
         edit.set_caret(caret.min(text.len()));
+        let chords_snapshot: Vec<Vec<Chord>> =
+            song.lines.iter().map(|line| line.chords.clone()).collect();
         self.song = Some(song);
         self.edit = edit;
+        self.chord_history = vec![ChordHistoryEntry::new(text.clone(), chords_snapshot)];
+        self.chord_history_index = 0;
         self.text = text;
         self.anchors = anchors;
         self.revision = self.revision.wrapping_add(1);
@@ -188,6 +228,8 @@ pub(crate) fn clear(s: &mut AppState, tx: &mut Tx) {
     crate::ui::console::forget_playback(s);
     s.doc.song = None;
     s.doc.edit = TextEdit::default();
+    s.doc.chord_history.clear();
+    s.doc.chord_history_index = 0;
     s.doc.text.clear();
     s.doc.anchors.clear();
     s.doc.revision = s.doc.revision.wrapping_add(1);
@@ -312,6 +354,23 @@ pub fn refresh_structure(s: &mut AppState) -> bool {
     sync_structure(s)
 }
 
+/// Find the history entry whose text is exactly `text` (hash first, then full compare),
+/// preferring the next entry (redo), then earlier ones nearest-first (undo steps,
+/// including grouped field undos that jump several entries), then later ones.
+fn find_chord_history(
+    history: &[ChordHistoryEntry],
+    index: usize,
+    text: &str,
+    hash: u64,
+) -> Option<usize> {
+    let hits = |j: usize| history[j].hash == hash && history[j].text == text;
+    std::iter::once(index + 1)
+        .chain((0..index.min(history.len())).rev())
+        .chain((index + 2)..history.len())
+        .filter(|&j| j < history.len())
+        .find(|&j| hits(j))
+}
+
 /// The text → document direction: rebase the changed lines into the song.
 fn sync_text(s: &mut AppState) -> bool {
     let SheetDoc {
@@ -320,6 +379,8 @@ fn sync_text(s: &mut AppState) -> bool {
         anchors,
         text,
         text_generation,
+        chord_history,
+        chord_history_index,
         ..
     } = &mut s.doc;
     let Some(song) = song.as_mut() else {
@@ -348,6 +409,32 @@ fn sync_text(s: &mut AppState) -> bool {
         edit.amend_text(next.clone());
     }
     *anchors = anchors_for(song, &next);
+    // Chord history: if this text is a recorded state (field undo/redo returned to it),
+    // restore that state's chords by paragraph index — the rebase above is lossy and
+    // cannot reconstruct them. Otherwise record the new state, dropping any redo tail.
+    let hash = fnv1a(next.as_bytes());
+    match find_chord_history(chord_history, *chord_history_index, &next, hash) {
+        Some(found) if found != *chord_history_index => {
+            let restored = chord_history[found].chords.clone();
+            for (line, chords) in song.lines.iter_mut().zip(restored) {
+                line.chords = chords;
+            }
+            *chord_history_index = found;
+        }
+        Some(_) => {}
+        None => {
+            chord_history.truncate(*chord_history_index + 1);
+            chord_history.push(ChordHistoryEntry::new(
+                next.clone(),
+                song.lines.iter().map(|line| line.chords.clone()).collect(),
+            ));
+            *chord_history_index = chord_history.len() - 1;
+            while chord_history.len() > CHORD_HISTORY_MAX {
+                chord_history.remove(0);
+                *chord_history_index -= 1;
+            }
+        }
+    }
     *text = next;
     *text_generation = text_generation.wrapping_add(1);
     true
@@ -2709,12 +2796,10 @@ mod tests {
 
     #[test]
     fn paste_is_one_undo_step_for_text_plus_chords() {
-        // The paste is a single `TextEdit::paste`, so one Cmd+Z reverts the pasted text. The
-        // model rebase that follows is a pure deletion, which now clamps rather than drops:
-        // the pasted chords stay spread from the paste point instead of reverting with the
-        // text. (Chords the paste overwrote by replacing a selection are not resurrected —
-        // the same lossy rebase plain typing has always had; this test covers the
-        // collapsed-caret insertion.)
+        // The paste is a single `TextEdit::paste`, so one Cmd+Z reverts the pasted text.
+        // The chord-history snapshot recorded at the paste sync restores the pre-paste
+        // chords with it, instead of the forward rebase leaving them spread at the paste
+        // point. (This test covers the collapsed-caret insertion.)
         let root = TempRoot::new("sheet-clip-undo");
         let (mut rt, _board) = clipboard_rt(&root, two_chord_song());
         let starts = paragraph_starts(&rt.state.doc.edit.text);
@@ -2743,8 +2828,8 @@ mod tests {
         assert_eq!(song.lines[2].lyrics, "omega");
         assert_eq!(
             song.lines[2].chords,
-            vec![Chord::new(0, "C"), Chord::new(1, "G")],
-            "the pure-deletion rebase spreads the pasted chords from the undo point: {:?}",
+            Vec::<Chord>::new(),
+            "undo restores the pre-paste chords (none on this line): {:?}",
             song.lines[2].chords
         );
         assert_eq!(
@@ -3020,6 +3105,56 @@ mod tests {
             "the second line object survives"
         );
         assert_eq!(song.lines[0].chords, vec![Chord::new(0, "G")]);
+    }
+
+    #[test]
+    fn undo_and_redo_restore_chords_to_their_original_locations() {
+        // Deleting a chorded line bunches its chords on the empty line (both `A`s survive:
+        // distinct original offsets are not duplicates). Undo must restore the exact
+        // original lyric/chord state, and redo must reapply the deletion state — the
+        // chord-history snapshot keyed by synced text makes both exact.
+        let root = TempRoot::new("sheet-undo-chords");
+        let mut song = fixtures::empty_song();
+        song.lines[0].lyrics = "I hear a songbird's mel-ody".to_string();
+        song.lines[0].chords = vec![Chord::new(2, "A"), Chord::new(21, "B"), Chord::new(25, "A")];
+        song.lines.push(Line::new("omega"));
+        let mut rt = headless(&root, Some(song));
+
+        triple_click_first_line(&mut rt);
+        press(&mut rt, Key::Backspace, Mods::default());
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines[0].lyrics, "");
+        assert_eq!(
+            song.lines[0].chords,
+            vec![Chord::new(0, "A"), Chord::new(0, "B"), Chord::new(0, "A")],
+            "all three chords survive the deletion, bunched at 0"
+        );
+
+        cmd(&mut rt, 'z');
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines[0].lyrics, "I hear a songbird's mel-ody");
+        assert_eq!(
+            song.lines[0].chords,
+            vec![Chord::new(2, "A"), Chord::new(21, "B"), Chord::new(25, "A")],
+            "undo restores every chord to its original location"
+        );
+
+        press(
+            &mut rt,
+            Key::Command('z'),
+            Mods {
+                cmd: true,
+                shift: true,
+                ..Mods::default()
+            },
+        );
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines[0].lyrics, "", "redo reapplies the deletion");
+        assert_eq!(
+            song.lines[0].chords,
+            vec![Chord::new(0, "A"), Chord::new(0, "B"), Chord::new(0, "A")],
+            "redo restores the bunched state exactly"
+        );
     }
 
     #[test]
