@@ -1,4 +1,4 @@
-# Running Demo Desk (Rune)
+# Running Demo Desk
 
 ## Toolchain and pin
 
@@ -10,9 +10,6 @@ xcode-select --install                       # clang, Metal, codesign/notarytool
 Rune is pre-release and pinned by **one revision**. The `rune` dependency and all nine
 `[patch.crates-io]` entries in `Cargo.toml` must carry the same URL and `rev`; Cargo does not inherit
 patches from a dependency. `scripts/check-pins.sh Cargo.toml` fails if they drift.
-
-Do not bump the pin inside a feature branch: a bump is its own task (rebuild, full scene suite,
-review the diff).
 
 ## Everyday commands
 
@@ -64,7 +61,7 @@ scripts/instance-guard.sh                    # headless refusal + active-recordi
 scripts/journey.sh out
 ```
 
-Builds with `--no-default-features` (headless runs use U04's recorder, not U05's native bridge),
+Builds with `--no-default-features` to use the headless recorder,
 creates a song, types lyrics, adds a section and a chord, records two seconds from the fake
 microphone, trims, saves a version and exports `out/journey-lyrics.txt`, then checks its content.
 `cargo test` runs the same journey (`src/journey.rs`) plus rename and archive, where a static script
@@ -91,7 +88,7 @@ open "dist/Demo Desk.app"
 ```
 
 `--local` applies the sandbox and `audio-input` entitlements but skips notarization, so the app
-prompts for the microphone and shares the Swift app's container. On first launch the one-time
+prompts for the microphone. On first launch the one-time
 SwiftData import runs automatically on the launch worker, before the library scan; there is no
 import prompt. It requires an installed `Apple Development:` identity; none or several candidates
 fail early with the hash and name of every installed identity. An explicit `IDENT` must match
@@ -129,7 +126,7 @@ Manual checks that remain (no CI substitute):
 2. Record 2 s on the default device; quit mid-record; relaunch and confirm no `.part` remains and
    prior takes still play.
 3. Record on a non-default device, and Left/Right produce audibly single-channel files
-   (`native-capture` feature, U05).
+   (`native-capture` feature).
 4. VoiceOver pass over library, sheet, console and the take list.
 5. `codesign -d --entitlements -` shows sandbox + audio input + user-selected files;
    `spctl -a -vvv` reports Notarized Developer ID.
@@ -138,5 +135,4 @@ Manual checks that remain (no CI substitute):
 
 `ci/ci.yml` is the template (the repo token may lack `workflow` scope; copy it to
 `.github/workflows/ci.yml` once it has). Jobs: pins on Linux; on `macos-15`, `cargo fmt --check`,
-`cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, and `cargo build`. The
-screen job stays opt-in until committed baselines exist.
+`cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, and `cargo build`.

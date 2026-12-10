@@ -127,14 +127,14 @@ pub(super) fn resolve_drag(s: &mut AppState, offset: usize, x: f32) {
     let target = lane::nearest_free(s, line, &lyrics, rel, &name, exclude);
     if let Some(drag) = s.chords.drag.as_mut() {
         // `nearest_free` answers in sheet bytes; store the target the way `Chord::at` and
-        // `move_chord` address a line (relative to its lyrics). Keeping absolute bytes here made
+        // `move_chord_at_index` address a line (relative to its lyrics). Keeping absolute bytes here made
         // every drop below the first line clamp to that line's length — the end — because the
         // offset was re-read as a line column.
         drag.target = target.map(|abs| (line, (abs - slot.lyrics_start) as u32));
     }
 }
 
-/// Build the overlay layer for U11's floating surfaces.
+/// Build floating chord editors and menus.
 pub(super) fn layer(s: &AppState, cx: &mut Cx<AppState>) -> Vec<El> {
     let dark = crate::ui::dark(s, cx);
     let scheme = crate::ui::scheme(s);

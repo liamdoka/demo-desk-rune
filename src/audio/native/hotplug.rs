@@ -1,35 +1,8 @@
-//! Device-change watching for a live take.
+//! CoreAudio device-change notifications for an active take.
 //!
-//! Rune detects nothing on macOS input (`research/03-audio.md` §Capture), so a take survives an
-//! unplug as silence. This module watches the HAL's system object for
-//!
-//! * `kAudioHardwarePropertyDevices` — a device was added or removed,
-//! * `kAudioHardwarePropertyDefaultInputDevice` — the system pick changed,
-//!
-//! and flips one process-wide flag. The backend polls it from [`super::backend`]'s state reads
-//! (the console polls at ~20 Hz) and turns the take into `Interrupted`.
-//!
-//! ## Why a C function pointer, not a block
-//!
-//! The brief's preferred shape is `AudioObjectAddPropertyListenerBlock` on a serial dispatch
-//! queue. That needs `block2` + `dispatch2` + `objc2-core-audio`, none of which is a direct
-//! dependency of this crate today (see the U05 report). `AudioObjectAddPropertyListener` is the
-//! same notification with a plain C callback, available since 10.4, and it needs no dispatch
-//! object: CoreAudio calls it on its own HAL thread. The listener only stores to an atomic, so the
-//! thread it runs on does not matter.
-//!
-//! The callback deliberately borrows a `static` rather than an `Arc` we free in `Drop`: a listener
-//! can already be in flight when it is removed, and freeing its client data would be a
-//! use-after-free. The flag is per process because the app records one take at a time.
-//!
-//! ## Trade-off
-//!
-//! `kAudioHardwarePropertyDevices` fires for **any** device addition or removal, including one
-//! that does not touch the take's input (plugging in headphones). This listener does not read the
-//! property payload, so such an event interrupts the take too. That is the pessimistic half of the
-//! brief's "never heal in place" rule and is deliberate: a wrong interruption loses 30 seconds of
-//! audio, a wrong continuation silently records from nowhere. Refining it needs
-//! `AudioObjectGetPropertyData` + a UID comparison, which is the next step if this proves noisy.
+//! The callback only sets a process-wide flag. An in-flight callback can outlive listener removal,
+//! so the flag has static storage. Device additions and removals also interrupt a take when the
+//! callback cannot identify which input changed.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -102,9 +75,7 @@ unsafe extern "C" fn on_device_change(
 
 /// Registered HAL listeners for one take. Dropping it unregisters both.
 pub struct Watcher {
-    /// How many of [`WATCHED`] were accepted by CoreAudio. Partial registration is harmless: one
-    /// signal is enough to interrupt a take.
-    registered: usize,
+    _registered: usize,
 }
 
 impl Watcher {
@@ -124,17 +95,11 @@ impl Watcher {
                     std::ptr::null_mut(),
                 )
             };
-            if status == 0 {
-                registered += 1;
-            }
+            registered += usize::from(status == 0);
         }
-        Self { registered }
-    }
-
-    /// Whether CoreAudio accepted at least one listener. When false the take still ends on
-    /// `AudioInputState::DeviceLost`, just not on a default-device swap.
-    pub fn is_registered(&self) -> bool {
-        self.registered > 0
+        Self {
+            _registered: registered,
+        }
     }
 
     /// Has anything changed since the last check? Clears the flag.
@@ -176,7 +141,7 @@ mod tests {
     fn watcher_registers_reports_changes_and_cleans_up() {
         let watcher = Watcher::start();
         assert!(
-            watcher.is_registered(),
+            watcher._registered > 0,
             "the HAL should accept a system-object listener on this machine"
         );
         // Raise the flag the same way the HAL callback does.

@@ -6,7 +6,7 @@ use rune::Tx;
 
 use crate::app::{AppError, AppState, ErrorKind};
 use crate::copy;
-use crate::domain::{Song, plain_text};
+use crate::domain::Song;
 use crate::store::{self, ExportWrite};
 use crate::ui::overlays::ExportNotice;
 
@@ -34,7 +34,7 @@ pub fn export_lyrics(s: &mut AppState, tx: &mut Tx) {
         s.overlays.export_notice = Some(ExportNotice::Failure(copy::EXPORT_NO_SONG.to_owned()));
         return;
     };
-    let content = plain_text(song, true);
+    let content = song.plain_text(true);
     let options = rune::FileDialogOptions {
         title: copy::EXPORT_TITLE.to_owned(),
         file_name: Some(export_file_name(song)),

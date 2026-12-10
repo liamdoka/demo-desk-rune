@@ -1,18 +1,18 @@
-//! The continuous lyric sheet. U10 owns this.
+//! The continuous lyric sheet.
 //!
 //! One [`TextEdit`] holds the whole song: every section is a run of paragraphs, separated by
 //! paragraph gaps (16 pt, 28 pt before a section). Chords live beside the text as byte offsets on
-//! [`Line::chords`]; they are rebased line-by-line on every edit (ADR-3). Section rules and chord
-//! chips are U11's; this module publishes the [`SectionAnchor`]s they paint against.
+//! [`Line::chords`]. Each edit rebases the offsets in the affected lines. Section rules and chord
+//! chips use [`SectionAnchor`]s for placement.
 //!
 //! The document lifecycle: [`load`] (worker `Store::load`, landed with `update_if`), [`on_edit`]
 //! (rebase the edited lines, mark dirty), [`flush`] (write now), and [`view`].
 //!
 //! **Anchors.** A section with no lines, or an empty first line, materialises a `U+200B` before
-//! its text exactly as the Swift codec did, so the paragraph can carry a section anchor. The
+//! its text so the paragraph can carry a section anchor. The
 //! character is display-only: [`lyric`] strips it when the text goes back into the [`Song`].
 //!
-//! **Blank lines** are preserved (decision D2): an empty paragraph is an empty [`Line`], not a
+//! **Blank lines** are preserved: an empty paragraph is an empty [`Line`], not a
 //! gap that collapses on save.
 //!
 //! **Scale.** Edits diff the paragraph list against the flat `Song::lines`, then touch only the
@@ -53,7 +53,7 @@ use crate::ui::{chrome, save};
 /// The invisible anchor character: materialised at the start of an empty section's first line.
 pub const ANCHOR: char = '\u{200B}';
 
-/// Where a section starts, for U11's rule and chip geometry.
+/// Where a section starts, for section rule and chip geometry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SectionAnchor {
     pub id: SectionId,
@@ -168,7 +168,7 @@ pub(crate) fn store(s: &AppState) -> Option<Store> {
 /// Load `id` into the sheet. Flushes the previous document first, then reads on a worker and
 /// lands through `AppHandle::update_if`.
 ///
-/// Called by the library when a song row is chosen (U09).
+/// Called by the library when a song row is chosen.
 pub fn load(s: &mut AppState, tx: &mut Tx, id: SongId) {
     load_document(s, tx, id, move |store| store.load(id));
 }
@@ -284,7 +284,7 @@ pub fn on_edit(s: &mut AppState, tx: &mut Tx) {
 ///
 /// 1. If the editor's text moved ahead of the song, rebase the lines that changed into the song.
 /// 2. If the song's structure moved ahead of the text (a section added, deleted or renamed by
-///    U13/U11), rebuild the text and anchors from the song. A *title* rename leaves the structure
+///    the editor), rebuild the text and anchors from the song. A *title* rename leaves the structure
 ///    alone, so the editor and its undo history are untouched.
 ///
 /// Returns whether the view changed. [`save::flush`] calls it before every write, so a change
@@ -425,7 +425,7 @@ fn build_text(song: &Song) -> (String, Vec<SectionAnchor>) {
 }
 
 /// Byte offset of every paragraph start in `text`.
-fn paragraph_starts(text: &str) -> Vec<usize> {
+pub(super) fn paragraph_starts(text: &str) -> Vec<usize> {
     let mut starts = Vec::new();
     let mut at = 0usize;
     for line in text.split('\n') {
@@ -977,13 +977,9 @@ fn on_paste(s: &mut AppState, content: &ClipboardContent, tx: &mut Tx) -> bool {
 
 // --- view -------------------------------------------------------------------
 
-/// The main pane: the lyric sheet in a vertical scroll.
-///
-/// The shell calls this where its `sheet_pane` placeholder is; [`standalone`] is the same view as
-/// a `fn(&AppState, &mut Cx<AppState>) -> El` for tests.
+/// Render the lyric sheet in a vertical scroll.
 pub fn view(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
-    // The flat-main hairlines sit on the pane's shared edges (1 pt each), so the sheet insets past
-    // them exactly as the shell's placeholder does.
+    // Leave room for the dividers on the shared pane edges.
     let pane = col()
         .key("sheet")
         .w_full()
@@ -1064,6 +1060,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
 }
 
 /// The same view as a plain view function, for `Runtime`/headless tests.
+#[cfg(test)]
 pub fn standalone(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let k = crate::ui::shell::kit(crate::ui::scheme(s), crate::ui::dark(s, cx));
     view(s, cx, k)
@@ -1099,7 +1096,7 @@ fn scene_store() -> Store {
     Store::for_scene("sheet")
 }
 
-/// `sheet`: the shipped four-section fixture, chords and all.
+/// `sheet`: the four-section fixture, chords and all.
 pub fn scene_sheet(s: &mut AppState) {
     let song = crate::domain::fixtures::small_song();
     s.selection = Selection::Song(song.id);
@@ -1115,7 +1112,7 @@ pub fn scene_sheet_empty(s: &mut AppState) {
     s.doc.open(song);
 }
 
-/// `sheet-long`: fifty sections × forty lines, for the typing/paste benchmark (U15 registers it).
+/// `sheet-long`: fifty sections × forty lines, for the typing/paste benchmark.
 pub fn scene_sheet_long(s: &mut AppState) {
     let song = crate::domain::fixtures::long_song();
     s.selection = Selection::Song(song.id);
@@ -1787,7 +1784,7 @@ mod tests {
         assert_eq!(
             lyrics,
             ["first", "", "", "last", ""],
-            "empty lines are preserved (D2), not dropped like the Swift codec"
+            "empty lines survive saving"
         );
         let sections = saved.sections();
         assert_eq!(sections.len(), 2);
@@ -2525,7 +2522,7 @@ mod tests {
 
     #[test]
     fn paste_over_a_multiline_selection_shifts_the_first_segment() {
-        // Beyond the brief's list: replacing a selection that spans a newline. The first
+        // Replacing a selection that spans a newline. The first
         // segment lands after the surviving "gamma " prefix (column 6), the last segment
         // absorbs the surviving "ega" suffix, and the replaced newline balances the pasted one
         // in the predicted line count.

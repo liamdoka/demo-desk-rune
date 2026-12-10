@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rune::Tx;
 use time::OffsetDateTime;
 
-use super::{can_open_song, selected_song};
+use super::can_open_song;
 use crate::app::{AppState, ErrorKind, Selection};
 use crate::domain::{SongId, format_timestamp};
 use crate::store::StoreError;
@@ -25,7 +25,7 @@ pub(super) fn archive_song(s: &mut AppState, tx: &mut Tx, id: SongId) {
         return;
     }
     let live = s.doc.song_id() == Some(id);
-    if (live || selected_song(s) == Some(id)) && !can_open_song(s, tx) {
+    if (live || s.selection.song_id() == Some(id)) && !can_open_song(s, tx) {
         return;
     }
     if live {
@@ -104,7 +104,7 @@ fn land_archive(
     if s.doc.pending_song == Some(id) {
         s.doc.pending_song = None;
     }
-    if selected_song(s) == Some(id) {
+    if s.selection.song_id() == Some(id) {
         // A pending selection can still be showing its outgoing song.
         if s.doc.song_id() != Some(id) {
             save::flush(s, tx);

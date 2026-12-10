@@ -32,7 +32,6 @@ const CAPTURE_WAKE: WakeKey = WakeKey::new(0x4445_4D4F_5245_4321);
 /// (backend failure, playback ended); the timecode and waveform update through `Live` handles and
 /// deliberately do not rebuild the view.
 pub fn poll(s: &mut AppState, _now: f64) -> bool {
-    #[allow(unused_mut)]
     let mut changed = false;
     #[cfg(test)]
     {
@@ -92,8 +91,7 @@ pub fn poll(s: &mut AppState, _now: f64) -> bool {
     changed
 }
 
-/// [`poll`] plus [`flush_pending`], shaped for `AppSpec::poll` (`main.rs` combines this with
-/// U10's `ui::save::app_poll` in one frame callback).
+/// Poll capture and playback, then queue pending saves.
 pub fn app_poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let changed = poll(s, now);
     refresh_main_waveform(s);
@@ -943,10 +941,7 @@ pub(super) fn start_click(s: &mut AppState) -> Result<(), String> {
 
 /// Commit the BPM field: clamp to 40…240, write the song, restart a running click.
 pub fn commit_bpm(s: &mut AppState) {
-    let raw = s.console.bpm_edit.text.trim().to_string();
-    let parsed = raw.parse::<u16>().ok().map(|bpm| bpm.clamp(40, 240));
-    let bpm = parsed.unwrap_or_else(|| song_bpm(s));
-    set_bpm(s, bpm);
+    set_bpm(s, edited_bpm(s));
 }
 
 /// Set the tempo directly (stepper, commit, tests).
@@ -970,16 +965,18 @@ pub fn set_bpm(s: &mut AppState, bpm: u16) {
 
 /// The stepper's plus/minus: one BPM, clamped.
 pub fn nudge_bpm(s: &mut AppState, delta: i16) {
-    let current = i32::from(
-        s.console
-            .bpm_edit
-            .text
-            .trim()
-            .parse::<u16>()
-            .map(|bpm| bpm.clamp(40, 240))
-            .unwrap_or_else(|_| song_bpm(s)),
-    );
+    let current = i32::from(edited_bpm(s));
     set_bpm(s, (current + i32::from(delta)).clamp(40, 240) as u16);
+}
+
+fn edited_bpm(s: &AppState) -> u16 {
+    s.console
+        .bpm_edit
+        .text
+        .trim()
+        .parse::<u16>()
+        .map(|bpm| bpm.clamp(40, 240))
+        .unwrap_or_else(|_| song_bpm(s))
 }
 
 /// Copy the song's tempo into the field unless the user is editing it.
@@ -996,23 +993,12 @@ pub fn sync_bpm(s: &mut AppState) {
     }
 }
 
-/// Called once after a song loads: copy its tempo into the field and restore the channel mode.
-/// Not a per-frame call (it reads `Prefs`).
-///
-/// A stored mode the installed backend cannot honour (a Left/Right written by a build
-/// with the native backend, read here without one) is kept exactly as stored — in
-/// `console.channels` and in prefs — and explained by [`channel_mode_note`] on both
-/// pickers. It is never silently rewritten to Stereo (#50); recording with it fails
-/// honestly through the backend's `Unsupported` error until the user picks an available
-/// mode, which is the one explicit way the stored choice changes.
-pub fn sync(s: &mut AppState) {
-    sync_bpm(s);
-    if s.console.channels == ChannelMode::default()
-        && let Some(mode) = s
-            .console
-            .prefs()
-            .channel_mode()
-            .and_then(|value| ChannelMode::from_pref(&value))
+/// Restore recording choices on launch. The picker reports modes unavailable on this backend.
+pub fn restore_preferences(s: &mut AppState, prefs: &crate::store::Prefs) {
+    s.console.click = prefs.click_enabled();
+    if let Some(mode) = prefs
+        .channel_mode()
+        .and_then(|value| ChannelMode::from_pref(&value))
     {
         s.console.channels = mode;
     }

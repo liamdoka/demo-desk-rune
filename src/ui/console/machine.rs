@@ -33,13 +33,6 @@ pub struct TakePlan {
     pub created_at: String,
 }
 
-impl TakePlan {
-    /// The name the take row will show, derived exactly as [`crate::domain::take_display_name`].
-    pub fn display_name(&self) -> String {
-        format!("{} (take {})", self.section_title, self.number)
-    }
-}
-
 /// The review draft for one take row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Review {
@@ -202,7 +195,6 @@ pub enum Event {
         new_id: TakeId,
     },
     Revert,
-    TrashRetry,
     /// A take row was clicked: open its review draft.
     OpenReview {
         take_id: TakeId,
@@ -250,12 +242,8 @@ pub enum Effect {
         start: f64,
         end: f64,
     },
-    /// Remove a row, then trash its file only if no row references it.
-    RemoveTake {
-        take_id: TakeId,
-    },
     SelectTake(Option<TakeId>),
-    /// The document changed; the caller flushes it (U10/U15).
+    /// Queue the edited document for autosave.
     DocumentChanged,
 }
 
@@ -466,14 +454,9 @@ pub fn step(state: &mut Capture, event: Event) -> Vec<Effect> {
             Vec::new()
         }
 
-        (Capture::Review(review), Event::TrashRetry) => {
-            let take_id = review.take_id;
+        (Capture::Review(review), Event::CloseReview) if !review.changed() => {
             *state = Capture::Armed;
-            vec![
-                Effect::RemoveTake { take_id },
-                Effect::SelectTake(None),
-                Effect::DocumentChanged,
-            ]
+            vec![Effect::SelectTake(Some(review.take_id))]
         }
 
         (Capture::Review(review), Event::CloseReview) if !review.changed() => {
@@ -512,7 +495,7 @@ pub fn step(state: &mut Capture, event: Event) -> Vec<Effect> {
     }
 }
 
-/// `0.05 s` snap, matching the shipped `TrimHandle` drag.
+/// Snap a trim handle to the nearest 0.05 seconds.
 pub fn snap(seconds: f64) -> f64 {
     (seconds / 0.05).round() * 0.05
 }

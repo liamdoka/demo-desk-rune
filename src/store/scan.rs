@@ -27,6 +27,17 @@ pub struct SongSummary {
 }
 
 impl SongSummary {
+    pub fn from_song(song: &Song) -> Self {
+        Self {
+            id: song.id,
+            name: song.name.clone(),
+            created_at: song.created_at.clone(),
+            archived_at: song.archived_at.clone(),
+            section_count: song.sections().len(),
+            take_count: song.takes.len(),
+        }
+    }
+
     /// Archived songs stay in the projection; the sidebar hides them behind its footer.
     pub fn is_archived(&self) -> bool {
         self.archived_at.is_some()
@@ -47,7 +58,8 @@ pub struct ScanReport {
     pub skipped: Vec<ScanProblem>,
 }
 
-/// Rows only: the shape other units call. See [`scan_report`] for the skipped list.
+/// Return the rows without the scan diagnostics.
+#[cfg(test)]
 pub fn scan(root: &Path) -> Result<Vec<SongSummary>, StoreError> {
     Ok(scan_report(root)?.songs)
 }
@@ -78,7 +90,7 @@ pub fn scan_report(root: &Path) -> Result<ScanReport, StoreError> {
         };
         let path = entry.path().join(paths::SONG_FILE);
         match write::read_song(&path) {
-            Ok(song) if song.id == id => report.songs.push(summary(&song)),
+            Ok(song) if song.id == id => report.songs.push(SongSummary::from_song(&song)),
             Ok(song) => report.skipped.push(ScanProblem {
                 path,
                 reason: format!("document id {} does not match folder {id}", song.id),
@@ -100,18 +112,6 @@ pub fn scan_report(root: &Path) -> Result<ScanReport, StoreError> {
             .then_with(|| left.id.cmp(&right.id))
     });
     Ok(report)
-}
-
-/// Projection for one loaded document. Used by the scan and by tests that build a row directly.
-pub fn summary(song: &Song) -> SongSummary {
-    SongSummary {
-        id: song.id,
-        name: song.name.clone(),
-        created_at: song.created_at.clone(),
-        archived_at: song.archived_at.clone(),
-        section_count: song.sections().len(),
-        take_count: song.takes.len(),
-    }
 }
 
 fn sort_key(summary: &SongSummary) -> i128 {

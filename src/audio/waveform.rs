@@ -1,9 +1,7 @@
 //! Peak extraction: live buckets while recording, decimation from a finished file.
 //!
-//! Two producers share one representation — a `Vec<f32>` of absolute sample peaks, one value
-//! per bucket — and one display rule, [`downsample`] (max per bar), copied from the shipped
-//! Swift `WaveformPeaks`. That keeps the console trace and the take card identical in shape
-//! for the same audio.
+//! Live and finished waveforms store one absolute sample peak per bucket and display the
+//! maximum peak in each bar.
 //!
 //! * **Live** ([`Peaks`]): 2 048-frame buckets, capped at 12 000 peaks (≈9 min at 44.1 kHz),
 //!   a display gain that starts at [`FLOOR`] and only rises, and a [`LiveRev`] bumped at most
@@ -12,8 +10,7 @@
 //!   `Takes/<name>.peaks.json` keyed by the audio file's path, size and mtime. [`PeaksFile::bars`]
 //!   normalises to the loudest bar with the 0.08 floor; silence reads as uniform floor bars.
 //!
-//! The recording-time sidecar stores raw (unnormalised) chunk peaks, so the same file serves
-//! both the 28-bar take row and the 160-bar trim review.
+//! The sidecar stores raw peaks for the main take preview and trim review.
 //!
 //! Only the `.peaks.json` cache is written from here. The audio file itself is finalised by
 //! [`super::capture`] through paths the store owns.
@@ -31,15 +28,12 @@ pub const BUCKET_FRAMES: usize = 2_048;
 pub const MAX_PEAKS: usize = 12_000;
 /// Quiet passages still read as a line, and a silent take looks loaded rather than loading.
 pub const FLOOR: f32 = 0.08;
-/// Decode chunk for finished takes, as the Swift `TakeWaveform` used.
+/// Number of frames per decode chunk.
 pub const FINISHED_CHUNK_FRAMES: usize = 8_192;
 /// Sidecar schema. Bump when the meaning of a field changes, not when adding one.
 pub const SIDECAR_VERSION: u32 = 1;
 
-/// How often a live waveform may publish a new revision (20 Hz).
-pub const PUBLISH_SECONDS: f64 = 0.05;
-
-/// Max-bucket downsample to `bars` bars, byte-for-byte the shipped Swift rule.
+/// Keep the maximum value in each of `bars` buckets.
 ///
 /// Fewer values than bars come back unchanged (a short take draws fewer bars), and no bars
 /// yields an empty trace. The console and the take card both call this; keep it pure.
@@ -231,19 +225,23 @@ impl Peaks {
     }
 
     /// Raw bucket peaks, oldest first. Cheap enough for a 20 Hz canvas, not every frame.
+    #[cfg(test)]
     pub fn snapshot(&self) -> Vec<f32> {
         self.lock().peaks.clone()
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.lock().peaks.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
     /// The rising display gain ([`FLOOR`] or louder).
+    #[cfg(test)]
     pub fn scale(&self) -> f32 {
         self.lock().scale
     }
@@ -251,11 +249,6 @@ impl Peaks {
     /// Normalised 0…1 bar heights, for a canvas that knows its capacity.
     pub fn bars(&self, bars: usize) -> Vec<f32> {
         self.lock().bars(bars)
-    }
-
-    /// One stored peak as a 0…1 bar height.
-    pub fn normalized(&self, value: f32) -> f32 {
-        (value.max(0.0) / self.lock().scale.max(FLOOR)).min(1.0)
     }
 
     /// Bind with `canvas_with_live`/`shape_with_live`; bumped at most 20 times a second.
@@ -340,8 +333,7 @@ impl PeaksFile {
 
     /// 0…1 bars: max-bucket downsampled, scaled to the loudest bar, floored at [`FLOOR`].
     ///
-    /// A silent take reads as uniform floor bars so the card looks loaded, exactly as the Swift
-    /// `TakeWaveform` did.
+    /// A silent take reads as uniform floor bars.
     pub fn bars(&self, bars: usize) -> Vec<f32> {
         Self::scaled_bars(&self.peaks, bars)
     }
@@ -474,7 +466,7 @@ mod tests {
     #[test]
     fn downsample_matches_golden_bars() {
         // A ramp of 560 values: 28 bars of 20 and 160 bars of 3.5, hand-computed from the
-        // shipped rule (max over [floor(i*len/bars), floor((i+1)*len/bars))).
+        // maximum over [floor(i*len/bars), floor((i+1)*len/bars)).
         let ramp: Vec<f32> = (0..560).map(|index| index as f32).collect();
 
         let bars28 = downsample(&ramp, 28);
@@ -490,7 +482,6 @@ mod tests {
             assert_eq!(*value, (end - 1) as f32, "160-bar bucket {index}");
         }
 
-        // The Swift small case, verbatim: 10 → 4 is [1, 4, 6, 9].
         let ten: Vec<f32> = (0..10).map(|index| index as f32).collect();
         assert_eq!(downsample(&ten, 4), vec![1.0, 4.0, 6.0, 9.0]);
 

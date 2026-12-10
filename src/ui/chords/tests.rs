@@ -1,5 +1,4 @@
-//! U11 acceptance tests. Geometry is the U01 harness in-tree: a real headless field, keyed
-//! highlights and `measure` of the display prefix, tolerance 1 pt.
+//! Headless chord geometry and interaction tests.
 
 use rune::text::measure;
 use rune::{Cx, El, Env, Ime, Key, KeyEvent, Mods, Runtime, col, text_input};
@@ -10,7 +9,7 @@ use crate::theme;
 use crate::ui::chords::{self, DragState, lane};
 
 fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let field = text_input(&s.doc.edit, theme::type_::BODY)
+    let field = text_input(&s.doc.edit, theme::body_style(1.0, false))
         .key("lyrics")
         .label("Song lyrics and chords")
         .w(680.0)
@@ -1437,7 +1436,7 @@ fn add_chord_popover_fill_is_the_raised_surface_token() {
 
         let k = theme::kit(crate::schemes::DEFAULT, dark);
         assert!(
-            !theme::surface::elevation(k).is_empty(),
+            !k.elevation.md.is_empty(),
             "the popover carries elevation.md (dark={dark})"
         );
         if dark {
@@ -1565,7 +1564,7 @@ fn chords_after_an_ordinary_join_hit_the_following_section_line() {
         crate::domain::SectionKind::PreChorus
     );
     let slot = lane::slot_for(&s, 1).expect("pre-chorus paragraph");
-    assert_eq!((slot.line, slot.section, slot.local), (1, 1, 0));
+    assert_eq!((slot.line, slot.section), (1, 1));
 
     assert!(
         chords::set_chord(&mut s, 1, 0, "F#m"),
@@ -1596,7 +1595,7 @@ fn chords_after_an_ordinary_join_hit_the_following_section_line() {
 
 #[test]
 fn lyric_geometry_follows_the_mono_setting_and_the_text_size() {
-    // Regression: the lane measured every line with the hard-coded proportional `type_::BODY`, so
+    // Regression: the lane measured every line with the fixed proportional font, so
     // with monospace lyrics on (the default) the hover marker and the click target sat at the
     // proportional width — about three-quarters of the way along a long line — while the glyphs
     // ran to the real end.

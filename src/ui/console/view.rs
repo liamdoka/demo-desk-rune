@@ -11,7 +11,7 @@ use rune::{
 use rune_kit::glyphs;
 use rune_kit::{
     Button, ButtonSkin, ButtonVariant, Callout, ControlSize, IconButton, IconButtonVariant, Kit,
-    State, Switch,
+    State,
 };
 
 use crate::app::{AppState, ErrorKind};
@@ -25,7 +25,7 @@ use crate::ui::chrome;
 use super::machine::Capture;
 use super::{
     cancel_recording, commit_bpm, dismiss_failure, nudge_bpm, seek_fraction, seek_seconds,
-    set_click, start_recording, stop_recording, toggle_input_popover,
+    start_recording, stop_recording, toggle_input_popover,
 };
 
 const PLAY_LABEL: &str = "Play";
@@ -67,11 +67,6 @@ mod input;
 mod quick;
 mod review;
 mod takes;
-
-/// The Input & Mix body for the shell's overlay layer (the console also mounts its own copy).
-pub(super) fn input_mix_body(s: &AppState, k: &Kit) -> El {
-    input::input_body(s, k)
-}
 
 /// The take row's right-click menu for the shell's root overlay layer.
 pub(super) fn take_menu_layer(s: &AppState, k: &Kit) -> Vec<El> {
@@ -509,10 +504,7 @@ fn console_footer(s: &AppState, k: &Kit) -> El {
                                 .a11y_hidden(),
                         )
                         .child(
-                            Switch::new(on)
-                                .on_toggle(|s: &mut AppState| {
-                                    let _ = set_click(s, !s.console.click);
-                                })
+                            crate::ui::recording_controls::click_switch(s)
                                 .label("Metronome")
                                 .hide_label()
                                 .control_size(ControlSize::Mini)
@@ -760,7 +752,6 @@ fn failure(s: &AppState, k: &Kit) -> Option<El> {
         ErrorKind::NothingToPlay => ("Nothing to play".to_string(), error.detail.clone()),
         ErrorKind::CaptureBusy => ("Stop the take first".to_string(), error.detail.clone()),
         ErrorKind::Store => ("Could not save the take".to_string(), error.detail.clone()),
-        ErrorKind::Export => ("Export failed".to_string(), error.detail.clone()),
     };
     callout = callout.title(title).role("alert");
     if !description.is_empty() {

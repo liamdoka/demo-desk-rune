@@ -1,8 +1,0 @@
-[
-  { "t": 0.05, "focus_key": "lyrics", "ring": false },
-  { "t": 0.12, "type": "tap", "key": "chord-1" },
-  { "t": 0.20, "type": "ime", "preedit": "かな", "cursor": [6, 6], "clauses": [[0, 6, true]] },
-  { "t": 0.30, "type": "mark", "name": "ime" },
-  { "t": 0.45, "type": "ime", "commit": "かな" },
-  { "t": 0.55, "type": "mark", "name": "committed" }
-]

@@ -1,6 +1,6 @@
 //! Every path the store and its neighbours use, in one place.
 //!
-//! Layout (ADR-6), with `root` = `<AppDirs::data>/Songs`:
+//! Library layout, with `root` = `<AppDirs::data>/Songs`:
 //!
 //! ```text
 //! <data>/                            # beside a root named `Songs`: marker + backups
@@ -14,9 +14,7 @@
 //!   migrated-v2.json                 # migration marker, written last
 //! ```
 //!
-//! Song folders are named with the **uppercase** hyphenated UUID because that is what the shipped
-//! Swift app wrote (`UUID().uuidString`), so the import lands `song.json` in the existing audio
-//! folder instead of beside it.
+//! Uppercase hyphenated song IDs keep imported metadata in the existing audio folder.
 
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
@@ -25,15 +23,14 @@ use uuid::Uuid;
 
 use super::StoreError;
 
-/// Bundle identifier: the same one the Swift app used, so both find the same Application Support
-/// folder (inside the sandbox container when sandboxed, without naming `Containers`).
+/// Bundle identifier and Application Support folder name.
 pub const APP_ID: &str = "liamdoka.demo-desk";
 
 pub const SONGS_DIR: &str = "Songs";
 pub const SONG_FILE: &str = "song.json";
 pub const TAKES_DIR: &str = "Takes";
 pub const PART_DIR: &str = ".part";
-/// Fixed in-flight recording name inside [`PART_DIR`] (Swift wrote `recording.part` too).
+/// Fixed in-flight recording name inside [`PART_DIR`].
 pub const PART_FILE: &str = "recording.part";
 pub const ORPHAN_DIR: &str = "_orphaned";
 pub const BACKUP_DIR: &str = "Backup";
@@ -122,6 +119,7 @@ pub fn part_dir(root: &Path, id: Uuid) -> PathBuf {
 }
 
 /// The fixed in-flight recording file: pass this to the recorder, then rename it to a take path.
+#[cfg(test)]
 pub fn part_path(root: &Path, id: Uuid) -> PathBuf {
     part_dir(root, id).join(PART_FILE)
 }
@@ -140,10 +138,7 @@ pub fn marker_path(root: &Path) -> PathBuf {
 
 /// Where the SwiftData store may be, in preference order.
 ///
-/// The research finding placed it at `data()/DemoDeskV2.store`; the shipped Swift app actually
-/// used `FileManager…applicationSupportDirectory/DemoDeskV2.store`, i.e. the bundle-id folder's
-/// **parent** (verified on this machine: `…/Application Support/DemoDeskV2.store`, with the audio
-/// under `…/Application Support/liamdoka.demo-desk/Songs/`). Both are checked, in-bundle first.
+/// Check the app data folder first, then its parent for installed libraries.
 pub fn source_candidates(root: &Path) -> Vec<PathBuf> {
     let data = data_dir(root);
     let mut candidates = vec![data.join(SOURCE_STORE)];

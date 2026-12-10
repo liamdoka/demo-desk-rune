@@ -1,17 +1,4 @@
-//! Tokens: colour, type, metrics, motion and the cached Rune [`Kit`](rune_kit::Kit).
-//!
-//! This is the single source for every colour, size, radius, font and duration in the app
-//! (engineering standard 30). Views name tokens; they never carry a hex value or a magic number.
-//!
-//! Two colour systems coexist by design and must not be mixed (U07 note):
-//!
-//! - [`tok`]/[`theme`] — Rune's core [`tok::Theme`] for hand-built chrome. Its alphas are authored
-//!   for **linear** blending.
-//! - [`kit`] — a [`rune_kit::Kit`] built from `Kit::neutral(dark)`, for kit components. Its alphas
-//!   are authored for sRGB and re-solved. Never feed a `tok` colour into a `Kit` tree.
-//!
-//! App-owned values that are product, not chrome (the section palette, the chord chip, the record
-//! key red) live here too, so `docs/plan/units/U07-theme.md`'s "one palette" rule holds.
+//! Colour, typography, layout metrics and cached theme kits.
 
 use std::sync::OnceLock;
 
@@ -19,11 +6,9 @@ use rune::Color;
 use rune_kit::{Kit, PaletteFocus, PaletteSeed, Radius};
 
 /// Rune's core semantic tokens, re-exported so every view has one import root.
-#[allow(unused_imports)] // `radius`/`space` are used by units that have not landed yet.
-pub use rune::tok::{radius, space};
+pub use rune::tok::space;
 
-/// The window, console, sheet and chord-lane metrics, taken verbatim from the shipped Swift app
-/// (`SongWorkspaceView.swift`, `ConsoleStyle`, `ChordLaneStyle.swift`). Points at 1×.
+/// Window and content dimensions in logical points.
 pub mod metrics {
     // Window and panes.
     pub const SIDEBAR_W: f32 = 232.0;
@@ -31,8 +16,6 @@ pub mod metrics {
     pub const CONSOLE_MIN_W: f32 = 300.0;
     pub const CONSOLE_MAX_W: f32 = 460.0;
     pub const WINDOW_MIN: (f32, f32) = (1140.0, 640.0);
-    pub const WINDOW_MIN_FOCUS: (f32, f32) = (760.0, 640.0);
-    /// 1 point at 1×; U08 draws hairline dividers at `1.0 / scale`.
     pub const HAIRLINE: f32 = 1.0;
 
     // Console.
@@ -42,24 +25,17 @@ pub mod metrics {
     pub const WAVE_CARD_H: f32 = 132.0;
     pub const STRIP_H: f32 = 52.0;
 
-    // Sheet. The Swift `padding(.horizontal: 24, .bottom: 20, .top: 18)`.
+    // Sheet.
     pub const SHEET_PAD_H: f32 = 24.0;
-    pub const SHEET_PAD_BOTTOM: f32 = 20.0;
-    pub const SHEET_PAD_TOP: f32 = 18.0;
-    /// `(horizontal, bottom, top)`.
-    pub const SHEET_PAD: (f32, f32, f32) = (SHEET_PAD_H, SHEET_PAD_BOTTOM, SHEET_PAD_TOP);
-
     // Sidebar.
     pub const SEARCH_H: f32 = 26.0;
-    pub const SEARCH_RADIUS: f32 = 6.0;
     pub const ROW_H_SONG: f32 = 44.0;
     pub const ROW_H_SECTION: f32 = 40.0;
-    pub const ROW_RADIUS_SONG: f32 = 7.0;
     /// The section row's colour tick (`3 × 14`).
     pub const SECTION_TICK_W: f32 = 3.0;
     pub const SECTION_TICK_H: f32 = 14.0;
 
-    // Lyric sheet / chord lane (`ChordLaneStyle.swift`).
+    // Lyric sheet and chord lane.
     pub const LINE_H: f32 = 22.0;
     pub const PARA_GAP: f32 = 16.0;
     pub const PARA_GAP_SECTION: f32 = 28.0;
@@ -99,36 +75,10 @@ pub mod metrics {
     pub const SWATCH_CHIP_H: f32 = 20.0;
 }
 
-/// Motion aliases. Rune substitutes reduced-motion behaviour itself (travel/scale snap, opacity
-/// fades over `REDUCED_FADE`), so honour the system setting by *not* overriding it.
-///
-/// Named springs for this app. Rune's tokens are already restrained (bounce 0); prefer these
-/// aliases over bare `Spring::new` so a future tuning pass has one place to change. The glob also
-/// carries `REDUCED_FADE` (the 0.18 s opacity fade used under Reduce Motion).
-pub mod motion {
-    pub use rune::tok::motion::*;
-
-    use rune::Spring;
-
-    /// Popovers, menus and the input/mix panel.
-    pub const POPOVER: Spring = SNAPPY;
-    /// Row selection, list reorder neighbours, segmented changes.
-    pub const ROW: Spring = DEFAULT;
-}
-
-/// The app's type scale, in points. chrome uses the system sans; mono is Rune's `SystemMono`.
-///
-/// Sized for the sheet, not for kit chrome: body 15 is the Swift lyric base font.
-///
-/// **Mono baseline risk:** ADR-9 asks for a bundled mono (baseline stability across macOS
-/// versions). No licensed face is vendored yet, so chords/timecodes use `Family::SystemMono`
-/// (SF Mono → Menlo). Screen baselines can drift with the OS; swap the family here — and only
-/// here — when a bundled face lands, and re-run the `theme-swatches` / `chords` snapshots.
+/// Typography for the workspace and Settings.
 pub mod type_ {
     pub use rune::tok::{Family, TextStyle};
 
-    /// The lyrics base: 15 pt, line height [`super::metrics::LINE_H`].
-    pub const BODY: TextStyle = TextStyle::new(15.0, 400.0).lh(super::metrics::LINE_H);
     /// Section titles, toolbar principal title: 13 semibold.
     pub const TITLE: TextStyle = TextStyle::new(13.0, 600.0).lh(18.0);
     /// A screen's own title (Settings): 20 semibold.
@@ -174,8 +124,7 @@ pub mod type_ {
 /// Values only; surfaces opt in (`Popover::surface_fill`, `Kit::metrics.popup_backdrop`), so no
 /// component's behaviour changes here.
 pub mod surface {
-    use rune::{Color, Shadow};
-    use rune_kit::{Kit, PopupBackdrop};
+    use rune::Color;
 
     /// How far the dark appearance's card climbs the OKLab lightness ramp for a raised popover.
     pub const DARK_LIFT: f32 = 0.05;
@@ -191,16 +140,6 @@ pub mod surface {
         } else {
             base
         }
-    }
-
-    /// The popover shadow: the kit's medium elevation (`elevation.md`).
-    pub fn elevation(k: &Kit) -> &[Shadow] {
-        &k.elevation.md
-    }
-
-    /// The kit's popup tint (`Metrics::popup_backdrop`) for raised overlays.
-    pub fn popup_backdrop(scheme: usize, dark: bool) -> PopupBackdrop {
-        PopupBackdrop::tinted(0.0, raised(scheme, dark))
     }
 }
 
@@ -241,7 +180,7 @@ pub fn snap_text_scale(scale: f32) -> f32 {
 /// `TextStyle` has no size setter, so the scale is applied when the style is built.
 pub fn body_style(scale: f32, mono: bool) -> rune::TextStyle {
     let scale = scale.clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX);
-    let mut style = rune::TextStyle::new(15.0 * scale, 400.0).lh(22.0 * scale);
+    let mut style = rune::TextStyle::new(15.0 * scale, 400.0).lh(metrics::LINE_H * scale);
     if mono {
         style = style.mono();
     }
@@ -266,7 +205,7 @@ static KITS: OnceLock<Vec<Kit>> = OnceLock::new();
 /// The built-in scheme is `Kit::neutral(dark)` — **not** `Kit::from_palette`, which collapses
 /// `page`, `bg_base` and `bg_deep` into one colour — with the system accent patched into
 /// `c.bg_accent`, `c.text_accent`, `c.icon_accent` and `c.border_active`, and `c.border_focus`
-/// taking the system focus ring. A seeded scheme is built from its three OpenCode seeds with
+/// taking the system focus ring. A seeded scheme is built from its three palette seeds with
 /// [`Kit::from_palette_focus`], then the pane ramp is restored (see [`seeded`]).
 ///
 /// Every scheme's two appearances are built on first use (17 × 2 kits, a few hundred KB), so a
@@ -331,7 +270,7 @@ fn at_lightness(c: Color, lightness: f32) -> Color {
     Color::from_oklab([lightness.clamp(0.0, 1.0), a, b, alpha])
 }
 
-/// A theme kit from its OpenCode seeds.
+/// Builds a kit from a scheme's palette seeds.
 ///
 /// `Kit::from_palette_focus` derives the layers, contrast-checked muted/faint text, borders and
 /// states from `neutral`/`ink`/`primary`, but it collapses `page`, `bg_base` and `bg_deep` onto
@@ -404,13 +343,7 @@ pub fn with_text_scale(kit: &Kit, scale: f32) -> Kit {
     kit.with_text_scale(scale)
 }
 
-/// Section colour. Single source; ported verbatim from `SectionPalette.swift`.
-///
-/// The arguments are the shipped **sRGB** channels, exactly as authored in Swift (`UIColor` /
-/// `Color(red:green:blue:)` are sRGB). Rune's [`Color`] fields are linear, so [`srgb`] decodes
-/// them once — do not store these numbers raw in a `Color` literal, or the palette washes out.
-/// The palette does not change with appearance (the Swift app uses one set); `dark` is kept so
-/// callers never branch.
+/// Section colours are constant across themes and appearances.
 pub fn section_color(kind: crate::domain::SectionKind, dark: bool) -> Color {
     let _ = dark;
     match kind {
@@ -425,7 +358,7 @@ pub fn section_color(kind: crate::domain::SectionKind, dark: bool) -> Color {
     }
 }
 
-/// The chord chip's background (`ChordLaneDrawing.swift:34-37`, authored `srgbRed:green:blue:`).
+/// The chord chip background.
 pub fn chip_bg(dark: bool) -> Color {
     if dark {
         srgb(0.20, 0.23, 0.19)
@@ -461,7 +394,6 @@ mod tests {
 
     #[test]
     fn section_colors_match_the_shipped_palette() {
-        // The shipped Swift palette, resolved back to sRGB hex (`SectionPalette.swift`).
         let cases = [
             (SectionKind::Intro, "#8f8f94"),
             (SectionKind::Outro, "#8f8f94"),
@@ -593,7 +525,7 @@ mod tests {
                 "the raised surface is never below bg_base in dark={dark}"
             );
             assert!(
-                !surface::elevation(k).is_empty(),
+                !k.elevation.md.is_empty(),
                 "a popover carries elevation.md in dark={dark}"
             );
         }
@@ -609,30 +541,6 @@ mod tests {
             kit(crate::schemes::DEFAULT, true).c.bg_deep.hex(),
             "the dark raised surface is its own tone"
         );
-    }
-
-    #[test]
-    fn popup_surface_tokens_are_the_medium_elevation_and_an_opaque_tint() {
-        let k = kit(crate::schemes::DEFAULT, true);
-        assert_eq!(surface::elevation(k).len(), k.elevation.md.len());
-        assert!(
-            !surface::elevation(k).is_empty(),
-            "popovers cast elevation.md"
-        );
-
-        for dark in [false, true] {
-            let backdrop = surface::popup_backdrop(crate::schemes::DEFAULT, dark);
-            assert_eq!(
-                backdrop.fill,
-                Some(surface::raised(crate::schemes::DEFAULT, dark)),
-                "the tint matches the raised fill"
-            );
-            assert_eq!(backdrop.fill_alpha, 1.0);
-            assert_eq!(
-                backdrop.sigma, 0.0,
-                "an opaque fill would never show a blur pass"
-            );
-        }
     }
 }
 

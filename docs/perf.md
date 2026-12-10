@@ -33,9 +33,7 @@ future change can be compared like for like.
 The sheet builds one element per paragraph (`line_widget` gaps), one highlight per chord and the
 whole document's text layout every frame. That is fine for real songs (≤ ~80 lines, 0.38 ms per
 keystroke and a 36 ms first scene frame) but the 2 000-line fixture takes ~104 ms per keystroke and
-~7.2 s for its first view build. `sheet-long` is therefore a **benchmark/dev scene**, not a
-production expectation. Fixing it means `virtual_rows` over the sheet and is a deliberate follow-up;
-it is recorded in `docs/parity-deviations.md`.
+~7.2 s for its first view build. `sheet-long` is a benchmark scene for this case.
 
 The 1 MB paste is the same class of limit: the model and chord rebase are ~1 ms, but laying out a
 1.2 MB single paragraph once costs ~2.1 s. A paste that large is not a song, and the UI stays

@@ -1,37 +1,12 @@
-//! Capture backend boundary. U04 implements the `Recorder` path; U05 adds the native bridge.
+//! Capture backends for hardware and headless recording.
 //!
-//! One take is: permission gate → `Recorder` writing into `Songs/<id>/.part/` → stop → rename to
-//! the store-provided take path → measure duration and peaks **from the finished file** → write
-//! the `.peaks.json` cache → return. The console drives this through [`Backend`] and never learns
-//! which implementation wrote the file.
+//! A take writes to a staging file, then measures the duration and waveform from the final
+//! audio. The fallback recorder exposes a meter but no PCM, so its live waveform is sampled
+//! from the meter. It supports stereo and system-mixed mono. The native backend also extracts
+//! the left or right channel and meters the input before mixing.
 //!
-//! # Channel modes on this backend
-//!
-//! `Recorder` wraps `AVAudioRecorder`, which records the system input at one or two channels:
-//!
-//! * [`ChannelMode::Stereo`] asks for two channels and passes the device's interleaved pairs
-//!   through unchanged.
-//! * [`ChannelMode::Mix`] asks for **mono**, so the system mixes before Rune sees the samples.
-//!   The meter and the live peaks are therefore post-mix on this backend — the one place the
-//!   product's "meter is pre-mix" rule cannot hold. The native bridge (U05) records the native
-//!   channel count and mixes in Rust, restoring the pre-mix meter.
-//! * [`ChannelMode::Left`] and [`ChannelMode::Right`] return [`CaptureError::Unsupported`]; they
-//!   need U05. The console hides or greys them, with an honest note.
-//!
-//! # Headless
-//!
-//! `Recorder` writes 16-bit mono **WAV** whenever a [`FakeMicrophone`](rune::FakeMicrophone) is
-//! installed, even when the recorder was configured for AAC; the take is renamed to the requested
-//! name, so a headless take's bytes are WAV under an `.m4a` name. Measurement sniffs the bytes,
-//! not the extension, so tests are honest. The AAC branch itself needs one manual Mac check per
-//! release (see `docs/plan/05-verification-and-release.md`).
-//!
-//! # Live peaks
-//!
-//! `Recorder` exposes a meter but no PCM, so the live trace is derived from the smoothed peak
-//! level at the poll cadence — an honest approximation, not a sample-accurate waveform. It is
-//! replaced by the measured trace when the take is finalised. Backends with samples call
-//! [`Peaks::push_samples`](super::waveform::Peaks::push_samples) instead.
+//! The fake microphone writes WAV bytes even when requested to record AAC. Audio decoding
+//! inspects the file contents when the extension and contents differ.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -44,11 +19,8 @@ use crate::store::{Store, paths};
 
 use super::waveform::{Peaks, PeaksFile};
 
-/// The default capture rate: what the shipped app recorded, and what `Recorder` uses.
+/// Default capture sample rate.
 pub const DEFAULT_RATE: u32 = 44_100;
-/// How often the live peak trace may publish (20 Hz).
-pub const LIVE_PUBLISH_SECONDS: f64 = 0.05;
-
 // --- inputs and modes ------------------------------------------------------
 
 /// A microphone the console can list. Mirrors `AudioInputDevice` without leaking Rune's type.
@@ -92,7 +64,7 @@ impl ChannelMode {
         ChannelMode::Right,
     ];
 
-    /// The picker's label for this mode: the shipped app's wording ("Mix to mono"),
+    /// The picker's label for this mode,
     /// shared by both pickers so they name every mode identically (#50).
     pub fn label(self) -> &'static str {
         match self {
@@ -103,7 +75,7 @@ impl ChannelMode {
         }
     }
 
-    /// The channel count this backend would request, or `None` when only U05 can honour it.
+    /// The channel count this backend would request, or `None` when the native backend is required.
     pub fn recorder_channels(self) -> Option<u16> {
         match self {
             Self::Stereo => Some(2),
@@ -146,8 +118,6 @@ pub struct CaptureConfig {
     /// `None` is the system default input.
     pub device: Option<String>,
     pub channels: ChannelMode,
-    /// The console's tempo, carried for the recorder's future use. U04 does not read it.
-    pub bpm_hint: Option<u16>,
     /// The song whose `.part/` folder holds the in-flight file.
     pub song: SongId,
     /// The **final** take file, relative to the song folder (`Takes/Take 3.m4a`), chosen by the
@@ -160,7 +130,6 @@ impl CaptureConfig {
         Self {
             device: None,
             channels: ChannelMode::default(),
-            bpm_hint: None,
             song,
             file: file.into(),
         }
@@ -197,7 +166,7 @@ pub enum CaptureError {
     Denied,
     /// Device management or parental controls say no.
     Restricted,
-    /// This backend cannot honour the mode (Left/Right need U05).
+    /// This backend does not support the requested channel mode.
     Unsupported(ChannelMode),
     NotRecording,
     /// The input went away; the partial was discarded and prior takes are untouched.
@@ -209,6 +178,10 @@ pub enum CaptureError {
     /// Renaming, removing or reading the take failed.
     Io(String),
     /// Encoding failed or the bounded input queue could no longer keep up.
+    #[cfg_attr(
+        not(any(test, all(feature = "native-capture", target_os = "macos"))),
+        allow(dead_code)
+    )]
     Write {
         kind: WriteFailure,
         detail: String,
@@ -216,6 +189,10 @@ pub enum CaptureError {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(any(test, all(feature = "native-capture", target_os = "macos"))),
+    allow(dead_code)
+)]
 pub enum WriteFailure {
     DiskFull,
     Encode,
@@ -249,7 +226,7 @@ impl std::error::Error for CaptureError {}
 /// their own thread). Boxed so the trait stays object-safe for the console.
 pub type PermissionCallback = Box<dyn FnOnce(MicPermission) + Send + 'static>;
 
-/// What the console talks to. U05 swaps the implementation, not the console.
+/// Operations supplied by a capture backend.
 pub trait Backend: Send {
     /// Whether this backend can honour `mode` for a take. The default is the `Recorder`
     /// backend's answer (Stereo and Mix only); the native bridge overrides it because it
@@ -303,7 +280,7 @@ impl Capture {
         }
     }
 
-    /// Swap in the native bridge (U05) or a test double.
+    /// Replace the capture backend.
     pub fn set_backend(&mut self, backend: Box<dyn Backend>) {
         self.backend = Some(backend);
     }
@@ -437,6 +414,7 @@ impl Default for RecorderBackend {
 
 impl RecorderBackend {
     /// A recorder rooted at an explicit store (tests and scenes).
+    #[cfg(test)]
     pub fn new(store: Store) -> Self {
         Self {
             store: Some(store),
@@ -519,7 +497,6 @@ impl RecorderBackend {
             }
             RecorderState::Interrupted(reason) => CaptureState::Interrupted(reason),
             RecorderState::Failed(reason) => CaptureState::Failed(CaptureError::Failed(reason)),
-            // Future recorder phases read as idle until U15 reviews this mapping.
             _ => CaptureState::Idle,
         }
     }
@@ -792,7 +769,7 @@ mod tests {
 
     #[test]
     fn fake_mic_produces_a_file_and_peaks() {
-        let root = TempRoot::new("u04-fake");
+        let root = TempRoot::new("fake");
         FakeMicrophone::sine(440.0, 0.5).install();
         let song = Uuid::new_v4();
         let mut capture = backend(&root);
@@ -847,7 +824,7 @@ mod tests {
 
     #[test]
     fn denied_permission_never_starts() {
-        let root = TempRoot::new("u04-denied");
+        let root = TempRoot::new("denied");
         FakeMicrophone::silence()
             .permission(MicPermission::Denied)
             .install();
@@ -867,7 +844,7 @@ mod tests {
 
     #[test]
     fn unplug_mid_take_interrupts_and_discards() {
-        let root = TempRoot::new("u04-unplug");
+        let root = TempRoot::new("unplug");
         FakeMicrophone::sine(440.0, 0.5).unplug_after(0.2).install();
         let song = Uuid::new_v4();
 
@@ -913,7 +890,7 @@ mod tests {
 
     #[test]
     fn duration_comes_from_the_file_not_the_clock() {
-        let root = TempRoot::new("u04-duration");
+        let root = TempRoot::new("duration");
         FakeMicrophone::sine(440.0, 0.5).install();
         let song = Uuid::new_v4();
         let mut capture = backend(&root);
@@ -937,7 +914,7 @@ mod tests {
 
     #[test]
     fn left_and_right_are_unsupported_on_this_backend() {
-        let root = TempRoot::new("u04-modes");
+        let root = TempRoot::new("modes");
         FakeMicrophone::silence().install();
         let song = Uuid::new_v4();
         let mut capture = backend(&root);

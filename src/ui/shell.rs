@@ -1,12 +1,4 @@
-//! The window frame: `SplitView` (232 / sheet / 320), the toolbar band, Focus Mode and the
-//! overlay layer. U08 owns this file.
-//!
-//! Geometry is the shipped Swift app's: sidebar 232 (220–320), console 320 (300–460), one hairline
-//! between panes. `SplitView::flat_main(true)` draws those hairlines on the shared edges.
-//!
-//! The pane bodies below are shell-owned placeholders: U09 replaces the library body, U10 the
-//! sheet and U12 the console. The frame, keys and geometry are final. The player strip lives at
-//! the foot of the capture console (see [`console`]), so Focus Mode hides it with the console.
+//! Workspace frame, toolbar and resizable side panes.
 
 use std::sync::OnceLock;
 
@@ -19,18 +11,15 @@ use crate::app::{AppState, Screen};
 use crate::theme;
 use crate::ui::{chrome, console, dark, library, overlays, settings, sheet};
 
-/// The principal title's width band, from the Swift toolbar's principal item.
 const TITLE_MIN_W: f32 = 140.0;
 const TITLE_MAX_W: f32 = 360.0;
 
 /// The panes' collapse/expand motion: 0.2 s, no bounce, contents fading over the last 15 %
-/// (`SongWorkspaceView`, Focus Mode). `SplitView` gives both panes this one spring.
+/// The same spring drives both panes.
 const PANE_SPRING: Spring = Spring::new(0.2, 0.0);
 
-// Toolbar copy. TODO: move into `copy.rs` (a Phase-0 file) with the rest of the audit.
 const SONG_DETAILS_LABEL: &str = "Song details";
 const FOCUS_MODE_LABEL: &str = "Focus Mode";
-const EXPORT_LABEL: &str = "Export";
 const ADD_CHORD_LABEL: &str = "Add Chord";
 const MORE_LABEL: &str = "More";
 
@@ -93,9 +82,7 @@ fn workspace(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
 
 /// The app kit plus the shell's overlay behaviours.
 ///
-/// `theme::kit` caches one kit per appearance, but the neutral kit leaves `popover_escape` off,
-/// and a popover must close on Escape (the components own the dismissal). `theme.rs` is a Phase-0
-/// file, so the shell keeps its own cached pair: the same tokens with that one flag set.
+/// The shell caches scaled theme kits with Escape dismissal enabled.
 pub fn kit(scheme: usize, dark: bool) -> &'static Kit {
     kit_scaled(scheme, dark, 1.0)
 }
@@ -133,8 +120,6 @@ pub fn kit_scaled(scheme: usize, dark: bool, scale: f32) -> &'static Kit {
 /// hiding it would hide a live recording. `focus_mode` mirrors the pane states — a pane reopened
 /// from `SplitView`'s own toggle makes the next call collapse both again rather than reopen them.
 ///
-/// TODO(U15): persist `focus_mode` in `Prefs` and switch the window's minimum to
-/// `metrics::WINDOW_MIN_FOCUS`; both need `main.rs`/`AppSpec`, which this unit does not own.
 pub fn toggle_focus_mode(s: &mut AppState, tx: &mut Tx) {
     if set_focus_mode(s, !focus_mode_active(s)) {
         tx.announce(FOCUS_MODE_LABEL, LiveRegion::Polite);
@@ -163,7 +148,6 @@ pub fn set_focus_mode(s: &mut AppState, on: bool) -> bool {
 
 /// Whether Focus Mode may collapse the panes right now.
 ///
-/// `Capture::Finishing` joins `Recording` here when U12 lands the real machine: both states own the
 /// window and must not be hidden.
 pub fn focus_mode_allowed(s: &AppState) -> bool {
     !s.console.capture.is_busy()

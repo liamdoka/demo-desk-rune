@@ -1,18 +1,8 @@
-//! Trim-aware audition of one take at a time (U06).
+//! Trim-aware playback of one take at a time.
 //!
-//! A trim window is **metadata**: [`AudioClip`] is decoded once and cropped with
-//! [`AudioLoopBounds::with_playable_range`], never copied or re-encoded. A `trim.end` of `0.0`
-//! means "to the end of the file" (`docs/plan/research/03-audio.md` §playback).
-//!
-//! Progress is published to a [`Live<f32>`] at most once per [`PROGRESS_CADENCE`] while a take
-//! plays. [`Playback::poll`] returns `false` on those ticks, so the console never rebuilds the
-//! view for a moving playhead; a `true` is a visible transition (ended, route change, failed)
-//! the console must render.
-//!
-//! Pausing is the caller's decision: record start and system sleep call [`Playback::pause`]
-//! (`App::on_power` is U12/U15), while an output route change is observed here as
-//! [`AudioEvent::DeviceChanged`] and pauses on the next [`Playback::poll`]. Esc and global keys
-//! belong to U14; reveal-in-Finder to the console — this module never touches `Tx`.
+//! A zero trim end means end of file. Playback applies the trim as decoded frame bounds.
+//! Progress updates live values, while transport state changes request a new view frame.
+//! Record start, system sleep and output-device changes pause playback.
 
 use std::fmt;
 use std::ops::Range;
@@ -151,6 +141,7 @@ impl Playback {
     ///
     /// A missing file fails before any player is opened. A successful call replaces whatever was
     /// playing and invalidates every earlier callback generation.
+    #[cfg(test)]
     pub fn audition(&mut self, path: &Path, trim: (f64, f64)) -> Result<(), PlaybackError> {
         let (request, silent, old_player) = self.begin_audition(trim);
         drop(old_player);
@@ -500,6 +491,7 @@ impl Playback {
     }
 
     /// The trim the loaded take was auditioned with, in seconds.
+    #[cfg(test)]
     pub fn trim(&self) -> (f64, f64) {
         self.trim
     }

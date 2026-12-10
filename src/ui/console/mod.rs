@@ -1,4 +1,4 @@
-//! Capture console: armed / recording / review. U12 owns this module.
+//! Capture console, take review and playback.
 //!
 //! The pane is the only place a take is recorded, auditioned and versioned. The composition is:
 //!
@@ -32,17 +32,11 @@ use crate::audio::capture::{CaptureConfig, ChannelMode, InputDevice};
 use crate::domain::{SongId, Take, TakeId, format_timestamp};
 use crate::store::{Prefs, Store, StoreError};
 
-use actions::{song_bpm, start_click};
+use actions::start_click;
 
 pub use machine::{Capture, Effect, Event, Review, TakePlan};
 
-#[allow(unused_imports)] // Re-exported for the shell; the binary crate has no external users.
 pub use view::view;
-
-/// The Input & Mix panel body, for wiring `OverlayKey::InputMix` into the shell's overlay layer.
-pub fn input_mix_body(s: &AppState, k: &rune_kit::Kit) -> rune::El {
-    view::input_mix_body(s, k)
-}
 
 /// A context menu opened by a secondary press on a take row.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -124,7 +118,7 @@ pub struct Console {
     /// prove a choice survives (the click and channel preferences, #46/#50) points this
     /// at its temp file and reads it back with [`Prefs::at`].
     pub prefs_path: Option<PathBuf>,
-    /// Set by any document edit; U10/U15 flush it through the save machine.
+    /// A take edit is waiting to enter the save queue.
     pub pending_save: bool,
     metronome: metronome::Metronome,
     capture_jobs: jobs::Jobs,
@@ -184,6 +178,7 @@ impl Console {
 
     /// Whether the metronome stream is actually sounding. The switch (`click`) is the
     /// preference; this is the running reality the preference must match.
+    #[cfg(test)]
     pub fn metronome_running(&self) -> bool {
         self.metronome.is_running()
     }
@@ -302,11 +297,6 @@ fn apply_one(s: &mut AppState, effect: Effect) {
             }
         }
 
-        Effect::RemoveTake { take_id } => {
-            // Save the row removal first; the worker trashes the file only after that succeeds.
-            actions::remove_take_now(s, take_id);
-        }
-
         Effect::SelectTake(take_id) => s.console.selected_take = take_id,
 
         Effect::DocumentChanged => s.console.pending_save = true,
@@ -375,7 +365,7 @@ fn check_permission(s: &mut AppState, attempt: u64) {
                 });
             } else {
                 // Headless unit tests and scenes have no prompt to answer; starting anyway would
-                // record silence (the macOS trap U04 documents), so fail honestly.
+                // continue recording silence.
                 let _ = handle(
                     s,
                     Event::Failed {
@@ -399,7 +389,6 @@ fn start_capture(s: &mut AppState, attempt: u64) {
     let mut config = CaptureConfig::new(plan.song, plan.file.clone());
     config.device = s.console.device.clone();
     config.channels = s.console.channels;
-    config.bpm_hint = Some(song_bpm(s));
     jobs::submit(s, jobs::Job::Start(attempt, config));
 }
 
