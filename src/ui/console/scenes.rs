@@ -170,7 +170,7 @@ pub fn scene_armed(s: &mut AppState) {
         };
     }
     if let Some(take) = song.main_take() {
-        s.console.main_waveform = Some(super::MainWaveform {
+        s.console.pinned_waveform = Some(super::PinnedWaveform {
             take: take.id,
             bars: std::sync::Arc::new(std::sync::OnceLock::from(review_peaks())),
         });

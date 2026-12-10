@@ -669,6 +669,58 @@ fn quick_capture_records_into_the_section_picked_in_its_menu() {
 }
 
 #[test]
+fn pinned_take_sits_above_the_armed_record_controls() {
+    let root = TempRoot::new("pinned-layout");
+    let state = app_with(song_in(&root), &root);
+    assert!(state.doc.song.as_ref().and_then(Song::main_take).is_some());
+    let rt = render(state);
+
+    let ([_, card_y, _, card_h], _) = rt
+        .presented("pinned-take-card")
+        .expect("the pinned take card is mounted");
+    let card_bottom = card_y + card_h;
+    for key in ["console-armed", "record-destination-trigger", "record-key"] {
+        let ([_, y, _, _], _) = rt
+            .presented(key)
+            .unwrap_or_else(|| panic!("{key} is mounted in the armed console"));
+        assert!(
+            y > card_bottom,
+            "{key} starts at {y}, below the pinned take card ending at {card_bottom}"
+        );
+    }
+}
+
+#[test]
+fn console_header_names_only_the_takes_inspector() {
+    let root = TempRoot::new("console-header");
+    let state = app_with(song_in(&root), &root);
+    let song_name = state.doc.song.as_ref().expect("fixture song").name.clone();
+    let rt = render(state);
+
+    let header = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("console-header"))
+        .expect("the console header is mounted");
+    let prefix = format!("{}/", header.path);
+    let texts: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter(|element| element.path.starts_with(&prefix))
+        .filter_map(|element| element.text)
+        .collect();
+    assert_eq!(
+        texts,
+        vec!["Takes".to_string()],
+        "the header shows only the Takes title"
+    );
+    assert!(
+        !texts.iter().any(|text| text.contains(&song_name)),
+        "the header must not repeat the song name: {texts:?}"
+    );
+}
+
+#[test]
 fn real_record_key_paints_finishing_while_finalization_is_blocked() {
     for cancel in [false, true] {
         let root = TempRoot::new("capture-slow-stop");

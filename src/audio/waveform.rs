@@ -10,7 +10,7 @@
 //!   `Takes/<name>.peaks.json` keyed by the audio file's path, size and mtime. [`PeaksFile::bars`]
 //!   normalises to the loudest bar with the 0.08 floor; silence reads as uniform floor bars.
 //!
-//! The sidecar stores raw peaks for the main take preview and trim review.
+//! The sidecar stores raw peaks for the pinned take preview and trim review.
 //!
 //! Only the `.peaks.json` cache is written from here. The audio file itself is finalised by
 //! [`super::capture`] through paths the store owns.

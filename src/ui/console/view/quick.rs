@@ -1,14 +1,13 @@
-//! Capture destination and main take controls.
+//! Capture destination and pinned take controls.
 
 use rune::{El, canvas_with_live, col, el, icon, row, text};
 use rune_kit::{
-    ButtonSkin, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Menu, MenuItem,
-    State, glyphs,
+    Button, ButtonSkin, ButtonVariant, ControlSize, Kit, Menu, MenuItem, State, glyphs,
 };
 
 use crate::app::AppState;
 use crate::audio::playback::{Playback, PlaybackState};
-use crate::domain::{Song, Take};
+use crate::domain::{Song, Take, TakeId};
 use crate::theme::{space, type_};
 use crate::ui::chrome;
 
@@ -98,7 +97,7 @@ pub(super) fn destination(s: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
     trigger
 }
 
-pub(super) fn main_card(
+pub(super) fn pinned_card(
     s: &AppState,
     k: &Kit,
     song: &Song,
@@ -132,14 +131,13 @@ pub(super) fn main_card(
     };
 
     col()
-        .key("main-take-card")
+        .key("pinned-take-card")
         .w_full()
         .padding(12.0)
         .gap(space::S1)
         .border(1.0, k.c.border_base)
         .radius(k.radius.lg)
         .fill(k.c.bg_base)
-        .child(text("MAIN TAKE").font(type_::SECTION).color(k.c.text_muted))
         .child(takes::take_row(s, k, song, take, true, true, layer))
         .child(waveform(s, k, take, loaded, elapsed, duration, missing))
         .child(
@@ -147,44 +145,7 @@ pub(super) fn main_card(
                 .w_full()
                 .center_y()
                 .gap(space::S1)
-                .child(
-                    IconButton::new(if playing {
-                        &chrome::icons::PAUSE
-                    } else {
-                        &chrome::icons::PLAY
-                    })
-                    .variant(if playing {
-                        IconButtonVariant::Neutral
-                    } else {
-                        IconButtonVariant::GhostMuted
-                    })
-                    .control_size(ControlSize::Regular)
-                    .label(if playing {
-                        "Pause main take"
-                    } else {
-                        "Play main take"
-                    })
-                    .disabled(
-                        missing
-                            || s.doc.pending_song.is_some()
-                            || s.library.archive_write.is_some(),
-                    )
-                    .on_press(move |s: &mut AppState| toggle_take_playback(s, id))
-                    .build(k)
-                    .key("main-take-play"),
-                )
-                .child(
-                    text(if playing {
-                        "Playing"
-                    } else if loaded {
-                        "Paused"
-                    } else {
-                        "Play"
-                    })
-                    .font(type_::TITLE)
-                    .color(k.c.text_base)
-                    .a11y_hidden(),
-                )
+                .child(play_button(s, k, id, loaded, playing, missing))
                 .child(el().grow(1.0).a11y_hidden())
                 .child(time)
                 .child(
@@ -193,6 +154,32 @@ pub(super) fn main_card(
                         .color(k.c.text_muted),
                 ),
         )
+}
+
+fn play_button(
+    s: &AppState,
+    k: &Kit,
+    id: TakeId,
+    loaded: bool,
+    playing: bool,
+    missing: bool,
+) -> El {
+    let (visible, label, glyph) = if playing {
+        ("Pause", "Pause pinned take", &chrome::icons::PAUSE)
+    } else if loaded {
+        ("Resume", "Resume pinned take", &chrome::icons::PLAY)
+    } else {
+        ("Play", "Play pinned take", &chrome::icons::PLAY)
+    };
+    Button::new(label)
+        .variant(ButtonVariant::Neutral)
+        .control_size(ControlSize::Regular)
+        .icon(glyph)
+        .label_with(move |font, ink| text(visible).font(font).color(ink))
+        .disabled(missing || s.doc.pending_song.is_some() || s.library.archive_write.is_some())
+        .on_press(move |s: &mut AppState| toggle_take_playback(s, id))
+        .build(k)
+        .key("pinned-take-play")
 }
 
 fn waveform(
@@ -206,7 +193,7 @@ fn waveform(
 ) -> El {
     let pending = s
         .console
-        .main_waveform
+        .pinned_waveform
         .as_ref()
         .filter(|preview| preview.take == take.id);
     let bars = pending
@@ -247,14 +234,14 @@ fn waveform(
             .justify_center()
             .child(text(hint).font(type_::META).color(k.c.text_muted))
     }
-    .key("main-take-waveform")
+    .key("pinned-take-waveform")
     .w_full()
     .h(50.0);
 
     if loaded {
         seek_surface(wave, elapsed, duration)
     } else if bars.is_some() {
-        wave.role("img").label("Main take waveform")
+        wave.role("img").label("Pinned take waveform")
     } else {
         wave
     }

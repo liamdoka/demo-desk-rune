@@ -99,7 +99,11 @@ pub fn view(s: &AppState, k: &Kit) -> El {
         .padding(metrics::CONSOLE_PAD)
         .pb(0.0);
 
-    pane = pane.child(header(s, k));
+    pane = pane.child(header(k));
+
+    if let Some((song, take)) = pinned {
+        pane = pane.child(quick::pinned_card(s, k, song, take, &mut layer));
+    }
 
     if let Some(callout) = failure(s, k) {
         pane = pane.child(callout);
@@ -124,12 +128,9 @@ pub fn view(s: &AppState, k: &Kit) -> El {
         Capture::Review(review) => pane.child(review::review_card(s, k, review)),
     };
 
-    if let Some((song, take)) = pinned {
-        pane = pane.child(quick::main_card(s, k, song, take, &mut layer));
-    }
     let pinned_id = pinned.map(|(_, take)| take.id);
     pane = pane.child(takes::list(s, k, pinned_id, &mut layer));
-    // Non-main auditions and trim review still use the shared transport.
+    // Auditions outside the pinned take (and trim review) still use the shared transport.
     if pinned_id.is_none()
         || matches!(s.audio.playback.state(), PlaybackState::Failed(_))
         || (s.audio.playback.is_active() && s.console.auditioned_take != pinned_id)
@@ -141,26 +142,12 @@ pub fn view(s: &AppState, k: &Kit) -> El {
     pane.children(layer)
 }
 
-fn header(s: &AppState, k: &Kit) -> El {
-    row()
-        .key("console-header")
-        .w_full()
-        .justify_between()
-        .center_y()
-        .gap(space::S2)
-        .child(
-            text("Takes")
-                .font(TextStyle::new(25.0, 680.0).lh(32.0))
-                .color(k.c.text_base),
-        )
-        .child(
-            text(s.doc.song.as_ref().map_or("", |song| song.name.as_str()))
-                .font(type_::META)
-                .color(k.c.text_muted)
-                .min_w(0.0)
-                .shrink()
-                .truncate(),
-        )
+fn header(k: &Kit) -> El {
+    row().key("console-header").w_full().center_y().child(
+        text("Takes")
+            .font(TextStyle::new(25.0, 680.0).lh(32.0))
+            .color(k.c.text_base),
+    )
 }
 
 fn input_chip(s: &AppState, k: &Kit) -> El {

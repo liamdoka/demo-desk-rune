@@ -439,43 +439,50 @@ mod tests {
     }
 
     #[test]
-    fn quick_capture_plays_the_main_take_even_when_another_is_selected() {
-        let root = TempRoot::new("quick-capture-main");
+    fn quick_capture_plays_the_pinned_take_even_when_another_is_selected() {
+        let root = TempRoot::new("quick-capture-pinned");
         let mut state = state_with_wavs(&root);
         let song = state.doc.song.as_ref().expect("song");
-        let main = song.main_take().expect("main take").id;
+        let pinned = song.main_take().expect("pinned take").id;
         let other = song
             .takes
             .iter()
-            .find(|take| take.id != main)
+            .find(|take| take.id != pinned)
             .expect("other take")
             .id;
         state.console.selected_take = Some(other);
         let mut rt = runtime(state);
-        let main_key = format!("take-{main}");
+        let pinned_key = format!("take-{pinned}");
         let mut mounted = rt
             .elements()
             .into_iter()
-            .filter(|element| element.key.as_deref() == Some(&main_key));
+            .filter(|element| element.key.as_deref() == Some(&pinned_key));
         assert!(
             mounted
                 .next()
-                .is_some_and(|element| element.path.contains("main-take-card"))
+                .is_some_and(|element| element.path.contains("pinned-take-card"))
         );
-        assert!(mounted.next().is_none(), "the main take is only shown once");
+        assert!(
+            mounted.next().is_none(),
+            "the pinned take is only shown once"
+        );
 
-        rt.click("main-take-play");
+        rt.click("pinned-take-play");
         rt.frame(0.0);
-        assert_eq!(rt.state.console.auditioned_take, Some(main));
+        assert_eq!(rt.state.console.auditioned_take, Some(pinned));
         assert_eq!(rt.state.audio.playback.state(), PlaybackState::Playing);
         assert_eq!(
-            label_of(&rt, "main-take-play").as_deref(),
-            Some("Pause main take")
+            label_of(&rt, "pinned-take-play").as_deref(),
+            Some("Pause pinned take")
         );
 
-        rt.click("main-take-play");
+        rt.click("pinned-take-play");
         rt.frame(0.0);
         assert_eq!(rt.state.audio.playback.state(), PlaybackState::Paused);
+        assert_eq!(
+            label_of(&rt, "pinned-take-play").as_deref(),
+            Some("Resume pinned take")
+        );
         rt.click(&format!("take-audition-{other}"));
         rt.frame(0.0);
         assert_eq!(rt.state.console.auditioned_take, Some(other));

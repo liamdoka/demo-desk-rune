@@ -336,6 +336,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pinned_take_play_button_is_one_named_control() {
+        let mut s = AppState::default();
+        console::scene_armed(&mut s);
+        let tree = tree(s);
+
+        let play = node(&tree, "pinned-take-play").expect("the pinned take play button");
+        assert_eq!(play["role"], "button");
+        assert_eq!(name(play), "Play pinned take");
+
+        let wave = node(&tree, "pinned-take-waveform").expect("the pinned take waveform");
+        assert_eq!(name(wave), "Pinned take waveform");
+    }
+
     /// Keyboard-only reachability: Tab walks the keyed controls, including the chord lane and both
     /// trim boundaries. This is the surface VoiceOver's keyboard path uses, without a pointer.
     #[test]

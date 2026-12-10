@@ -81,7 +81,8 @@ pub struct Console {
     pub selected_take: Option<TakeId>,
     /// The take loaded in the player, independent of the row selected for review.
     pub(super) auditioned_take: Option<TakeId>,
-    main_waveform: Option<MainWaveform>,
+    /// The pinned take's waveform preview, decoded off the UI thread.
+    pinned_waveform: Option<PinnedWaveform>,
     record_target_open: bool,
     /// Metronome switch. The click is a user preference, so it survives a take.
     pub click: bool,
@@ -139,7 +140,7 @@ impl Default for Console {
             attempt: 0,
             selected_take: None,
             auditioned_take: None,
-            main_waveform: None,
+            pinned_waveform: None,
             record_target_open: false,
             click: false,
             channels: ChannelMode::default(),
@@ -198,7 +199,8 @@ impl Console {
     }
 }
 
-struct MainWaveform {
+/// The pinned take's decoded waveform, shared with its background decode.
+struct PinnedWaveform {
     take: TakeId,
     bars: std::sync::Arc<std::sync::OnceLock<Vec<f32>>>,
 }
