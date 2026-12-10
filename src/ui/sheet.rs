@@ -808,12 +808,37 @@ pub(crate) fn normalize_line_selection(s: &mut AppState) {
 /// deletion and its single undo step) happen exactly as usual. Rune never calls this for an
 /// empty selection; the guard here keeps the hook honest if that ever changes.
 ///
+/// On Cut the snapshot's chords are also removed from the source lines here, before Rune
+/// deletes the text: the deletion's rebase would otherwise keep/spread them at the source
+/// (pure deletions preserve chords), duplicating them when the cut text is pasted elsewhere.
+///
 /// The clean text drops every display-only [`ANCHOR`] character, so other apps receive plain
 /// lyrics even when an empty section's first line was copied.
-fn on_copy(s: &mut AppState, _cut: bool, _tx: &mut Tx) -> Option<ClipboardContent> {
-    let snapshot = lyric_clipboard_snapshot(s)?;
+fn on_copy(s: &mut AppState, cut: bool, _tx: &mut Tx) -> Option<ClipboardContent> {
+    let (snapshot, segments) = lyric_clipboard_snapshot(s)?;
     let content = ClipboardContent::new(snapshot.text.clone());
-    s.doc.clipboard = Some(snapshot);
+    s.doc.clipboard = Some(snapshot.clone());
+    if cut && let Some(song) = s.doc.song.as_mut() {
+        for (segment, chords) in snapshot.lines.iter().enumerate() {
+            let Some(&(line_index, seg_start)) = segments.get(segment) else {
+                continue;
+            };
+            if line_index == usize::MAX {
+                continue;
+            }
+            let Some(line) = song.lines.get_mut(line_index) else {
+                continue;
+            };
+            for chord in chords {
+                let at = seg_start + chord.at as usize;
+                if let Some(position) = line.chords.iter().position(|held| {
+                    held.at as usize == at && held.name.eq_ignore_ascii_case(&chord.name)
+                }) {
+                    line.chords.remove(position);
+                }
+            }
+        }
+    }
     Some(content)
 }
 
@@ -825,7 +850,11 @@ fn on_copy(s: &mut AppState, _cut: bool, _tx: &mut Tx) -> Option<ClipboardConten
 /// the snapshot are relative to the segment start within `Line::lyrics` — the editor's leading
 /// anchor, when present, never counts. The result has one entry per `\n`-delimited segment of
 /// the clean text, so snapshot line `i` is the text a paste lands as segment `i`.
-fn lyric_clipboard_snapshot(s: &AppState) -> Option<LyricClipboard> {
+///
+/// The second return value maps each segment back to its source line and segment-start offset
+/// (in `Line::lyrics` coordinates) so a Cut can remove exactly the snapshot's chords from the
+/// source; degenerate snapshots map to `usize::MAX` and remove nothing.
+fn lyric_clipboard_snapshot(s: &AppState) -> Option<(LyricClipboard, Vec<(usize, usize)>)> {
     let song = s.doc.song.as_ref()?;
     let text = &s.doc.edit.text;
     let (lo, hi) = s.doc.edit.range();
@@ -836,11 +865,12 @@ fn lyric_clipboard_snapshot(s: &AppState) -> Option<LyricClipboard> {
     let clean = lyric(raw);
     let segment_count = raw.bytes().filter(|byte| *byte == b'\n').count() + 1;
     let mut lines = vec![Vec::new(); segment_count];
+    let mut segments = vec![(usize::MAX, 0usize); segment_count];
     let starts = paragraph_starts(text);
     if song.lines.len() != starts.len() {
         // The model and the editor disagree on paragraph count (a degenerate document the
         // invariants normally prevent). The clean text still copies; it just carries no chords.
-        return Some(LyricClipboard { text: clean, lines });
+        return Some((LyricClipboard { text: clean, lines }, segments));
     }
     for (index, line) in song.lines.iter().enumerate() {
         let para_start = starts[index];
@@ -862,6 +892,7 @@ fn lyric_clipboard_snapshot(s: &AppState) -> Option<LyricClipboard> {
         };
         let seg_start = seg_start_editor - lyrics_start;
         let seg_end = seg_end_editor - lyrics_start;
+        segments[segment] = (index, seg_start);
         let whole_line = seg_start == 0 && seg_end == line.lyrics.len();
         for chord in &line.chords {
             let at = chord.at as usize;
@@ -870,7 +901,7 @@ fn lyric_clipboard_snapshot(s: &AppState) -> Option<LyricClipboard> {
             }
         }
     }
-    Some(LyricClipboard { text: clean, lines })
+    Some((LyricClipboard { text: clean, lines }, segments))
 }
 
 /// `on_input_paste`: when the clipboard still holds exactly the shadow's clean text, paste it
@@ -2275,6 +2306,15 @@ mod tests {
         let song = rt.state.doc.song.as_ref().expect("open");
         let remaining: Vec<&str> = song.lines.iter().map(|line| line.lyrics.as_str()).collect();
         assert_eq!(remaining, ["", "omega"], "Cut removed the copied lines");
+        assert!(
+            song.lines.iter().all(|line| line.chords.is_empty()),
+            "Cut removes the snapshot's chords from the source, so paste moves them \
+             instead of duplicating them: {:?}",
+            song.lines
+                .iter()
+                .map(|line| &line.chords)
+                .collect::<Vec<_>>()
+        );
 
         // Paste at the start of the surviving "omega" paragraph.
         let starts = paragraph_starts(&rt.state.doc.edit.text);
@@ -2295,6 +2335,10 @@ mod tests {
         );
         assert_eq!(song.sections().len(), 1, "the Verse mark stayed on line 0");
         assert_eq!(song.sections()[0].start, 0);
+        assert!(
+            song.lines[0].chords.is_empty(),
+            "the emptied first line does not keep ghost chords after the paste"
+        );
     }
 
     #[test]
