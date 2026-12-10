@@ -280,6 +280,10 @@ impl Overlays {
             .open(true)
             .fit()
             .width(360.0)
+            // The kit pads the header and footer itself but leaves the body edge-to-edge by
+            // default (`body_padded(false)`); opt in so the message aligns with the title and
+            // clears the footer divider instead of sitting on both edges.
+            .body_padded(true)
             .click_outside(false)
             .on_close(|s: &mut AppState| s.overlays.close())
             .child(body)
@@ -333,6 +337,10 @@ pub fn scene_export_error(s: &mut AppState) {
     s.overlays.export_notice = Some(ExportNotice::Failure(
         "Half Light.txt: Permission denied".to_owned(),
     ));
+}
+
+pub fn scene_confirm_archive(s: &mut AppState) {
+    s.overlays.open(OverlayKey::ConfirmArchive);
 }
 
 pub fn scene_export_saved(s: &mut AppState) {
@@ -514,6 +522,32 @@ mod tests {
         escape(&mut rt);
         assert_eq!(rt.state.overlays.open, None, "Escape closes the dialog");
         assert!(rt.find("confirm-archive-dialog").is_none());
+    }
+
+    #[test]
+    fn confirm_body_is_inset_from_the_dialog_edges() {
+        // The kit Dialog pads its header/footer but leaves the body edge-to-edge unless
+        // `body_padded(true)`; the message must sit inside the same 16 pt inset as the title.
+        let mut s = AppState::default();
+        s.overlays.open(OverlayKey::ConfirmArchive);
+        let rt = runtime(s);
+
+        let ([dx, _, dw, _], _) = rt
+            .presented("confirm-archive-dialog")
+            .expect("the confirm dialog mounts");
+        let ([bx, _, bw, _], _) = rt
+            .presented("confirm-archive-body")
+            .expect("the confirm body mounts");
+        assert!(
+            bx - dx >= 15.0,
+            "message clears the left edge: body x {bx} vs dialog x {dx}"
+        );
+        assert!(
+            dx + dw - (bx + bw) >= 15.0,
+            "message clears the right edge: body right {} vs dialog right {}",
+            bx + bw,
+            dx + dw
+        );
     }
 
     #[test]

@@ -7,6 +7,10 @@
 - `src/main.rs` is the entrypoint: `AppSpec`, the `SCENES` registry, per-frame `poll`, lifecycle hooks and the single-instance songs-directory lock. `src/ui` is all Rune views; `ui::view` dispatches to `shell::view`.
 - The old `docs/plan` ADR/unit briefs were removed. Code comments still cite ADR/U numbers; the live docs are `README.md`, `docs/running.md`, `docs/data-format.md`, `docs/perf.md`.
 
+## Working agreements
+
+- Small adjustments — under 200 changed lines — may be committed, raised as a PR, and merged without asking first. Larger changes still get a PR, but wait for an explicit go-ahead before merging. Include the verification actually run (fmt/clippy/test/screens) in the PR body.
+
 ## Commands
 
 ```sh
