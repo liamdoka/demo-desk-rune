@@ -1267,6 +1267,57 @@ fn lyric_geometry_follows_the_mono_setting_and_the_text_size() {
     );
 }
 
+/// #84: chip geometry follows the chord size alone. The lyric column (`chip_x` on the lyric
+/// style) never moves with it, and at the 1.3 maximum the pill keeps its 16 pt height and lane
+/// position — only its width (and the glyphs inside) grow, so hit targets cannot drift.
+#[test]
+fn chord_geometry_follows_only_the_chord_size() {
+    let mut s = fixture();
+    let base = lane::chip_width("Amaj7", lane::chord_style(&s));
+    s.chord_scale = 1.3;
+    let big = lane::chip_width("Amaj7", lane::chord_style(&s));
+    assert!(
+        big > base + 4.0,
+        "the chip widens at 130% chord size: {base} -> {big}"
+    );
+    assert_eq!(lane::chord_style(&s), theme::chord_style(1.3));
+
+    // The lyrics size moves the column measurement, never the chip width.
+    s.text_scale = 0.8;
+    assert_eq!(
+        lane::chip_width("Amaj7", lane::chord_style(&s)),
+        big,
+        "the lyrics size does not resize the chip"
+    );
+    assert_eq!(
+        lane::lyric_style(&s),
+        theme::body_style(0.8, s.mono_lyrics),
+        "the lyric column stays on the lyric style"
+    );
+
+    let small_state = fixture();
+    let rt_small = runtime(small_state);
+    let pill_small = rect(&rt_small, "chord-pill-0-1");
+
+    let mut big_state = fixture();
+    big_state.chord_scale = 1.3;
+    let rt_big = runtime(big_state);
+    let pill_big = rect(&rt_big, "chord-pill-0-1");
+
+    assert!(
+        pill_big[2] > pill_small[2] + 4.0,
+        "the laid-out pill widens at 130%: {pill_small:?} -> {pill_big:?}"
+    );
+    assert!(
+        (pill_big[1] - pill_small[1]).abs() < 0.5 && (pill_big[0] - pill_small[0]).abs() < 0.5,
+        "the pill's lane position does not drift: {pill_small:?} -> {pill_big:?}"
+    );
+    assert!(
+        (pill_big[3] - theme::metrics::CHIP_H).abs() < 0.5,
+        "the pill keeps the fixed chip height at 130%: {pill_big:?}"
+    );
+}
+
 // --- Inline editor dismissal (#74) -------------------------------------------
 
 /// Open the empty inline editor for a new chord on line 0 at a free column, through the same

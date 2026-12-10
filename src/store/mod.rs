@@ -382,6 +382,8 @@ const KEY_LAST_SONG: &str = "last_song";
 const KEY_LAST_SECTION: &str = "last_section";
 const KEY_CHANNEL_MODE: &str = "channel_mode";
 const KEY_TEXT_SIZE: &str = "text_size";
+const KEY_LYRICS_TEXT_SIZE: &str = "lyrics_text_size";
+const KEY_CHORD_TEXT_SIZE: &str = "chord_text_size";
 const KEY_FOCUS_MODE: &str = "focus_mode";
 const KEY_MONO_LYRICS: &str = "mono_lyrics";
 const KEY_CLICK: &str = "click_enabled";
@@ -462,13 +464,39 @@ impl Prefs {
         self.set(KEY_CHANNEL_MODE, &mode)
     }
 
-    /// App-level text size scale (`1.0` = default).
+    /// The legacy single text size scale (`1.0` = default), written before lyrics and chords
+    /// got independent sizes (#84). Still read as the seed for [`Self::lyrics_text_size`].
     pub fn text_size(&self) -> Option<f32> {
         self.inner.get(KEY_TEXT_SIZE)
     }
 
     pub fn set_text_size(&mut self, scale: f32) -> Result<(), StoreError> {
         self.set(KEY_TEXT_SIZE, &scale)
+    }
+
+    /// The lyrics text size scale: the `lyrics_text_size` pref when present, otherwise a
+    /// pre-existing legacy `text_size` value seeds it (#84 migration). The new key always wins;
+    /// once the lyrics size is written explicitly the legacy key is removed, so a stale value
+    /// can never resurface as the lyrics size again.
+    pub fn lyrics_text_size(&self) -> Option<f32> {
+        self.inner
+            .get(KEY_LYRICS_TEXT_SIZE)
+            .or_else(|| self.text_size())
+    }
+
+    pub fn set_lyrics_text_size(&mut self, scale: f32) -> Result<(), StoreError> {
+        self.set(KEY_LYRICS_TEXT_SIZE, &scale)?;
+        self.inner.remove(KEY_TEXT_SIZE).map_err(settings_error)
+    }
+
+    /// The chord text size scale, independent of the lyrics size (#84). Absent means the
+    /// caller defaults to 1.0 — a legacy `text_size` never seeds the chords.
+    pub fn chord_text_size(&self) -> Option<f32> {
+        self.inner.get(KEY_CHORD_TEXT_SIZE)
+    }
+
+    pub fn set_chord_text_size(&mut self, scale: f32) -> Result<(), StoreError> {
+        self.set(KEY_CHORD_TEXT_SIZE, &scale)
     }
 
     pub fn focus_mode(&self) -> bool {

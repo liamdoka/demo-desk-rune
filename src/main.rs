@@ -104,6 +104,10 @@ const SCENES: &[Scene] = &[
     ("settings-lyrics", |s| {
         let _ = crate::ui::settings::open(s, &mut rune::Tx::default());
         s.settings_tab = crate::app::SettingsTab::Lyrics;
+        // #84: the two sizes off their defaults in opposite directions, so the capture shows
+        // the independent sliders and the preview chip at its own size.
+        s.text_scale = 1.15;
+        s.chord_scale = 0.85;
     }),
     ("settings-recording", |s| {
         let _ = crate::ui::settings::open(s, &mut rune::Tx::default());
@@ -191,7 +195,10 @@ fn main() -> std::process::ExitCode {
             .map(|id| crate::schemes::index(&id))
             .unwrap_or(crate::schemes::DEFAULT);
         state.mono_lyrics = prefs.mono_lyrics();
-        state.text_scale = prefs.text_size().unwrap_or(1.0);
+        // #84: the legacy `text_size` pref seeds the lyrics size (see `Prefs::lyrics_text_size`);
+        // the chord size defaults to 1.0. Both snap onto the sliders' 5% grid.
+        state.text_scale = crate::theme::snap_text_scale(prefs.lyrics_text_size().unwrap_or(1.0));
+        state.chord_scale = crate::theme::snap_text_scale(prefs.chord_text_size().unwrap_or(1.0));
         state.console.click = prefs.click_enabled();
         if let Some(mode) = prefs
             .channel_mode()

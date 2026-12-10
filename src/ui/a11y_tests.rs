@@ -540,6 +540,101 @@ mod tests {
         assert!(states(appearance).contains(&"unchecked"));
     }
 
+    /// #84: both text sizes are real sliders on the Lyrics page — labelled, percent-valued,
+    /// on the Tab path, and adjustable by assistive actions without touching each other.
+    #[test]
+    fn settings_size_sliders_announce_percent_values_and_step_independently() {
+        use rune::accesskit::{Action, ActionData};
+
+        let mut rt = Runtime::new(
+            AppState::default(),
+            crate::ui::shell::view,
+            (1180.0, 760.0),
+            Env {
+                system_dark: true,
+                scale: 2.0,
+            },
+        );
+        rt.update(crate::actions::open_settings);
+        rt.frame(0.0);
+        rt.click("settings-tab-lyrics");
+        rt.frame(0.0);
+
+        let tree = rt.accessibility_json();
+        for (key, label) in [
+            ("settings-size-lyrics", "Lyrics size"),
+            ("settings-size-chords", "Chord size"),
+        ] {
+            let slider =
+                node(&tree, key).unwrap_or_else(|| panic!("{key} is in the accessibility tree"));
+            assert_eq!(slider["role"], "slider", "{key} is a slider");
+            assert_eq!(name(slider), label, "{key} is labelled");
+            assert_eq!(slider["value"], "100%", "{key} announces its percent value");
+            let range = slider["range"].as_array().cloned().unwrap_or_default();
+            assert_eq!(
+                range.len(),
+                4,
+                "{key} carries value, bounds and step: {range:?}"
+            );
+            for (index, expected, what) in [
+                (1, 0.8, "starts at 80%"),
+                (2, 1.3, "ends at 130%"),
+                (3, 0.05, "steps in 5% stops"),
+            ] {
+                let actual = range[index].as_f64().unwrap_or_default();
+                assert!(
+                    (actual - expected).abs() < 1e-6,
+                    "{key} {what}: {actual} vs {expected}"
+                );
+            }
+        }
+
+        let reached = tab_through(&mut rt, 120);
+        for key in ["settings-size-lyrics", "settings-size-chords"] {
+            assert!(
+                reached.iter().any(|seen| seen == key),
+                "{key} is on the Tab path: {reached:?}"
+            );
+        }
+
+        assert!(
+            rt.accessibility_action(
+                "settings-size-chords",
+                Action::SetValue,
+                Some(ActionData::NumericValue(1.3)),
+            ),
+            "the chord slider accepts an assistive SetValue"
+        );
+        rt.frame(1.0 / 60.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(
+            (rt.state.chord_scale - 1.3).abs() < 0.01,
+            "chords move to 130%"
+        );
+        assert_eq!(rt.state.text_scale, 1.0, "lyrics stay put");
+        let tree = rt.accessibility_json();
+        let chords = node(&tree, "settings-size-chords").expect("the chord slider");
+        assert_eq!(chords["value"], "130%", "the chord slider announces 130%");
+
+        assert!(
+            rt.accessibility_action("settings-size-lyrics", Action::Increment, None),
+            "the lyrics slider accepts an assistive Increment"
+        );
+        rt.frame(1.0 / 60.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(
+            (rt.state.text_scale - 1.05).abs() < 0.01,
+            "lyrics step by one 5% stop: {}",
+            rt.state.text_scale
+        );
+        assert!((rt.state.chord_scale - 1.3).abs() < 0.01, "chords stay put");
+        let tree = rt.accessibility_json();
+        let lyrics = node(&tree, "settings-size-lyrics").expect("the lyrics slider");
+        assert_eq!(lyrics["value"], "105%", "the lyrics slider announces 105%");
+    }
+
     fn tab_through(rt: &mut Runtime<AppState>, presses: usize) -> Vec<String> {
         let mut seen = Vec::new();
         for _ in 0..presses {

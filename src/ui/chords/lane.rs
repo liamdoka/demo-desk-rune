@@ -159,9 +159,15 @@ pub(super) fn chord_range(
     Some(start..start + len)
 }
 
-/// Painted chip width: the label in mono bold 10 plus the shipped 4 pt inset on each side.
-pub(super) fn chip_width(name: &str) -> f32 {
-    measure(name, &[], theme::type_::MONO_CHIP, None).0 + metrics::CHIP_INSET * 2.0
+/// The style the chord chips paint in: the Settings chord size (#84), independent of the
+/// lyrics size. Every chip measurement, pill, ghost and editor field uses this one style.
+pub(super) fn chord_style(s: &AppState) -> TextStyle {
+    theme::chord_style(s.chord_scale)
+}
+
+/// Painted chip width: the label in `style` plus the shipped 4 pt inset on each side.
+pub(super) fn chip_width(name: &str, style: TextStyle) -> f32 {
+    measure(name, &[], style, None).0 + metrics::CHIP_INSET * 2.0
 }
 
 /// The style the sheet's lyrics actually paint in.
@@ -195,21 +201,30 @@ pub(super) fn chip_x(line: &str, rel: usize, style: TextStyle) -> f32 {
     }
 }
 
-fn rect(chip_x: f32, name: &str) -> (f32, f32) {
-    let width = chip_width(name);
+fn rect(chip_x: f32, name: &str, chord: TextStyle) -> (f32, f32) {
+    let width = chip_width(name, chord);
     (chip_x, chip_x + width)
 }
 
 /// The left edge and full width of the chips on one line: the hover rail spans the chip run, not
-/// the whole sheet.
-fn chip_run(chords: &[crate::domain::Chord], lyrics: &str, style: TextStyle) -> Option<(f32, f32)> {
+/// the whole sheet. Columns come from the lyric `style`; chip widths from the chord style.
+fn chip_run(
+    chords: &[crate::domain::Chord],
+    lyrics: &str,
+    style: TextStyle,
+    chord: TextStyle,
+) -> Option<(f32, f32)> {
     if lyrics.is_empty() {
         return None;
     }
     let mut left = f32::INFINITY;
     let mut right = f32::NEG_INFINITY;
-    for chord in chords {
-        let (x, x_right) = rect(chip_x(lyrics, chord.at as usize, style), &chord.name);
+    for chord_entry in chords {
+        let (x, x_right) = rect(
+            chip_x(lyrics, chord_entry.at as usize, style),
+            &chord_entry.name,
+            chord,
+        );
         left = left.min(x);
         right = right.max(x_right);
     }
@@ -241,7 +256,8 @@ pub(super) fn is_placement_free(
         return false;
     }
     let style = lyric_style(s);
-    let (x, right) = rect(chip_x(lyrics, rel, style), name);
+    let chord = chord_style(s);
+    let (x, right) = rect(chip_x(lyrics, rel, style), name, chord);
     let Some(target) = s
         .doc
         .song
@@ -260,7 +276,7 @@ pub(super) fn is_placement_free(
         while other_rel > 0 && !lyrics.is_char_boundary(other_rel) {
             other_rel -= 1;
         }
-        let (other_x, other_right) = rect(chip_x(lyrics, other_rel, style), &other.name);
+        let (other_x, other_right) = rect(chip_x(lyrics, other_rel, style), &other.name, chord);
         let other_left = other_x - COLLISION_PAD;
         let other_right = other_right + COLLISION_PAD;
         if x < other_right && other_left < right {
@@ -357,6 +373,7 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
     let slots = line_slots(s);
     let text = s.doc.edit.text.as_str();
     let style = lyric_style(s);
+    let cstyle = chord_style(s);
 
     // A press in the text clears the chip selection. Selection changes cover clicks and caret
     // moves without overriding the field's own press handling. A single-paragraph selection
@@ -491,7 +508,7 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
             .key(format!("chord-strip-{paragraph}"))
             .w_full()
             .h(metrics::LANE_OFFSET);
-        if active && let Some((run_x, run_w)) = chip_run(&line.chords, lyrics, style) {
+        if active && let Some((run_x, run_w)) = chip_run(&line.chords, lyrics, style, cstyle) {
             let rail_y = (metrics::CHIP_H - 1.0) * 0.5;
             strip = strip.child(
                 el().absolute(run_x, rail_y)
@@ -519,7 +536,11 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
             let y = (metrics::LANE_OFFSET - metrics::CHIP_H) * 0.5;
             let selected = s.chords.selected == Some((paragraph, index));
             let hidden = hide_dragged(s, paragraph, index);
-            let paint = ChipPaint { selected, hidden };
+            let paint = ChipPaint {
+                selected,
+                hidden,
+                style: cstyle,
+            };
             strip = strip.child(pill(
                 paragraph,
                 index,
@@ -790,11 +811,13 @@ pub(super) fn drop_tint(scheme: usize, dark: bool) -> Color {
     theme::accent(scheme, dark).alpha(0.18)
 }
 
-/// How a lane pill paints: the shipped selection ring and the drag's invisible source.
+/// How a lane pill paints: the shipped selection ring, the drag's invisible source, and the
+/// chord style its label and width are measured in (#84).
 #[derive(Clone, Copy)]
 struct ChipPaint {
     selected: bool,
     hidden: bool,
+    style: TextStyle,
 }
 
 /// The theme a lane paints in: the scheme index and the resolved appearance.
@@ -814,10 +837,14 @@ fn pill(
     theme: LanePaint,
 ) -> El {
     let LanePaint { scheme, dark } = theme;
-    let ChipPaint { selected, hidden } = paint;
+    let ChipPaint {
+        selected,
+        hidden,
+        style,
+    } = paint;
     let [x, y] = at;
     let name = chord.name.clone();
-    let width = chip_width(&name);
+    let width = chip_width(&name, style);
     let accent = theme::accent(scheme, dark);
     let mut chip = row()
         .key(format!("chord-pill-{line}-{index}"))
@@ -872,7 +899,7 @@ fn pill(
         .on_key(move |s: &mut AppState, ev, tx| super::on_key(s, ev, tx))
         .child(
             text(&name)
-                .font(theme::type_::MONO_CHIP)
+                .font(style)
                 .color(theme::kit(scheme, dark).c.text_base),
         );
     chip
@@ -1009,7 +1036,8 @@ pub(super) fn ghost(s: &AppState, dark: bool) -> Option<El> {
     if !drag.moved {
         return None;
     }
-    let width = chip_width(&drag.name);
+    let style = chord_style(s);
+    let width = chip_width(&drag.name, style);
     let invalid = drag.target.is_none();
     let scheme = crate::ui::scheme(s);
     let outline = if invalid {
@@ -1034,7 +1062,7 @@ pub(super) fn ghost(s: &AppState, dark: bool) -> Option<El> {
             .a11y_hidden()
             .child(
                 text(&drag.name)
-                    .font(theme::type_::MONO_CHIP)
+                    .font(style)
                     .color(theme::kit(scheme, dark).c.text_base),
             ),
     )

@@ -183,7 +183,8 @@ fn inline_editor(s: &AppState, cx: &mut Cx<AppState>, scheme: usize, dark: bool)
     } else {
         edit.edit.text.trim()
     };
-    let width = (lane::chip_width(label) + 16.0).max(78.0);
+    let style = lane::chord_style(s);
+    let width = (lane::chip_width(label, style) + 16.0).max(78.0);
     let kit = theme::kit(scheme, dark);
     let ink = if edit.valid {
         kit.c.text_base
@@ -195,7 +196,7 @@ fn inline_editor(s: &AppState, cx: &mut Cx<AppState>, scheme: usize, dark: bool)
     } else {
         theme::record_red(dark)
     };
-    let mut field = text_input(&edit.edit, theme::type_::mono(11.0, 600.0))
+    let mut field = text_input(&edit.edit, style)
         .key("inline-chord-field")
         .absolute(x, y)
         .w(width)
@@ -284,7 +285,7 @@ fn add_chord_popover(
 
     // A boxed field: the sheet's own card tone inside the raised surface, a hairline border and
     // the system focus ring. The placeholder names the field before anything is typed.
-    let field = text_input(&popover.edit, theme::type_::MONO_CHIP)
+    let field = text_input(&popover.edit, lane::chord_style(s))
         .key("add-chord-field")
         .label("Chord name")
         .single_line()
