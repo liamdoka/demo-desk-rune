@@ -184,6 +184,8 @@ pub fn create(s: &mut AppState, tx: &mut Tx, song: Song) {
 /// Remove a document whose final snapshot has already been handed to the queue.
 pub(crate) fn clear(s: &mut AppState, tx: &mut Tx) {
     tx.cancel_wake(save::WAKE);
+    // The cleared song's audition goes with it; see `land_load`.
+    crate::ui::console::forget_playback(s);
     s.doc.song = None;
     s.doc.edit = TextEdit::default();
     s.doc.text.clear();
@@ -249,7 +251,13 @@ fn land_load(
             if s.doc.song_id() == Some(id) && s.doc.next_attempt != edit_attempt {
                 return true;
             }
+            let previous = s.doc.song_id();
             s.doc.open(song);
+            if previous != Some(id) {
+                // A different song now owns the screen: its takes pane must not inherit the
+                // outgoing song's loaded player, progress or selection.
+                crate::ui::console::forget_playback(s);
+            }
             s.save = save::SaveMachine::Idle;
             true
         }

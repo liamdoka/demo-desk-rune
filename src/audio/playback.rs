@@ -274,6 +274,25 @@ impl Playback {
         self.set_progress(0.0);
     }
 
+    /// Forget the loaded take entirely: stop and drop the player, and clear the trim, duration
+    /// and progress. Unlike [`stop`](Self::stop), nothing stays loaded for replay — this is the
+    /// transport reset for when the loaded take's song leaves the screen, so its progress cannot
+    /// outlive the song it belongs to and paint onto the next one.
+    pub fn unload(&mut self) {
+        // Bump the generation so any callback from the dropped player is stale on arrival.
+        self.generation = self.generation.wrapping_add(1);
+        self.loading = false;
+        if let Some(slot) = self.slot.take() {
+            slot.player.stop();
+        }
+        self.state = PlaybackState::Idle;
+        self.range = 0..0;
+        self.duration = 0.0;
+        self.trim = (0.0, 0.0);
+        self.last_publish = None;
+        self.set_progress(0.0);
+    }
+
     /// A take is loaded and mid-audition (playing or paused).
     pub fn is_active(&self) -> bool {
         matches!(self.state, PlaybackState::Playing | PlaybackState::Paused)
@@ -619,6 +638,31 @@ mod tests {
         assert_eq!(playback.state(), PlaybackState::Idle);
         assert!(!playback.is_active());
         assert!(!playback.poll(), "an idle player needs no wake");
+        Ok(())
+    }
+
+    #[test]
+    fn unload_forgets_the_loaded_take() -> Result<(), Box<dyn Error>> {
+        let (_root, path) = fixture("playback-unload", 2.0)?;
+        let mut playback = Playback::silent();
+        playback.audition(&path, (0.4, 1.2))?;
+        playback.pause();
+        playback.seek_fraction(0.5);
+        assert_eq!(playback.state(), PlaybackState::Paused);
+        assert_eq!(playback.progress().get(), 0.5);
+
+        playback.unload();
+        assert_eq!(playback.state(), PlaybackState::Idle);
+        assert!(!playback.is_active());
+        assert!(playback.clip_player().is_none(), "no player stays loaded");
+        assert_eq!(playback.duration(), 0.0);
+        assert_eq!(playback.elapsed(), 0.0);
+        assert_eq!(playback.progress().get(), 0.0);
+        assert_eq!(playback.trim(), (0.0, 0.0));
+
+        // Nothing is loaded to replay, unlike after `stop`.
+        playback.toggle();
+        assert_eq!(playback.state(), PlaybackState::Idle);
         Ok(())
     }
 

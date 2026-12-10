@@ -86,6 +86,34 @@ fn last_lyric(song: &Song) -> &str {
     &song.lines.last().expect("line").lyrics
 }
 
+/// Mono 16-bit WAV; `AudioClip` decodes it without a codec feature.
+fn write_wav(path: &std::path::Path, seconds: f64) {
+    const RATE: u32 = 8_000;
+    let frames = (seconds * f64::from(RATE)).round() as u32;
+    let data_len = frames * 2;
+    let mut bytes = Vec::with_capacity(44 + data_len as usize);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&RATE.to_le_bytes());
+    bytes.extend_from_slice(&(RATE * 2).to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_len.to_le_bytes());
+    for frame in 0..frames {
+        let sample = ((frame as f32 * 0.05).sin() * 0.2 * f32::from(i16::MAX)) as i16;
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("wav folder");
+    }
+    std::fs::write(path, bytes).expect("wav fixture");
+}
+
 fn gate(s: &mut AppState) -> mpsc::Sender<()> {
     let (release, wait) = mpsc::channel();
     assert!(
@@ -236,6 +264,59 @@ fn rename_committed_during_create_is_visible_to_the_queued_load() {
     let saved = store.load(id).expect("created song");
     assert_eq!(saved.name, "New draft");
     assert_eq!(last_lyric(&saved), "!");
+}
+
+#[test]
+fn switching_song_forgets_the_outgoing_playback() {
+    let (_root, store, a, b, mut rt) = setup(false);
+    let path = store.take_path(a, "Takes/Take_1.wav");
+    write_wav(&path, 4.0);
+    let console_store = store.clone();
+    rt.update(move |s, _tx| {
+        s.console.store = Some(console_store);
+        let song = s.doc.song.as_mut().expect("outgoing song");
+        song.takes[0].file = "Takes/Take_1.wav".to_string();
+        song.takes[0].trim_start = 0.0;
+        song.takes[0].trim_end = 0.0;
+        let take = song.takes[0].id;
+        crate::ui::console::play_take(s, take);
+        s.audio.playback.pause();
+        crate::ui::console::seek_fraction(s, 0.25);
+    });
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state.audio.playback.state(),
+        crate::audio::playback::PlaybackState::Paused,
+        "the outgoing take is loaded and paused mid-playback"
+    );
+    assert!(
+        rt.presented("strip-progress-fill")
+            .map(|([_, _, width, _], _)| width)
+            .unwrap_or(0.0)
+            > 1.0,
+        "the strip shows the outgoing take's progress before the switch"
+    );
+
+    rt.click(&format!("song-{b}"));
+    rt.frame(0.0);
+    assert_eq!(rt.state.doc.song_id(), Some(b), "the incoming song is open");
+    assert_eq!(
+        rt.state.audio.playback.state(),
+        crate::audio::playback::PlaybackState::Idle,
+        "the outgoing take is unloaded, not left paused or playing"
+    );
+    assert_eq!(rt.state.audio.playback.duration(), 0.0);
+    assert_eq!(rt.state.audio.playback.elapsed(), 0.0);
+    assert_eq!(rt.state.audio.playback.progress().get(), 0.0);
+    assert_eq!(rt.state.console.auditioned_take, None);
+    assert_eq!(&*rt.state.console.elapsed_text.get(), "0:00");
+    assert!(
+        rt.presented("strip-progress-fill")
+            .map(|([_, _, width, _], _)| width)
+            .unwrap_or(0.0)
+            < 1.0,
+        "no play progress from the outgoing song survives on the strip"
+    );
 }
 
 #[test]
