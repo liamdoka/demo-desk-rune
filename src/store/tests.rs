@@ -82,6 +82,7 @@ fn sample_take(id: TakeId, number: u16, file: &str) -> Take {
         duration: 42.5,
         trim_start: 0.0,
         trim_end: 0.0,
+        tags: Vec::new(),
     }
 }
 

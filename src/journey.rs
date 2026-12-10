@@ -203,7 +203,7 @@ mod tests {
         store.create(&owner).expect("create recording song");
         let plan = TakePlan {
             song: owner.id,
-            section: owner.sections()[0].id,
+            section: Some(owner.sections()[0].id),
             section_title: owner.sections()[0].title.to_string(),
             number: 1,
             file: "Takes/finished.m4a".to_string(),

@@ -27,6 +27,10 @@ pub type Timestamp = String;
 /// Document schema version, written on every [`Song`]. A bump needs a converter and a fixture.
 pub const SCHEMA: u32 = 2;
 
+/// Snapshot written on a take recorded for (or reassigned to) the whole song rather than one
+/// section. A `None` section anchor means "Entire song".
+pub const ENTIRE_SONG: &str = "Entire song";
+
 const fn default_schema() -> u32 {
     SCHEMA
 }
@@ -434,6 +438,42 @@ impl Song {
         true
     }
 
+    /// Anchor a take to a section, or clear the anchor back to "Entire song".
+    ///
+    /// `Some(id)` copies that section's *current* title into the take's snapshot; `None` clears
+    /// the anchor and snapshots [`ENTIRE_SONG`]. Returns `false` — changing nothing — when the
+    /// take does not exist, or when `Some(id)` names a section this song does not have.
+    #[allow(dead_code)] // Called by the take-section editor landing separately; tested here.
+    pub fn set_take_section(&mut self, take: TakeId, section: Option<SectionId>) -> bool {
+        let snapshot = match section {
+            Some(id) => {
+                let Some(view) = self.section(id) else {
+                    return false;
+                };
+                view.title.to_string()
+            }
+            None => ENTIRE_SONG.to_string(),
+        };
+        let Some(take) = self.takes.iter_mut().find(|candidate| candidate.id == take) else {
+            return false;
+        };
+        take.section = section;
+        take.section_snapshot = snapshot;
+        true
+    }
+
+    /// Replace a take's tags with their normalized form (see `normalize_take_tags` in
+    /// [`super::naming`]). Returns `false` when the take does not exist.
+    #[allow(dead_code)] // Called by the tags editor landing separately; tested here.
+    pub fn set_take_tags(&mut self, take: TakeId, tags: Vec<String>) -> bool {
+        let normalized = super::normalize_take_tags(tags);
+        let Some(take) = self.takes.iter_mut().find(|candidate| candidate.id == take) else {
+            return false;
+        };
+        take.tags = normalized;
+        true
+    }
+
     /// Normalize every line's chords. Editors run this before persisting.
     pub fn normalize(&mut self) {
         for line in &mut self.lines {
@@ -462,8 +502,9 @@ impl Chord {
     }
 }
 
-/// A recorded take. `section` is the anchor (nullable after a section delete); the display name
-/// is derived from `section_snapshot` + `number`, never stored.
+/// A recorded take. `section` is the anchor (`None` means "Entire song", or a deleted section
+/// whose snapshot was kept); the display name is derived from `section_snapshot` + `number`,
+/// never stored.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Take {
     pub id: TakeId,
@@ -487,4 +528,9 @@ pub struct Take {
     /// Absolute seconds in the file. Zero or less means "end of file".
     #[serde(default)]
     pub trim_end: f64,
+    /// Free-form labels for the take, normalized by `normalize_take_tags` (trimmed, one leading
+    /// `#` stripped, lowercased, de-duplicated; at most 12 tags of at most 24 chars). Documents
+    /// written before tags existed deserialize with an empty list.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }

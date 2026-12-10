@@ -31,7 +31,7 @@ use crate::testsupport::TempRoot;
 fn plan() -> TakePlan {
     TakePlan {
         song: Uuid::nil(),
-        section: Uuid::from_u128(7),
+        section: Some(Uuid::from_u128(7)),
         section_title: "Chorus".to_string(),
         number: 3,
         file: "Takes/Take_3_2026-12-08T10-00-00.m4a".to_string(),
@@ -660,12 +660,193 @@ fn quick_capture_records_into_the_section_picked_in_its_menu() {
     rt.frame(0.0);
     rt.click(&format!("record-destination-{target}"));
     rt.frame(0.0);
-    assert!(matches!(rt.state.selection, Selection::Section { section, .. } if section == target));
+    // The picker stores its choice in `record_target` only: the sidebar/sheet selection is
+    // untouched, and the plan anchors to the section the user explicitly picked.
+    assert_eq!(rt.state.console.record_target, Some(target));
+    assert!(
+        matches!(rt.state.selection, Selection::Song(id) if id == rt.state.doc.song.as_ref().expect("song").id),
+        "picking a record destination must not change the selection"
+    );
     rt.click("record-key");
     rt.frame(0.0);
     assert!(
-        matches!(&rt.state.console.capture, Capture::Recording { plan, .. } if plan.section == target)
+        matches!(&rt.state.console.capture, Capture::Recording { plan, .. } if plan.section == Some(target))
     );
+}
+
+#[test]
+fn recording_defaults_to_entire_song_without_a_picker_choice() {
+    let root = TempRoot::new("record-entire-default");
+    let mut state = app_with(song_in(&root), &root);
+    assert_eq!(state.console.record_target, None);
+    assert_eq!(Console::default().record_target, None);
+    let (backend, _shared) =
+        TestBackend::new(root.path().join("take.part"), root.path().join("take.m4a"));
+    state.audio.capture.set_backend(Box::new(backend));
+
+    assert!(start_recording(&mut state));
+    assert!(
+        matches!(
+            &state.console.capture,
+            Capture::Recording { plan, target: None, .. }
+                if plan.section.is_none()
+                    && plan.section_title == crate::domain::ENTIRE_SONG
+        ),
+        "a fresh console records the entire song, got {:?}",
+        state.console.capture
+    );
+
+    // The finished row stores the `None` anchor and the Entire song snapshot.
+    assert!(stop_recording(&mut state));
+    let song = state.doc.song.as_ref().expect("song");
+    let take = song.takes.last().expect("inserted take");
+    assert_eq!(take.section, None);
+    assert_eq!(take.section_snapshot, crate::domain::ENTIRE_SONG);
+    assert!(take.tags.is_empty());
+}
+
+#[test]
+fn a_selected_sidebar_section_still_records_entire_song_by_default() {
+    let root = TempRoot::new("record-entire-selection");
+    let mut state = app_with(song_in(&root), &root);
+    let (song_id, section) = {
+        let song = state.doc.song.as_ref().expect("song");
+        (song.id, song.sections()[2].id)
+    };
+    state.selection = Selection::Section {
+        song: song_id,
+        section,
+    };
+    let (backend, _shared) =
+        TestBackend::new(root.path().join("take.part"), root.path().join("take.m4a"));
+    state.audio.capture.set_backend(Box::new(backend));
+
+    assert!(start_recording(&mut state));
+    assert!(
+        matches!(
+            &state.console.capture,
+            Capture::Recording { plan, target: None, .. }
+                if plan.section.is_none()
+                    && plan.section_title == crate::domain::ENTIRE_SONG
+        ),
+        "the sidebar selection must not become the record destination"
+    );
+    // And the armed scene, which selects the Chorus, keeps the same default.
+    let mut scene = AppState::default();
+    scene_armed(&mut scene);
+    assert!(matches!(scene.selection, Selection::Section { .. }));
+    assert_eq!(scene.console.record_target, None);
+}
+
+#[test]
+fn picker_can_choose_a_section_then_entire_song_again() {
+    let root = TempRoot::new("picker-entire-again");
+    let song = song_in(&root);
+    let target = song.sections()[1].id;
+    let mut state = app_with(song, &root);
+    let (backend, _shared) =
+        TestBackend::new(root.path().join("take.part"), root.path().join("take.m4a"));
+    state.audio.capture.set_backend(Box::new(backend));
+    let selection_before = state.selection;
+    let mut rt = render(state);
+
+    rt.click("record-destination-trigger");
+    rt.frame(0.0);
+    rt.click(&format!("record-destination-{target}"));
+    rt.frame(0.0);
+    assert_eq!(rt.state.console.record_target, Some(target));
+    assert_eq!(rt.state.selection, selection_before);
+
+    rt.click("record-destination-trigger");
+    rt.frame(0.0);
+    rt.click("record-destination-entire-song");
+    rt.frame(0.0);
+    assert_eq!(rt.state.console.record_target, None);
+    assert_eq!(rt.state.selection, selection_before);
+
+    rt.click("record-key");
+    rt.frame(0.0);
+    assert!(
+        matches!(
+            &rt.state.console.capture,
+            Capture::Recording { plan, target: None, .. }
+                if plan.section.is_none()
+                    && plan.section_title == crate::domain::ENTIRE_SONG
+        ),
+        "choosing Entire song again records song-wide"
+    );
+}
+
+#[test]
+fn assign_take_section_and_tags_change_the_row_and_queue_a_save() {
+    let root = TempRoot::new("assign-take-metadata");
+    let mut state = app_with(song_in(&root), &root);
+    let (take_id, verse) = {
+        let song = state.doc.song.as_ref().expect("song");
+        (song.takes[0].id, song.sections()[0].id)
+    };
+    assert!(!state.console.pending_save);
+
+    // Section: re-anchor to the Verse, then back to the entire song.
+    assert!(assign_take_section(&mut state, take_id, Some(verse)));
+    assert!(state.console.pending_save);
+    {
+        let take = &state.doc.song.as_ref().expect("song").takes[0];
+        assert_eq!(take.section, Some(verse));
+        assert_eq!(take.section_snapshot, "Verse 1");
+    }
+    state.console.pending_save = false;
+    assert!(
+        !assign_take_section(&mut state, take_id, Some(verse)),
+        "re-assigning the current anchor changes nothing"
+    );
+    assert!(!state.console.pending_save);
+
+    assert!(assign_take_section(&mut state, take_id, None));
+    assert!(state.console.pending_save);
+    {
+        let take = &state.doc.song.as_ref().expect("song").takes[0];
+        assert_eq!(take.section, None);
+        assert_eq!(take.section_snapshot, crate::domain::ENTIRE_SONG);
+    }
+    state.console.pending_save = false;
+    assert!(!assign_take_section(
+        &mut state,
+        take_id,
+        Some(Uuid::from_u128(999))
+    ));
+    assert!(!assign_take_section(&mut state, Uuid::from_u128(999), None));
+    assert!(!state.console.pending_save);
+
+    // Tags: stored normalized, and only an actual change queues a save.
+    assert!(assign_take_tags(
+        &mut state,
+        take_id,
+        vec![
+            " #Solo ".to_string(),
+            "LIVE".to_string(),
+            "solo".to_string(),
+            String::new(),
+        ]
+    ));
+    assert!(state.console.pending_save);
+    assert_eq!(
+        state.doc.song.as_ref().expect("song").takes[0].tags,
+        vec!["solo".to_string(), "live".to_string()]
+    );
+    state.console.pending_save = false;
+    assert!(!assign_take_tags(
+        &mut state,
+        take_id,
+        vec!["solo".to_string(), "Live".to_string()]
+    ));
+    assert!(!state.console.pending_save);
+    assert!(!assign_take_tags(
+        &mut state,
+        Uuid::from_u128(999),
+        vec!["x".to_string()]
+    ));
+    assert!(!state.console.pending_save);
 }
 
 #[test]
@@ -1510,6 +1691,15 @@ fn scene_recording_shows_the_live_clock_and_meter() {
     let rt = render(state);
     assert!(rt.find("level-meter-fill").is_some());
     assert!(rt.find("live-waveform").is_some());
+    let texts: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter_map(|element| element.text)
+        .collect();
+    assert!(
+        texts.iter().any(|text| text == crate::domain::ENTIRE_SONG),
+        "an entire-song recording is tagged Entire song, not Verse/Untitled: {texts:?}"
+    );
 }
 
 #[test]

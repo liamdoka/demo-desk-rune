@@ -341,14 +341,43 @@ pub(super) fn record_key(s: &AppState, k: &Kit) -> El {
 
 fn recording(s: &AppState, k: &Kit) -> El {
     let elapsed = s.audio.capture.elapsed();
-    let target = match &s.console.capture {
-        Capture::Recording { target, .. } => Some(*target),
-        _ => None,
+    let (target, plan_title) = match &s.console.capture {
+        Capture::Recording { target, plan, .. } => (*target, plan.section_title.clone()),
+        _ => (None, String::new()),
     };
-    let (kind, title) = target
-        .and_then(|id| s.doc.song.as_ref().and_then(|song| song.section(id)))
-        .map(|section| (section.kind, section.title.to_string()))
-        .unwrap_or((SectionKind::Verse, copy::UNTITLED_SECTION.to_string()));
+    // An entire-song take (`None`) is tagged as such — never as a fallback Verse/Untitled. A
+    // section take whose section is no longer in the open song keeps the plan's snapshot title.
+    let tag = match target {
+        None => chrome::section_tag(k, k.dark, SectionKind::Intro, crate::domain::ENTIRE_SONG),
+        Some(id) => match s
+            .doc
+            .song
+            .as_ref()
+            .and_then(|song| song.section(id))
+            .map(|section| (section.kind, section.title.to_string()))
+        {
+            Some((kind, title)) => chrome::section_tag(
+                k,
+                k.dark,
+                kind,
+                if title.trim().is_empty() {
+                    copy::UNTITLED_SECTION
+                } else {
+                    &title
+                },
+            ),
+            None => chrome::section_tag(
+                k,
+                k.dark,
+                SectionKind::Intro,
+                if plan_title.trim().is_empty() {
+                    crate::domain::ENTIRE_SONG
+                } else {
+                    &plan_title
+                },
+            ),
+        },
+    };
 
     col()
         .key("console-recording")
@@ -372,7 +401,7 @@ fn recording(s: &AppState, k: &Kit) -> El {
         .child(waveform_card(
             s,
             k,
-            chrome::section_tag(k, k.dark, kind, &title),
+            tag,
             &format!("0:00 – {}", clock(elapsed)),
             &format!("Live waveform, {} recorded", clock(elapsed)),
         ))

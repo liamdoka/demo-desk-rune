@@ -12,20 +12,17 @@ use crate::theme::{space, type_};
 use crate::ui::chrome;
 
 use super::super::actions::{
-    is_auditioning, record_destination, select_record_destination, toggle_take_playback,
+    is_auditioning, record_destination, record_destination_title, select_record_destination,
+    toggle_take_playback,
 };
 use super::{clock, seek_surface, takes};
 
 pub(super) fn destination(s: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
     const MENU: &str = "record-destination";
     let selected = record_destination(s);
-    let title = selected
-        .as_ref()
-        .map(|section| section.title)
-        .filter(|title| !title.trim().is_empty())
-        .unwrap_or(crate::copy::UNTITLED_SECTION);
+    let title = record_destination_title(s);
     let enabled =
-        selected.is_some() && s.doc.pending_song.is_none() && s.library.archive_write.is_none();
+        s.doc.song.is_some() && s.doc.pending_song.is_none() && s.library.archive_write.is_none();
     let trigger = row()
         .w_full()
         .h(43.0)
@@ -68,11 +65,17 @@ pub(super) fn destination(s: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
     let open = s.console.record_target_open;
     let trigger = Menu::new(MENU).trigger(trigger).open(open).build_trigger(k);
     if open {
+        let song_id = song.id;
         let mut menu = Menu::new(MENU)
             .open(true)
-            .on_close(|s: &mut AppState| s.console.record_target_open = false);
+            .on_close(|s: &mut AppState| s.console.record_target_open = false)
+            .item(
+                MenuItem::new(crate::domain::ENTIRE_SONG)
+                    .key("record-destination-entire-song")
+                    .checked(selected.is_entire_song())
+                    .on_select(move |s: &mut AppState| select_record_destination(s, song_id, None)),
+            );
         for section in song.sections() {
-            let song_id = song.id;
             let section_id = section.id;
             let label = if section.title.trim().is_empty() {
                 crate::copy::UNTITLED_SECTION
@@ -82,13 +85,9 @@ pub(super) fn destination(s: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
             menu = menu.item(
                 MenuItem::new(label)
                     .key(format!("record-destination-{section_id}"))
-                    .checked(
-                        selected
-                            .as_ref()
-                            .is_some_and(|section| section.id == section_id),
-                    )
+                    .checked(selected.section_id() == Some(section_id))
                     .on_select(move |s: &mut AppState| {
-                        select_record_destination(s, song_id, section_id)
+                        select_record_destination(s, song_id, Some(section_id))
                     }),
             );
         }

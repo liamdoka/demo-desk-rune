@@ -83,6 +83,10 @@ pub struct Console {
     pub(super) auditioned_take: Option<TakeId>,
     /// The pinned take's waveform preview, decoded off the UI thread.
     pinned_waveform: Option<PinnedWaveform>,
+    /// The user's explicit pre-record destination: a section, or `None` for the entire song.
+    /// This is only ever what the record-destination picker stored — never the sidebar
+    /// selection, and never a fallback to the first section.
+    pub record_target: Option<crate::domain::SectionId>,
     record_target_open: bool,
     /// Metronome switch. The click is a user preference, so it survives a take.
     pub click: bool,
@@ -141,6 +145,7 @@ impl Default for Console {
             selected_take: None,
             auditioned_take: None,
             pinned_waveform: None,
+            record_target: None,
             record_target_open: false,
             click: false,
             channels: ChannelMode::default(),
@@ -268,7 +273,7 @@ fn apply_one(s: &mut AppState, effect: Effect) {
             s.console.metronome.stop();
             let take = Take {
                 id: take_id,
-                section: Some(plan.section),
+                section: plan.section,
                 section_snapshot: plan.section_title,
                 number: plan.number,
                 created_at: plan.created_at,
@@ -276,6 +281,7 @@ fn apply_one(s: &mut AppState, effect: Effect) {
                 duration: captured.duration,
                 trim_start: 0.0,
                 trim_end: 0.0,
+                tags: Vec::new(),
             };
             if let Some(song) = s.doc.song.as_mut().filter(|song| song.id == plan.song) {
                 song.takes.push(take);

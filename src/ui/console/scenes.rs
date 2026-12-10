@@ -175,6 +175,9 @@ pub fn scene_armed(s: &mut AppState) {
             bars: std::sync::Arc::new(std::sync::OnceLock::from(review_peaks())),
         });
     }
+    // The scene selects the Chorus in the sidebar, yet recording still defaults to the entire
+    // song: only an explicit picker choice in `record_target` anchors a take to a section.
+    s.console.record_target = None;
     s.console.capture = Capture::Armed;
     s.console.click = false;
 }
@@ -182,20 +185,11 @@ pub fn scene_armed(s: &mut AppState) {
 /// Scene `console-recording`: a live take with meter and waveform (fake backend, no disk).
 pub fn scene_recording(s: &mut AppState) {
     let song = scene_song(s);
-    let section = song
-        .sections()
-        .first()
-        .map(|section| section.id)
-        .unwrap_or_default();
-    let title = song
-        .sections()
-        .first()
-        .map(|section| section.title.to_string())
-        .unwrap_or_default();
+    // The default recording is song-wide: no section anchor, `Entire song` snapshot.
     let plan = TakePlan {
         song: song.id,
-        section,
-        section_title: title,
+        section: None,
+        section_title: crate::domain::ENTIRE_SONG.to_string(),
         number: next_take_number(&song),
         file: take_file(next_take_number(&song), "2026-12-08T16-30-00"),
         created_at: "2026-12-08T16:30:00Z".to_string(),
@@ -204,7 +198,7 @@ pub fn scene_recording(s: &mut AppState) {
         attempt: 1,
         started: 0.0,
         take_number: plan.number,
-        target: section,
+        target: None,
         plan,
     };
     s.console.elapsed_text.set("0:42");

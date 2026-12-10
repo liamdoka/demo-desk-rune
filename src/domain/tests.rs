@@ -6,11 +6,11 @@ use super::chords::{
     byte_to_utf16_offset, normalize_chords, rebase_chords, utf16_to_byte_offset,
     utf16_to_byte_offsets,
 };
-use super::document::{Chord, Line, SCHEMA, SectionKind, SectionMark, Song, Take};
+use super::document::{Chord, ENTIRE_SONG, Line, SCHEMA, SectionKind, SectionMark, Song, Take};
 use super::fixtures::{empty_song, long_song, small_song};
 use super::naming::{
     created_label, format_duration, format_timestamp, main_take, next_section_title,
-    next_take_number, parse_timestamp, relative_date, take_display_name,
+    next_take_number, normalize_take_tags, parse_timestamp, relative_date, take_display_name,
 };
 use super::trim::{clamp_trim, effective_duration};
 
@@ -185,6 +185,108 @@ fn main_take_compares_instants_not_strings() {
         Some(2),
         "the earliest instant wins, not the earliest string"
     );
+}
+
+// --- take tags & section assignment ------------------------------------------
+
+#[test]
+fn normalize_take_tags_trims_strips_one_hash_lowercases_dedupes_and_caps() {
+    let tags = normalize_take_tags(vec![
+        " Solo ".to_string(),
+        "#LIVE".to_string(),
+        "solo".to_string(),
+        String::new(),
+        "   ".to_string(),
+        "#".to_string(),
+        "##riff".to_string(),
+        "a".repeat(30),
+        "#  Verse  ".to_string(),
+    ]);
+    assert_eq!(
+        tags,
+        vec![
+            "solo".to_string(),
+            "live".to_string(),
+            "#riff".to_string(),
+            "a".repeat(24),
+            "verse".to_string(),
+        ],
+        "one `#` stripped, case-insensitive dedupe, empties dropped, 24 chars max"
+    );
+
+    let many: Vec<String> = (0..15).map(|index| format!("tag{index}")).collect();
+    let capped = normalize_take_tags(many);
+    assert_eq!(capped.len(), 12, "at most twelve tags survive");
+    assert_eq!(capped.last().map(String::as_str), Some("tag11"));
+
+    assert_eq!(
+        normalize_take_tags([" One ", "#Two"]),
+        vec!["one".to_string(), "two".to_string()]
+    );
+}
+
+#[test]
+fn take_without_tags_in_old_json_deserializes_with_empty_tags() {
+    let Ok(mut value) = serde_json::to_value(small_song()) else {
+        panic!("Song must serialize");
+    };
+    value["takes"][0]
+        .as_object_mut()
+        .expect("take object")
+        .remove("tags");
+    let Ok(song) = serde_json::from_value::<Song>(value) else {
+        panic!("a document written before tags must still parse");
+    };
+    assert!(song.takes[0].tags.is_empty());
+    assert_eq!(song.takes[1].tags, vec!["solo".to_string()]);
+}
+
+#[test]
+fn set_take_section_assigns_both_ways_and_refuses_unknown_ids() {
+    let mut song = small_song();
+    let take = song.takes[0].id;
+    let verse = song.sections()[0].id;
+    let chorus = song.sections()[2].id;
+
+    // The snapshot is the section's *current* title.
+    assert!(song.rename_section(chorus, "Chorus One"));
+    assert!(song.set_take_section(take, Some(verse)));
+    assert_eq!(song.takes[0].section, Some(verse));
+    assert_eq!(song.takes[0].section_snapshot, "Verse 1");
+    assert!(song.set_take_section(take, Some(chorus)));
+    assert_eq!(song.takes[0].section_snapshot, "Chorus One");
+
+    assert!(song.set_take_section(take, None));
+    assert_eq!(song.takes[0].section, None);
+    assert_eq!(song.takes[0].section_snapshot, ENTIRE_SONG);
+
+    assert!(!song.set_take_section(take, Some(uuid::Uuid::from_u128(999))));
+    assert_eq!(
+        song.takes[0].section, None,
+        "a refused assignment changes nothing"
+    );
+    assert_eq!(song.takes[0].section_snapshot, ENTIRE_SONG);
+    assert!(!song.set_take_section(uuid::Uuid::from_u128(999), None));
+}
+
+#[test]
+fn set_take_tags_stores_normalized_tags_and_refuses_an_unknown_take() {
+    let mut song = small_song();
+    let take = song.takes[0].id;
+    assert!(song.set_take_tags(
+        take,
+        vec![
+            " #Solo ".to_string(),
+            "LIVE".to_string(),
+            "solo".to_string(),
+            String::new(),
+        ],
+    ));
+    assert_eq!(
+        song.takes[0].tags,
+        vec!["solo".to_string(), "live".to_string()]
+    );
+    assert!(!song.set_take_tags(uuid::Uuid::from_u128(999), vec!["x".to_string()]));
 }
 
 // --- trim -------------------------------------------------------------------
@@ -761,6 +863,11 @@ fn fixtures_have_fixed_ids_and_timestamps() {
     assert_eq!(small_song().id, small_song().id);
     assert_eq!(small_song().sections().len(), 4);
     assert_eq!(small_song().takes.len(), 2);
+    assert_eq!(
+        small_song().takes[1].tags,
+        vec!["solo".to_string()],
+        "the fixture carries a tagged take for the tags editor"
+    );
 }
 
 #[test]
