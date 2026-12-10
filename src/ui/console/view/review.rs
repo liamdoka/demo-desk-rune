@@ -1,9 +1,10 @@
 //! Review: the take name, the 160-bar trim card with its two drag handles, and Save/Revert.
 //!
-//! The sheet at the bottom of the console. A review opened by clicking a take row keeps the
-//! Save as Take / Revert / Done decisions (and the missing-file recovery); a take recorded a
-//! moment ago opens in fresh mode instead — Just recorded header, an in-sheet transport over
-//! the draft trim, and exactly Try again / Done.
+//! The sheet at the bottom of the console. Both review modes carry the same in-sheet
+//! transport over the draft trim (there is no shared strip above a review). A review opened
+//! by clicking a take row keeps the Save as Take / Revert / Done decisions (and the
+//! missing-file recovery); a take recorded a moment ago opens in fresh mode instead —
+//! Just recorded header and exactly Try again / Done.
 
 use rune::{El, Icon, Phase, Shape, Tx, canvas_with_live, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
@@ -38,6 +39,9 @@ pub(super) fn review_sheet(s: &AppState, k: &Kit, review: &Review) -> El {
     col()
         .key("review-sheet")
         .w_full()
+        // A half-point top rule (drawn inside the sheet's bounds, so it adds no height)
+        // separates the sheet from the list/strip area above it.
+        .border_sides([0.5, 0.0, 0.0, 0.0], k.c.border_muted)
         // The pane's bottom padding is 0 (the footer used to carry it), so the sheet carries
         // its own clearance for the decision row.
         .pb(space::S2)
@@ -103,6 +107,7 @@ pub(super) fn review_card(s: &AppState, k: &Kit, review: &Review) -> El {
                 }),
         )
         .child(trim_card(s, k, review))
+        .child(review_transport(s, k, review))
         .child(
             row()
                 .w_full()
@@ -131,11 +136,13 @@ pub(super) fn review_card(s: &AppState, k: &Kit, review: &Review) -> El {
         )
 }
 
-/// A just-recorded take's first review: Just recorded header with the duration, the take name
-/// and its section tag, the trim waveform, the in-sheet transport over the draft, and exactly
-/// the two decisions — Try again discards the take and records over, Done commits the draft
-/// trim to the row. No Save as Take, Revert or Trash here.
+/// A just-recorded take's first review: Just recorded header with the duration, "Take N" and
+/// its section tag (the tag carries the section, so the title does not repeat it), the trim
+/// waveform, the in-sheet transport over the draft, and exactly the two decisions — Try again
+/// discards the take and records over, Done commits the draft trim to the row. No Save as
+/// Take, Revert or Trash here.
 fn fresh_card(s: &AppState, k: &Kit, review: &Review, name: &str, take: Option<&Take>) -> El {
+    let title = take.map_or_else(|| name.to_owned(), |take| format!("Take {}", take.number));
     col()
         .key("console-review")
         .w_full()
@@ -160,7 +167,7 @@ fn fresh_card(s: &AppState, k: &Kit, review: &Review, name: &str, take: Option<&
                 .gap(space::S1)
                 .child(
                     col().grow(1.0).min_w(0.0).child(
-                        text(name.to_owned())
+                        text(title)
                             .font(REVIEW_NAME)
                             .color(k.c.text_base)
                             .truncate(),
@@ -178,6 +185,7 @@ fn fresh_card(s: &AppState, k: &Kit, review: &Review, name: &str, take: Option<&
         .child(review_transport(s, k, review))
         .child(
             row()
+                .key("review-decisions")
                 .w_full()
                 .gap(space::S2)
                 .center_y()
@@ -191,9 +199,9 @@ fn fresh_card(s: &AppState, k: &Kit, review: &Review, name: &str, take: Option<&
                             }
                         })
                         .build(k)
+                        .grow(1.0)
                         .key("review-try-again"),
                 )
-                .child(el().grow(1.0).a11y_hidden())
                 .child(
                     Button::new("Done")
                         .variant(ButtonVariant::Submit)
@@ -202,52 +210,58 @@ fn fresh_card(s: &AppState, k: &Kit, review: &Review, name: &str, take: Option<&
                             finish_fresh_review(s);
                         })
                         .build(k)
+                        .grow(1.0)
                         .key("review-done"),
                 ),
         )
 }
 
-/// The fresh transport: Play / Pause / Stop for the draft trim, with the trim readouts at the
-/// trailing edge. Play is disabled while already playing, Pause while not playing, Stop while
-/// nothing is loaded.
+/// The review transport (both review modes): three compact icon-only buttons — 28 pt squares
+/// in the kit's neutral bordered skin, so they read as transport controls, not primary
+/// actions — plus the trim readouts at the trailing edge. Icon-only keeps the row inside the
+/// 284 pt content width with the readout unclipped. Play is disabled while already playing,
+/// Pause while not playing, Stop while nothing is loaded.
 fn review_transport(s: &AppState, k: &Kit, review: &Review) -> El {
     let state = s.audio.playback.state();
     let playing = state == PlaybackState::Playing;
+    let transport =
+        |icon: &'static Icon, label: &str, key: &str, disabled: bool, press: fn(&mut AppState)| {
+            IconButton::new(icon)
+                .variant(IconButtonVariant::Neutral)
+                .control_size(ControlSize::Large)
+                .label(label)
+                .disabled(disabled)
+                .on_press(press)
+                .build(k)
+                .key(key.to_owned())
+        };
+    let active = s.audio.playback.is_active();
     row()
         .key("review-transport")
         .w_full()
         .gap(space::S1)
         .center_y()
-        .child(
-            Button::new("Play")
-                .variant(ButtonVariant::Submit)
-                .control_size(ControlSize::Small)
-                .icon(&chrome::icons::PLAY)
-                .disabled(playing)
-                .on_press(|s: &mut AppState| play_review(s))
-                .build(k)
-                .key("review-play"),
-        )
-        .child(
-            Button::new("Pause")
-                .variant(ButtonVariant::Outline)
-                .control_size(ControlSize::Small)
-                .icon(&chrome::icons::PAUSE)
-                .disabled(!playing)
-                .on_press(|s: &mut AppState| pause_review(s))
-                .build(k)
-                .key("review-pause"),
-        )
-        .child(
-            Button::new("Stop")
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .icon(&STOP)
-                .disabled(!s.audio.playback.is_active())
-                .on_press(|s: &mut AppState| stop_review(s))
-                .build(k)
-                .key("review-stop"),
-        )
+        .child(transport(
+            &chrome::icons::PLAY,
+            "Play",
+            "review-play",
+            playing,
+            play_review,
+        ))
+        .child(transport(
+            &chrome::icons::PAUSE,
+            "Pause",
+            "review-pause",
+            !playing,
+            pause_review,
+        ))
+        .child(transport(
+            &STOP,
+            "Stop",
+            "review-stop",
+            !active,
+            stop_review,
+        ))
         .child(el().grow(1.0).a11y_hidden())
         .child(
             text(format!(

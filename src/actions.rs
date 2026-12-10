@@ -121,6 +121,11 @@ pub(crate) fn toggle_transport(s: &mut AppState) {
         hint_capture_in_progress(s);
         return;
     }
+    // Space in an open review is the review transport's play/pause over the draft trim, not
+    // the generic transport over the stored trim.
+    if crate::ui::console::toggle_review_playback(s) {
+        return;
+    }
     if s.audio.playback.is_active() {
         s.audio.playback.toggle();
         return;

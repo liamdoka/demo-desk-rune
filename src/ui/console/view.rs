@@ -89,12 +89,21 @@ pub(super) fn popover_layer(s: &AppState, k: &Kit) -> Vec<El> {
 pub fn view(s: &AppState, k: &Kit) -> El {
     let mut layer = Vec::new();
     // The pinned take stays put above the takes list in every capture state — including while
-    // a new take records underneath it and while a review sheet edits below it.
+    // a new take records underneath it and while a review sheet edits below it. The one
+    // exception is a first-ever recording: `main_take()` falls back to the fresh take itself,
+    // and showing it as the pinned card would reveal the row the fresh review hides until
+    // Done — so the card is suppressed while that review is open and returns on Done.
+    let fresh_take = s
+        .console
+        .reviewing()
+        .filter(|review| review.fresh)
+        .map(|review| review.take_id);
     let pinned = s
         .doc
         .song
         .as_ref()
-        .and_then(|song| Some((song, song.main_take()?)));
+        .and_then(|song| Some((song, song.main_take()?)))
+        .filter(|(_, take)| Some(take.id) != fresh_take);
     let mut pane = col()
         .key("console")
         .w_full()
@@ -154,13 +163,13 @@ pub fn view(s: &AppState, k: &Kit) -> El {
     pane.children(layer)
 }
 
-/// The shared strip is the supplementary player for auditions outside the pinned take and for
-/// an existing take's review. It never competes with the recording sheet, and a fresh review
-/// carries its own transport inside the sheet, so the strip stays out of both.
+/// The shared strip is the supplementary player for auditions outside the pinned take. It
+/// never competes with the recording sheet, and every review carries its own transport inside
+/// the sheet, so the strip stays out of both.
 fn shows_strip(s: &AppState, pinned_id: Option<crate::domain::TakeId>) -> bool {
     match &s.console.capture {
         Capture::Starting { .. } | Capture::Recording { .. } | Capture::Finishing { .. } => false,
-        Capture::Review(review) => !review.fresh,
+        Capture::Review(_) => false,
         _ => {
             pinned_id.is_none()
                 || matches!(s.audio.playback.state(), PlaybackState::Failed(_))
@@ -352,7 +361,7 @@ pub(super) fn live_label(k: &Kit, label: &str) -> El {
         .child(
             text(label.to_owned())
                 .font(TextStyle::new(11.0, 700.0).lh(14.0).tracking(0.8))
-                .color(k.c.text_base),
+                .color(theme::record_red(k.dark)),
         )
 }
 
@@ -410,6 +419,9 @@ fn recording_sheet(s: &AppState, k: &Kit) -> El {
     col()
         .key("recording-sheet")
         .w_full()
+        // A half-point top rule (drawn inside the sheet's bounds, so it adds no height)
+        // separates the sheet from the takes list above it.
+        .border_sides([0.5, 0.0, 0.0, 0.0], k.c.border_muted)
         .gap(space::S2)
         .child(
             row()

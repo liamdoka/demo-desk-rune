@@ -1199,9 +1199,25 @@ pub fn dismiss_failure(s: &mut AppState) {
     let _ = handle(s, Event::DismissFailed);
 }
 
-// --- fresh review -------------------------------------------------------------
+// --- review transport ---------------------------------------------------------
 
-/// Play the fresh review's draft trim (the transport inside the review sheet). A take already
+/// Space while a review is open routes through the review transport: playing pauses, and
+/// paused/idle plays the review *draft* — never the stored full trim the generic transport
+/// would audition. A missing-file review has nothing to play, so it falls through. Returns
+/// whether Space was consumed by the review.
+pub fn toggle_review_playback(s: &mut AppState) -> bool {
+    if !s.console.reviewing().is_some_and(|review| !review.missing) {
+        return false;
+    }
+    if s.audio.playback.state() == PlaybackState::Playing {
+        pause_review(s);
+    } else {
+        play_review(s);
+    }
+    true
+}
+
+/// Play the review's draft trim (the transport inside the review sheet). A take already
 /// loaded at this draft resumes in place; anything else (re)auditions from the draft start, so
 /// dragging a handle and pressing Play again hears the new window. Play/pause/stop refine
 /// later; the keys land on the one player here.
@@ -1239,7 +1255,7 @@ pub fn play_review(s: &mut AppState) {
     audition_take(s, review.take_id, draft, stored);
 }
 
-/// Pause whatever the fresh review transport started.
+/// Pause whatever the review transport started.
 pub fn pause_review(s: &mut AppState) {
     s.audio.playback.pause();
 }

@@ -270,7 +270,6 @@ mod tests {
     use crate::testsupport::TempRoot;
 
     const PLAY_LABEL: &str = "Play";
-    const PAUSE_LABEL: &str = "Pause";
 
     /// A song whose two fixture takes both point at decodable WAVs under the temp store.
     #[allow(clippy::field_reassign_with_default)] // `Console`'s metronome field is private.
@@ -374,10 +373,11 @@ mod tests {
             .expect("the strip mounts a scrub track")
     }
 
-    /// The whole defect in one flow: a decodable take, a row click that selects it, the strip's
-    /// play key starting the silent player, live progress after one cadence, and the pause glyph.
+    /// The whole flow in one go: a decodable take, a row click that opens its review, the
+    /// in-sheet transport playing the draft (no shared strip above a review), live progress
+    /// on the row tile after one cadence, and pause from the same transport.
     #[test]
-    fn strip_plays_the_selected_row_and_shows_pause_and_progress() {
+    fn review_transport_plays_the_reviewed_take_and_shows_progress() {
         let root = TempRoot::new("shell-strip-play");
         let state = state_with_wavs(&root);
         let id = state.doc.song.as_ref().expect("song").takes[0].id;
@@ -390,15 +390,23 @@ mod tests {
             Some(id),
             "the row click leaves a selection"
         );
+        assert!(
+            rt.find("strip-play").is_none(),
+            "no shared strip above a review: the sheet's transport owns playback"
+        );
+        assert!(
+            rt.find("review-play").is_some(),
+            "the review transport mounts"
+        );
 
-        rt.click("strip-play");
+        rt.click("review-play");
         rt.frame(0.0);
         assert_eq!(
             rt.state.audio.playback.state(),
             PlaybackState::Playing,
-            "the strip's play key starts the take"
+            "the review transport's play key starts the take"
         );
-        assert_eq!(label_of(&rt, "strip-play").as_deref(), Some(PAUSE_LABEL));
+        assert_eq!(label_of(&rt, "review-play").as_deref(), Some("Play"));
 
         std::thread::sleep(std::time::Duration::from_millis(320));
         rt.update(|s, tx| {
@@ -410,31 +418,20 @@ mod tests {
             "the playhead advanced"
         );
         let fill = rt
-            .presented("strip-progress-fill")
-            .map(|([x, _, width, _], _)| (x, width))
-            .unwrap_or((0.0, 0.0));
+            .presented(&format!("take-progress-fill-{id}"))
+            .map(|([_, _, width, _], _)| width)
+            .unwrap_or(0.0);
         assert!(
-            fill.1 > 1.0,
-            "the strip progress fill is {} pt wide",
-            fill.1
-        );
-        let track_x = rt
-            .presented("strip-progress")
-            .map(|([x, _, _, _], _)| x)
-            .unwrap_or(-1.0);
-        assert!(
-            (fill.0 - track_x).abs() < 1.0,
-            "the fill grows from the track's left edge (fill x {}, track x {track_x})",
-            fill.0
+            fill > 1.0,
+            "the auditioning row's progress fill is {fill} pt wide"
         );
 
-        // Pausing swaps the glyph back without losing the strip.
-        rt.click("strip-play");
+        rt.click("review-pause");
         rt.frame(0.0);
         assert_eq!(
-            label_of(&rt, "strip-play").as_deref(),
-            Some(PLAY_LABEL),
-            "pause is an audible-state toggle"
+            rt.state.audio.playback.state(),
+            PlaybackState::Paused,
+            "the review transport pauses"
         );
     }
 

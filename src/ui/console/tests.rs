@@ -2142,6 +2142,36 @@ fn fresh_done_commits_the_draft_trim_and_reveals_the_row() {
         assert!(rt.find(key).is_none(), "fresh review shows no {key}");
     }
 
+    // The fresh title is the take number only (the section tag carries the section), and the
+    // two decisions share the row equally.
+    let fresh_number = rt
+        .state
+        .doc
+        .song
+        .as_ref()
+        .and_then(|song| song.takes.iter().find(|take| take.id == fresh_id))
+        .map(|take| take.number)
+        .expect("the fresh row");
+    let texts: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter_map(|element| element.text)
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == &format!("Take {fresh_number}")),
+        "fresh title is Take {fresh_number} without the section: {texts:?}"
+    );
+    let ([_, _, try_w, _], _) = rt
+        .presented("review-try-again")
+        .expect("Try again is presented");
+    let ([_, _, done_w, _], _) = rt.presented("review-done").expect("Done is presented");
+    assert!(
+        (try_w - done_w).abs() < 1.0,
+        "Try again ({try_w} pt) and Done ({done_w} pt) are equal width"
+    );
+
     // Done is enabled even when the trim changed, and commits the draft to the row itself.
     rt.update(|s, _| change_trim(s, 0.5, 1.5));
     rt.frame(0.0);
@@ -2286,6 +2316,90 @@ fn fresh_review_transport_plays_pauses_and_stops_the_draft() {
     assert_eq!(rt.state.console.auditioned_take, None);
 }
 
+#[test]
+fn first_ever_fresh_take_is_not_shown_as_the_pinned_card_until_done() {
+    let root = TempRoot::new("fresh-first-take");
+    let mut state = recorded_fresh_state(&root);
+    let fresh_id = state.console.reviewing().expect("fresh review").take_id;
+    // A song whose only take is the just-recorded one: `main_take()` falls back to it, so
+    // without suppression the pinned card would reveal the row fresh review hides.
+    if let Some(song) = state.doc.song.as_mut() {
+        let fresh = song
+            .takes
+            .iter()
+            .find(|take| take.id == fresh_id)
+            .expect("fresh row")
+            .clone();
+        song.takes = vec![fresh];
+        song.main_take = None;
+    }
+    assert_eq!(
+        state
+            .doc
+            .song
+            .as_ref()
+            .and_then(Song::main_take)
+            .map(|take| take.id),
+        Some(fresh_id),
+        "the fallback would pin the fresh take"
+    );
+
+    let mut rt = render(state);
+    assert!(
+        rt.find("pinned-take-card").is_none(),
+        "the pinned card is suppressed while its take is in fresh review"
+    );
+    assert!(
+        rt.find(&format!("take-{fresh_id}")).is_none(),
+        "row hidden too"
+    );
+    assert!(rt.find("review-sheet").is_some());
+
+    rt.click("review-done");
+    rt.frame(0.0);
+    assert_eq!(rt.state.console.capture, Capture::Armed);
+    assert!(
+        rt.find("pinned-take-card").is_some(),
+        "after Done the take returns as the pinned card"
+    );
+}
+
+#[test]
+fn space_in_review_toggles_the_draft_not_the_stored_trim() {
+    let root = TempRoot::new("review-space");
+    let mut state = state_with_wavs(&root);
+    let (id, _) = take_ids(&state);
+    // An existing review whose draft (0.5..1.5) differs from the stored trim (0..2 s EOF).
+    state.console.capture = Capture::Review(Review::new(id, 0.5, 1.5, 2.0, vec![0.5; 160]));
+
+    crate::actions::toggle_transport(&mut state);
+    assert_eq!(
+        state.audio.playback.state(),
+        PlaybackState::Playing,
+        "Space plays from a review"
+    );
+    assert_eq!(
+        state.audio.playback.trim(),
+        (0.5, 1.5),
+        "Space auditions the draft, not the stored trim"
+    );
+
+    crate::actions::toggle_transport(&mut state);
+    assert_eq!(
+        state.audio.playback.state(),
+        PlaybackState::Paused,
+        "Space pauses while playing"
+    );
+
+    crate::actions::toggle_transport(&mut state);
+    assert_eq!(
+        state.audio.playback.state(),
+        PlaybackState::Playing,
+        "Space resumes the draft while paused"
+    );
+    state.audio.playback.stop();
+}
+
 // --- scenes -----------------------------------------------------------------
 
 fn console_view(s: &AppState, cx: &mut rune::Cx<AppState>) -> El {
@@ -2395,10 +2509,17 @@ fn scenes_render() {
         "review-save",
         "review-revert",
         "review-trash",
+        "review-play",
+        "review-pause",
+        "review-stop",
         "pinned-take-card",
     ] {
         assert!(rt.find(key).is_some(), "console-review misses {key}");
     }
+    assert!(
+        rt.find("strip-play").is_none(),
+        "no shared strip above an existing review: its transport lives in the sheet"
+    );
     assert!(
         rt.find("record-key").is_none(),
         "console-review mounts no footer record key under its sheet"
