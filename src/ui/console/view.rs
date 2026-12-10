@@ -122,7 +122,9 @@ pub fn view(s: &AppState, k: &Kit) -> El {
     }
 
     pane = match &s.console.capture {
-        Capture::Armed | Capture::Failed { .. } => pane.child(armed(s, k, &mut layer)),
+        // Armed/Failed render nothing here: the destination and the record key live in
+        // the footer below, and a failure is already carried by the callout above.
+        Capture::Armed | Capture::Failed { .. } => pane,
         Capture::Starting { .. } | Capture::Finishing { .. } => pane.child(busy(s, k)),
         Capture::Recording { .. } => pane.child(recording(s, k)),
         Capture::Review(review) => pane.child(review::review_card(s, k, review)),
@@ -137,7 +139,7 @@ pub fn view(s: &AppState, k: &Kit) -> El {
     {
         pane = pane.child(transport(s, k));
     }
-    pane = pane.child(console_footer(s, k));
+    pane = pane.child(console_footer(s, k, &mut layer));
 
     pane.children(layer)
 }
@@ -169,7 +171,7 @@ fn input_chip(s: &AppState, k: &Kit) -> El {
         .key("console-input")
 }
 
-// --- armed / busy -----------------------------------------------------------
+// --- busy -------------------------------------------------------------------
 
 /// Whether capture failed because the microphone is blocked (#51): the record key becomes the
 /// single retry path and the failure card carries no duplicate of its own.
@@ -180,24 +182,10 @@ fn mic_blocked(s: &AppState) -> bool {
     )
 }
 
-fn armed(s: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
-    let body = col().key("console-armed").w_full().gap(space::S2);
-    if s.doc.song.is_some() {
-        body.child(quick::destination(s, k, layer))
-            .child(record_key(s, k))
-    } else {
-        body.child(record_key(s, k)).child(
-            text(copy::RECORD_NO_SONG_HELP)
-                .font(type_::LABEL)
-                .color(k.c.text_muted)
-                .wrap()
-                .a11y_hidden(),
-        )
-    }
-}
-
 fn busy(s: &AppState, k: &Kit) -> El {
     let finishing = matches!(s.console.capture, Capture::Finishing { .. });
+    // Spinner + status text only: the footer's record key reads "Cancel recording"
+    // while busy, so this card carries no key — and no duplicate Cancel — of its own.
     col()
         .key(if finishing {
             "console-finishing"
@@ -208,7 +196,6 @@ fn busy(s: &AppState, k: &Kit) -> El {
         .items_center()
         .py(space::S3)
         .gap(space::S2)
-        .child(record_key(s, k))
         .child(
             row()
                 .gap(space::S1)
@@ -223,16 +210,6 @@ fn busy(s: &AppState, k: &Kit) -> El {
                     .font(type_::META)
                     .color(k.c.text_muted),
                 ),
-        )
-        .child(
-            Button::new("Cancel")
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .on_press(|s: &mut AppState| {
-                    let _ = cancel_recording(s);
-                })
-                .build(k)
-                .key("record-cancel"),
         )
 }
 
@@ -383,7 +360,6 @@ fn recording(s: &AppState, k: &Kit) -> El {
         .key("console-recording")
         .w_full()
         .gap(space::S2)
-        .child(record_key(s, k))
         .child(
             row()
                 .w_full()
@@ -502,22 +478,30 @@ fn live_bars(mut shape: Shape, w: f32, h: f32, values: &[f32], dark: bool) -> Sh
 
 // --- metronome --------------------------------------------------------------
 
-fn console_footer(s: &AppState, k: &Kit) -> El {
-    col()
+fn console_footer(s: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
+    // The one bottom bar, top to bottom: hairline, then (Armed/Failed with a song
+    // open) the record destination, the record key, and the Input & Mix / Metronome
+    // chip row. The take list grows/shrinks above it, so the footer stays pinned to
+    // the bottom of the pane in every capture state.
+    let mut footer = col()
         .key("console-footer")
         .w_full()
-        .gap(space::S1)
+        .gap(space::S2)
         .pb(space::S1)
-        .child(chrome::hairline(k, 1.0))
-        .child(
-            row()
-                .w_full()
-                .justify_between()
-                .center_y()
-                .gap(space::S1)
-                .child(input_chip(s, k))
-                .child(metronome_chip(s, k)),
-        )
+        .child(chrome::hairline(k, 1.0));
+    if matches!(s.console.capture, Capture::Armed | Capture::Failed { .. }) && s.doc.song.is_some()
+    {
+        footer = footer.child(quick::destination(s, k, layer));
+    }
+    footer.child(record_key(s, k)).child(
+        row()
+            .w_full()
+            .justify_between()
+            .center_y()
+            .gap(space::S1)
+            .child(input_chip(s, k))
+            .child(metronome_chip(s, k)),
+    )
 }
 
 fn metronome_chip(s: &AppState, k: &Kit) -> El {
@@ -735,7 +719,7 @@ fn failure(s: &AppState, k: &Kit) -> Option<El> {
                 .key("mic-open-settings"),
         );
     }
-    // No "Try again" here (#51): the record key below the callout is the one retry path — after
+    // No "Try again" here (#51): the record key in the footer below is the one retry path — after
     // a mic-denied failure it reads as a labelled retry with the fix in its help. Dismissing the
     // callout (×) returns to Armed, where the same key records afresh.
     Some(

@@ -286,6 +286,15 @@ mod tests {
         let key = node(&tree, "record-key").unwrap_or_else(|| panic!("the record key"));
         assert_eq!(key["role"], "button");
         assert_eq!(name(key), "Stop recording");
+        // The footer owns the only record key — the recording card carries none.
+        assert_eq!(
+            nodes(&tree)
+                .into_iter()
+                .filter(|node| node["key"] == "record-key")
+                .count(),
+            1,
+            "exactly one record key is exposed while recording"
+        );
 
         let meter = node(&tree, "level-meter").unwrap_or_else(|| panic!("the meter"));
         assert_eq!(meter["role"], "meter");
@@ -327,6 +336,14 @@ mod tests {
         let mut s = AppState::default();
         console::scene_review(&mut s);
         let review_tree = self::tree(s);
+        assert_eq!(
+            nodes(&review_tree)
+                .into_iter()
+                .filter(|node| node["key"] == "record-key")
+                .count(),
+            1,
+            "the footer record key is the only one exposed in review"
+        );
         for (key, label) in [("trim-start", "Trim start"), ("trim-end", "Trim end")] {
             let slider = node(&review_tree, key).unwrap_or_else(|| panic!("{key} is adjustable"));
             assert_eq!(slider["role"], "slider");

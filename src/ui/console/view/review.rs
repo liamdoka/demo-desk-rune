@@ -13,7 +13,7 @@ use super::super::machine::Review;
 use super::super::{
     TrimHandle, change_trim, delete_take, locate_take, revert_review, save_review_version,
 };
-use super::{REVIEW_NAME, TRASH, TRIM_READOUT, record_key};
+use super::{REVIEW_NAME, TRASH, TRIM_READOUT};
 
 // --- review -----------------------------------------------------------------
 
@@ -29,7 +29,7 @@ pub(super) fn review_card(s: &AppState, k: &Kit, review: &Review) -> El {
         .map(take_display_name)
         .unwrap_or_else(|| "Take".to_string());
     if review.missing {
-        return missing_card(s, k, review, &name);
+        return missing_card(k, review, &name);
     }
     let next = s.doc.song.as_ref().map(next_take_number).unwrap_or(1);
     let changed = review.changed();
@@ -99,7 +99,6 @@ pub(super) fn review_card(s: &AppState, k: &Kit, review: &Review) -> El {
                 .child(el().grow(1.0).a11y_hidden())
                 .child(done_button(k, changed)),
         )
-        .child(record_key(s, k))
 }
 
 fn done_button(k: &Kit, changed: bool) -> El {
@@ -116,7 +115,7 @@ fn done_button(k: &Kit, changed: bool) -> El {
         .key("review-done")
 }
 
-fn missing_card(s: &AppState, k: &Kit, review: &Review, name: &str) -> El {
+fn missing_card(k: &Kit, review: &Review, name: &str) -> El {
     let take_id = review.take_id;
     col()
         .key("console-missing")
@@ -189,7 +188,6 @@ fn missing_card(s: &AppState, k: &Kit, review: &Review, name: &str) -> El {
                 ),
         ))
         .child(row().w_full().justify_end().child(done_button(k, false)))
-        .child(record_key(s, k))
 }
 
 fn trim_card(s: &AppState, k: &Kit, review: &Review) -> El {

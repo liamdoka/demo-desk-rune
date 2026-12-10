@@ -860,7 +860,7 @@ fn pinned_take_sits_above_the_armed_record_controls() {
         .presented("pinned-take-card")
         .expect("the pinned take card is mounted");
     let card_bottom = card_y + card_h;
-    for key in ["console-armed", "record-destination-trigger", "record-key"] {
+    for key in ["record-destination-trigger", "record-key"] {
         let ([_, y, _, _], _) = rt
             .presented(key)
             .unwrap_or_else(|| panic!("{key} is mounted in the armed console"));
@@ -868,6 +868,154 @@ fn pinned_take_sits_above_the_armed_record_controls() {
             y > card_bottom,
             "{key} starts at {y}, below the pinned take card ending at {card_bottom}"
         );
+    }
+}
+
+#[test]
+fn record_controls_live_in_the_console_footer() {
+    let root = TempRoot::new("footer-record-controls");
+
+    let mut armed = AppState::default();
+    armed.console.store = Some(Store::with_root(root.path()));
+    scene_armed(&mut armed);
+
+    let mut failed = app_with(song_in(&root), &root);
+    failed.console.capture = Capture::Failed {
+        error: AppError {
+            kind: ErrorKind::MicDenied,
+            detail: String::new(),
+        },
+        interrupted: false,
+    };
+
+    let mut recording = AppState::default();
+    recording.console.store = Some(Store::with_root(root.path()));
+    scene_recording(&mut recording);
+
+    let mut review = AppState::default();
+    review.console.store = Some(Store::with_root(root.path()));
+    scene_review(&mut review);
+
+    // (scene, state, the record destination is shown only while Armed/Failed)
+    let cases = [
+        ("armed", armed, true),
+        ("failed", failed, true),
+        ("recording", recording, false),
+        ("review", review, false),
+    ];
+    for (scene, state, expect_destination) in cases {
+        let rt = render(state);
+        let in_footer = |key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .is_some_and(|element| {
+                    element
+                        .path
+                        .split('/')
+                        .any(|segment| segment == "console-footer")
+                })
+        };
+
+        // The footer owns the only record key in every scene.
+        let record_keys: Vec<_> = rt
+            .elements()
+            .into_iter()
+            .filter(|element| element.key.as_deref() == Some("record-key"))
+            .collect();
+        assert_eq!(
+            record_keys.len(),
+            1,
+            "{scene} mounts exactly one record key"
+        );
+        assert!(
+            in_footer("record-key"),
+            "{scene} record key is a console-footer descendant: {}",
+            record_keys[0].path
+        );
+        assert!(in_footer("console-footer"), "{scene} footer is mounted");
+
+        // The footer still carries the Input & Mix and Metronome chips.
+        for key in ["console-input", "console-metronome"] {
+            assert!(in_footer(key), "{scene} {key} is in the console footer");
+        }
+
+        let ([_, record_y, _, record_h], _) = rt
+            .presented("record-key")
+            .unwrap_or_else(|| panic!("{scene} record key is mounted"));
+        let record_bottom = record_y + record_h;
+
+        // Below the take list (and the pinned card, when one is shown).
+        let ([_, list_y, _, list_h], _) = rt
+            .presented("take-list")
+            .unwrap_or_else(|| panic!("{scene} take list is mounted"));
+        assert!(
+            record_y > list_y + list_h,
+            "{scene} record key at {record_y} sits below the take list ending at {}",
+            list_y + list_h
+        );
+        if let Some(([_, pinned_y, _, pinned_h], _)) = rt.presented("pinned-take-card") {
+            assert!(
+                record_y > pinned_y + pinned_h,
+                "{scene} record key sits below the pinned take card"
+            );
+        }
+
+        // Above the chip row.
+        for key in ["console-input", "console-metronome"] {
+            let ([_, chip_y, _, _], _) = rt
+                .presented(key)
+                .unwrap_or_else(|| panic!("{scene} {key} is mounted"));
+            assert!(
+                record_bottom <= chip_y + 1.0,
+                "{scene} record key ({record_y}..{record_bottom}) sits above {key} at {chip_y}"
+            );
+        }
+
+        // The destination rides in the footer (Armed/Failed only), above the record key.
+        if expect_destination {
+            assert!(
+                in_footer("record-destination-trigger"),
+                "{scene} record destination is a console-footer descendant"
+            );
+            let key_el = rt
+                .elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some("record-destination-trigger"))
+                .expect("the record destination is mounted");
+            assert!(
+                key_el
+                    .path
+                    .split('/')
+                    .any(|segment| segment == "console-footer"),
+                "{scene} destination path is under the footer: {}",
+                key_el.path
+            );
+            let ([_, dest_y, _, dest_h], _) = rt
+                .presented("record-destination-trigger")
+                .expect("the record destination is presented");
+            assert!(
+                dest_y > list_y + list_h,
+                "{scene} destination at {dest_y} sits below the take list"
+            );
+            assert!(
+                dest_y + dest_h <= record_y + 1.0,
+                "{scene} destination ({}..{}) sits above the record key at {record_y}",
+                dest_y,
+                dest_y + dest_h
+            );
+            if let Some(([_, pinned_y, _, pinned_h], _)) = rt.presented("pinned-take-card") {
+                assert!(
+                    dest_y > pinned_y + pinned_h,
+                    "{scene} destination sits below the pinned take card"
+                );
+            }
+        } else {
+            assert!(
+                rt.find("record-destination-trigger").is_none(),
+                "{scene} shows no record destination outside Armed/Failed"
+            );
+        }
     }
 }
 
@@ -937,7 +1085,9 @@ fn real_record_key_paints_finishing_while_finalization_is_blocked() {
         );
 
         if cancel {
-            rt.click("record-cancel");
+            // The footer's record key reads "Cancel recording" while Finishing; it is
+            // the one cancel path now that the busy card carries no key of its own.
+            rt.click("record-key");
             assert_eq!(rt.state.console.capture, Capture::Armed);
             // Retrying before the same backend is back must not reuse the output path.
             rt.click("record-key");
