@@ -140,6 +140,10 @@ pub struct Overlays {
     pub sidebar_pane: PaneState,
     /// The Takes inspector, with room to widen the trim editor.
     pub console_pane: PaneState,
+    /// The widths last written to preferences, so a settled resize is saved once rather than
+    /// every frame.
+    pub sidebar_width_saved: f32,
+    pub console_width_saved: f32,
     /// The toolbar's More menu is open. The kit menu owns keyboard navigation, dismissal and
     /// focus return to the button; this flag is only the open state.
     pub more: bool,
@@ -159,6 +163,8 @@ impl Default for Overlays {
                 crate::theme::metrics::CONSOLE_MIN_W,
                 crate::theme::metrics::CONSOLE_MAX_W,
             ),
+            sidebar_width_saved: theme::metrics::SIDEBAR_W,
+            console_width_saved: crate::theme::metrics::CONSOLE_W,
             more: false,
             next_toast: 0,
         }

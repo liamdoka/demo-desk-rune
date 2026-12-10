@@ -575,6 +575,8 @@ fn prefs_round_trip_the_last_selection_and_display_choices() {
         ok(prefs.set_click_enabled(true));
         ok(prefs.set_appearance("dark"));
         ok(prefs.set_theme("tokyonight"));
+        ok(prefs.set_sidebar_width(268.0));
+        ok(prefs.set_console_width(404.0));
     }
 
     let prefs = Prefs::at(&path);
@@ -591,6 +593,8 @@ fn prefs_round_trip_the_last_selection_and_display_choices() {
     assert!((prefs.lyrics_text_size().unwrap_or_default() - 1.25).abs() < 1e-6);
     assert!((prefs.chord_text_size().unwrap_or_default() - 0.9).abs() < 1e-6);
     assert!(prefs.focus_mode());
+    assert_eq!(prefs.sidebar_width(), Some(268.0));
+    assert_eq!(prefs.console_width(), Some(404.0));
 
     let mut prefs = Prefs::at(&path);
     ok(prefs.set_last_song(None));
