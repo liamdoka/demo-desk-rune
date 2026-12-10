@@ -45,6 +45,7 @@ fn clear_workspace_transients(s: &mut AppState) {
     s.overlays.more = false;
     s.library.menu = None;
     s.console.input_open = false;
+    s.console.metronome_open = false;
     s.console.menu_take = None;
     s.console.take_context = None;
     s.chords.selected = None;
@@ -1279,7 +1280,14 @@ mod tests {
         state.console.prefs_path = Some(prefs_path.clone());
         let mut rt = runtime(state);
 
-        // Console on: the metronome sounds and the choice persists.
+        // Console on: the click switch lives in the Metronome popover; the metronome sounds
+        // and the choice persists.
+        rt.click("console-metronome");
+        rt.frame(0.0);
+        assert!(
+            rt.find("click-switch").is_some(),
+            "the popover holds the switch"
+        );
         rt.click("click-switch");
         rt.frame(0.0);
         assert!(rt.state.console.click, "console switch turns the click on");
@@ -1318,7 +1326,14 @@ mod tests {
         );
         rt.click("settings-done");
         rt.frame(0.0);
-        assert!(rt.find("click-switch").is_some());
+        assert!(
+            rt.find("console-metronome").is_some(),
+            "the console chip returns with the workspace"
+        );
+        assert!(
+            rt.find("click-switch").is_none(),
+            "the switch only mounts inside the Metronome popover"
+        );
 
         // Settings on again, then the console off: every leg drives the one state.
         rt.update(crate::actions::open_settings);
@@ -1334,6 +1349,8 @@ mod tests {
         );
         assert!(crate::store::Prefs::at(&prefs_path).click_enabled());
         rt.click("settings-done");
+        rt.frame(0.0);
+        rt.click("console-metronome");
         rt.frame(0.0);
         rt.click("click-switch");
         rt.frame(0.0);

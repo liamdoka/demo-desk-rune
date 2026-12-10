@@ -14,6 +14,7 @@ pub mod save;
 pub mod settings;
 pub mod sheet;
 pub mod shell;
+pub(crate) mod system_settings;
 
 #[cfg(test)]
 mod a11y_tests;

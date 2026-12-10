@@ -18,7 +18,7 @@ use crate::store::{Store, StoreError};
 
 use super::document::{take_file, trash_take};
 use super::machine::{Capture, Event, TakePlan};
-use super::{MainWaveform, handle, metronome};
+use super::{PinnedWaveform, handle, metronome};
 
 /// The wake that keeps `poll` running while a take plays. Keyed so stopping playback can
 /// cancel the last deadline instead of letting one stale tick fire.
@@ -94,7 +94,7 @@ pub fn poll(s: &mut AppState, _now: f64) -> bool {
 /// Poll capture and playback, then queue pending saves.
 pub fn app_poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let changed = poll(s, now);
-    refresh_main_waveform(s);
+    refresh_pinned_waveform(s);
     if s.console.capture.is_recording() {
         // Writer faults may arrive when no input or animation is requesting frames.
         tx.wake_after_key(CAPTURE_WAKE, std::time::Duration::from_millis(50));
@@ -113,9 +113,9 @@ pub fn app_poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// Load only the pinned take, off the UI thread. A later main selection or audio restore can
+/// Load only the pinned take, off the UI thread. A later pinned selection or audio restore can
 /// replace the request before it finishes.
-fn refresh_main_waveform(s: &mut AppState) {
+fn refresh_pinned_waveform(s: &mut AppState) {
     if !s.overlays.console_pane.is_open() || !s.console.capture.shows_quick_capture() {
         return;
     }
@@ -125,11 +125,11 @@ fn refresh_main_waveform(s: &mut AppState) {
         .as_ref()
         .and_then(|song| Some((song, song.main_take()?)))
     else {
-        s.console.main_waveform = None;
+        s.console.pinned_waveform = None;
         return;
     };
     if s.console
-        .main_waveform
+        .pinned_waveform
         .as_ref()
         .is_some_and(|preview| preview.take == take.id)
     {
@@ -141,12 +141,12 @@ fn refresh_main_waveform(s: &mut AppState) {
     let path = store.take_path(song.id, &take.file);
     let (start, end) = (take.trim_start, take.playback_end());
     let bars = Arc::new(OnceLock::new());
-    s.console.main_waveform = Some(MainWaveform {
+    s.console.pinned_waveform = Some(PinnedWaveform {
         take: take.id,
         bars: bars.clone(),
     });
     let pending = bars.clone();
-    if rune::task::spawn("main-take-waveform", move || {
+    if rune::task::spawn("pinned-take-waveform", move || {
         // The capture worker already writes sidecars. Read old takes without racing a review's
         // sidecar write if both surfaces need the same uncached file.
         let values = PeaksFile::read_sidecar(&path)
@@ -156,7 +156,7 @@ fn refresh_main_waveform(s: &mut AppState) {
         handle.update_if(move |s, _| {
             if !s
                 .console
-                .main_waveform
+                .pinned_waveform
                 .as_ref()
                 .is_some_and(|preview| Arc::ptr_eq(&preview.bars, &pending))
             {
@@ -807,7 +807,7 @@ fn land_locate(
     }
     match outcome {
         Ok(()) => {
-            s.console.main_waveform = None;
+            s.console.pinned_waveform = None;
             if s.error
                 .as_ref()
                 .is_some_and(|error| error.kind == ErrorKind::Store)
@@ -1016,10 +1016,22 @@ pub(super) fn song_bpm(s: &AppState) -> u16 {
 // --- input & mix ------------------------------------------------------------
 
 /// Open/close the input popover and refresh the device list (enumeration is a handler job).
+/// Only one console popover is up at a time, so opening this one closes the metronome.
 pub fn toggle_input_popover(s: &mut AppState) {
     s.console.input_open = !s.console.input_open;
     if s.console.input_open {
+        s.console.metronome_open = false;
         s.console.devices = s.audio.capture.devices();
+    }
+}
+
+/// Open/close the Metronome popover. Opening it closes Input & Mix and syncs the BPM field
+/// from the song, so the popover always starts from the tempo the metronome will use.
+pub fn toggle_metronome_popover(s: &mut AppState) {
+    s.console.metronome_open = !s.console.metronome_open;
+    if s.console.metronome_open {
+        s.console.input_open = false;
+        sync_bpm(s);
     }
 }
 

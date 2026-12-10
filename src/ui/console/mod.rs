@@ -5,7 +5,7 @@
 //! * [`machine`] — the pure `Capture` state machine and its effects.
 //! * [`metronome`] — the click generator and its audio thread.
 //! * [`view`] — the Takes inspector: record key, metronome, meter, live waveform, trim review,
-//!   take list and the input/mix popover.
+//!   take list and the input/mix and metronome popovers.
 //! * [`actions`] — user verbs, playback/host hooks and [`poll`]; [`document`] — pure take edits;
 //!   [`scenes`] — the five fixtures.
 //! * this module — state (`Console`) and effect application.
@@ -50,6 +50,12 @@ pub fn take_menu_layer(s: &AppState, k: &rune_kit::Kit) -> Vec<rune::El> {
     view::take_menu_layer(s, k)
 }
 
+/// The console's popovers (Input & Mix, Metronome), for the shell's root overlay layer so they
+/// paint above the sheet rather than under it.
+pub fn popover_layer(s: &AppState, k: &rune_kit::Kit) -> Vec<rune::El> {
+    view::popover_layer(s, k)
+}
+
 /// Closes an open take row menu. Returns whether one was open, so the key map consumes the Escape
 /// that dismissed it instead of falling through to the transport.
 pub fn dismiss_take_menu(s: &mut AppState) -> bool {
@@ -75,7 +81,8 @@ pub struct Console {
     pub selected_take: Option<TakeId>,
     /// The take loaded in the player, independent of the row selected for review.
     pub(super) auditioned_take: Option<TakeId>,
-    main_waveform: Option<MainWaveform>,
+    /// The pinned take's waveform preview, decoded off the UI thread.
+    pinned_waveform: Option<PinnedWaveform>,
     record_target_open: bool,
     /// Metronome switch. The click is a user preference, so it survives a take.
     pub click: bool,
@@ -94,6 +101,8 @@ pub struct Console {
     pub bpm_edit: TextEdit,
     /// Input & mix popover.
     pub input_open: bool,
+    /// Metronome (tempo and click) popover. Opening one popover closes the other.
+    pub metronome_open: bool,
     /// The take whose ellipsis menu is open.
     pub menu_take: Option<TakeId>,
     /// The take a confirm dialog will delete when accepted.
@@ -131,7 +140,7 @@ impl Default for Console {
             attempt: 0,
             selected_take: None,
             auditioned_take: None,
-            main_waveform: None,
+            pinned_waveform: None,
             record_target_open: false,
             click: false,
             channels: ChannelMode::default(),
@@ -140,6 +149,7 @@ impl Default for Console {
             devices: Vec::new(),
             bpm_edit: TextEdit::new("88"),
             input_open: false,
+            metronome_open: false,
             menu_take: None,
             pending_delete_take: None,
             delete_in_flight: false,
@@ -189,7 +199,8 @@ impl Console {
     }
 }
 
-struct MainWaveform {
+/// The pinned take's decoded waveform, shared with its background decode.
+struct PinnedWaveform {
     take: TakeId,
     bars: std::sync::Arc<std::sync::OnceLock<Vec<f32>>>,
 }

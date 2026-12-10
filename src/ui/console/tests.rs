@@ -669,6 +669,58 @@ fn quick_capture_records_into_the_section_picked_in_its_menu() {
 }
 
 #[test]
+fn pinned_take_sits_above_the_armed_record_controls() {
+    let root = TempRoot::new("pinned-layout");
+    let state = app_with(song_in(&root), &root);
+    assert!(state.doc.song.as_ref().and_then(Song::main_take).is_some());
+    let rt = render(state);
+
+    let ([_, card_y, _, card_h], _) = rt
+        .presented("pinned-take-card")
+        .expect("the pinned take card is mounted");
+    let card_bottom = card_y + card_h;
+    for key in ["console-armed", "record-destination-trigger", "record-key"] {
+        let ([_, y, _, _], _) = rt
+            .presented(key)
+            .unwrap_or_else(|| panic!("{key} is mounted in the armed console"));
+        assert!(
+            y > card_bottom,
+            "{key} starts at {y}, below the pinned take card ending at {card_bottom}"
+        );
+    }
+}
+
+#[test]
+fn console_header_names_only_the_takes_inspector() {
+    let root = TempRoot::new("console-header");
+    let state = app_with(song_in(&root), &root);
+    let song_name = state.doc.song.as_ref().expect("fixture song").name.clone();
+    let rt = render(state);
+
+    let header = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("console-header"))
+        .expect("the console header is mounted");
+    let prefix = format!("{}/", header.path);
+    let texts: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter(|element| element.path.starts_with(&prefix))
+        .filter_map(|element| element.text)
+        .collect();
+    assert_eq!(
+        texts,
+        vec!["Takes".to_string()],
+        "the header shows only the Takes title"
+    );
+    assert!(
+        !texts.iter().any(|text| text.contains(&song_name)),
+        "the header must not repeat the song name: {texts:?}"
+    );
+}
+
+#[test]
 fn real_record_key_paints_finishing_while_finalization_is_blocked() {
     for cancel in [false, true] {
         let root = TempRoot::new("capture-slow-stop");
@@ -1382,10 +1434,9 @@ fn scenes_render() {
     let rt = render(state);
     for key in [
         "record-key",
-        "metronome",
-        "bpm-input",
         "take-list",
         "console-input",
+        "console-metronome",
     ] {
         assert!(rt.find(key).is_some(), "console-armed misses {key}");
     }
@@ -1482,7 +1533,7 @@ fn input_popover_lists_devices_and_disables_left_right_on_the_recorder_backend()
         sample_rate: 48_000,
     }];
     state.console.input_open = true;
-    let mut rt = render(state);
+    let mut rt = shell_render(state);
     for key in [
         "input-mix-content",
         "input-mix-body",
@@ -1526,7 +1577,7 @@ fn input_popover_enables_left_right_when_the_backend_supports_them() {
     backend.supports_all_channel_modes = true;
     state.audio.capture.set_backend(Box::new(backend));
     state.console.input_open = true;
-    let mut rt = render(state);
+    let mut rt = shell_render(state);
     assert!(rt.find("channel-modes/segment2").is_some());
     assert!(rt.find("channel-modes/segment3").is_some());
     assert!(
@@ -1539,6 +1590,100 @@ fn input_popover_enables_left_right_when_the_backend_supports_them() {
     rt.click("channel-modes/segment3");
     rt.frame(0.0);
     assert_eq!(rt.state.console.channels, ChannelMode::Right);
+}
+
+/// The input popover used to be a child of the console pane, so the sheet painted over it.
+/// It now mounts in the shell's root layer, outside the pane.
+#[test]
+fn input_popover_mounts_above_the_console_pane() {
+    let mut state = AppState::default();
+    scene_armed(&mut state);
+    state.console.input_open = true;
+    let rt = shell_render(state);
+
+    let popover = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("input-mix-content"))
+        .expect("the input popover is mounted");
+    assert!(
+        !popover.path.contains("/console/"),
+        "the popover is outside the console pane: {}",
+        popover.path
+    );
+    assert!(
+        !popover.path.split('/').any(|segment| segment == "console"),
+        "the popover is not a console descendant: {}",
+        popover.path
+    );
+}
+
+#[test]
+fn metronome_popover_holds_the_tempo_and_click_settings() {
+    let mut state = AppState::default();
+    scene_armed(&mut state);
+    let mut rt = shell_render(state);
+    assert!(
+        rt.find("click-switch").is_none(),
+        "the footer no longer carries the click switch"
+    );
+    assert_eq!(
+        rt.state.doc.song.as_ref().and_then(|song| song.bpm),
+        Some(88)
+    );
+
+    rt.click("console-metronome");
+    rt.frame(0.0);
+    assert!(rt.state.console.metronome_open);
+    for key in [
+        "metronome-popover-content",
+        "metronome-body",
+        "metronome",
+        "bpm-input",
+        "bpm-down",
+        "bpm-up",
+        "click-switch",
+    ] {
+        assert!(rt.find(key).is_some(), "metronome popover misses {key}");
+    }
+    let popover = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("metronome-popover-content"))
+        .expect("the metronome popover is mounted");
+    assert!(
+        !popover.path.contains("/console/"),
+        "the metronome popover paints above the sheet: {}",
+        popover.path
+    );
+
+    // The relocated stepper still drives the song tempo.
+    rt.click("bpm-up");
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state.doc.song.as_ref().and_then(|song| song.bpm),
+        Some(89),
+        "the popover's plus button writes the song tempo"
+    );
+}
+
+#[test]
+fn the_two_console_popovers_close_each_other() {
+    let mut state = AppState::default();
+    toggle_metronome_popover(&mut state);
+    assert!(state.console.metronome_open);
+    toggle_input_popover(&mut state);
+    assert!(state.console.input_open);
+    assert!(
+        !state.console.metronome_open,
+        "opening Input & Mix closes the Metronome popover"
+    );
+    toggle_metronome_popover(&mut state);
+    assert!(state.console.metronome_open);
+    assert!(
+        !state.console.input_open,
+        "opening the Metronome popover closes Input & Mix"
+    );
 }
 
 // --- the Click preference, shared by both surfaces (#46) ----------------------
