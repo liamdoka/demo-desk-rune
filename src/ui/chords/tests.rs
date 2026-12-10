@@ -1216,14 +1216,8 @@ fn drag_moves_only_the_addressed_cluster_chip() {
         Some(point) => point,
         None => panic!("the middle cluster pill is mounted"),
     };
-    // Cluster drags resolve anchor-relative: aim the pointer past the target glyph by
-    // the grabbed pill's fan offset so its canonical anchor lands on character 14.
-    let chords = rt.state.doc.song.as_ref().expect("open").lines[0]
-        .chords
-        .clone();
-    let fan = lane::cluster_offset(&lyrics, &chords, 1, lane::chord_style(&rt.state));
-    let centre = char_centre(&lyrics, rect, 14, -8.0);
-    drag(&mut rt, from, (centre.0 + fan, centre.1));
+    // Cluster drags aim directly: the cursor over character 14 lands the chip there.
+    drag(&mut rt, from, char_centre(&lyrics, rect, 14, -8.0));
 
     assert_eq!(
         offsets_of(&rt.state, 0),
@@ -1252,24 +1246,46 @@ fn bunched_state() -> AppState {
 }
 
 #[test]
-fn dragging_a_bunched_chip_aims_from_its_canonical_glyph() {
-    // A bunched chip's pill paints fanned right of its glyph, but its canonical home is
-    // still offset 0: a drag resolves from that glyph, so aiming the anchor-relative
-    // pointer at character 8 lands the addressed chip there — not at the far column
-    // under the fanned pill, and not teleported past the cluster's painted extent.
+fn dragging_a_bunched_chip_aims_at_the_glyph_under_the_cursor() {
+    // A bunched chip's pill paints fanned right of its glyph, but the drag aims where the
+    // cursor is: the drop indicator (lane underline at the snapped target) sits directly
+    // under the cursor, and the drop lands on that glyph — not shifted left by the chip's
+    // fan offset, and not teleported past the cluster's painted extent (the departing
+    // placement exemption is what allows the nearby glyph).
     let mut rt = runtime(bunched_state());
-    let (lyrics, rect) = line_at(&rt, 0);
-    let chords = rt.state.doc.song.as_ref().expect("open").lines[0]
-        .chords
-        .clone();
-    let fan = lane::cluster_offset(&lyrics, &chords, 2, lane::chord_style(&rt.state));
+    let (lyrics, line_rect) = line_at(&rt, 0);
     let from = match rt.find("chord-pill-0-2") {
         Some(point) => point,
         None => panic!("the third bunched pill is mounted"),
     };
-    let centre = char_centre(&lyrics, rect, 8, -8.0);
-    drag(&mut rt, from, (centre.0 + fan, centre.1));
+    let centre = char_centre(&lyrics, line_rect, 14, -8.0);
 
+    rt.pointer_down(from.0, from.1);
+    rt.frame(0.0);
+    for step in 1..=6 {
+        let t = step as f32 / 6.0;
+        rt.pointer_move(
+            from.0 + (centre.0 - from.0) * t,
+            from.1 + (centre.1 - from.1) * t,
+        );
+        rt.frame(0.0);
+    }
+    assert_eq!(
+        rt.state.chords.drag.as_ref().and_then(|drag| drag.target),
+        Some((0, 14)),
+        "the snapped target is the glyph under the cursor"
+    );
+    let indicator = rect(&rt, "chord-drop-target-0");
+    let indicator_centre = indicator[0] + indicator[2] * 0.5;
+    assert!(
+        (indicator_centre - centre.0).abs() <= 4.0,
+        "the drop indicator sits under the cursor: indicator centre {indicator_centre}, \
+         cursor x {}, indicator rect {indicator:?}",
+        centre.0
+    );
+
+    rt.pointer_up(centre.0, centre.1);
+    rt.frame(0.0);
     assert_eq!(
         offsets_of(&rt.state, 0),
         vec![
@@ -1278,9 +1294,9 @@ fn dragging_a_bunched_chip_aims_from_its_canonical_glyph() {
             ("G#m7".to_string(), 0),
             ("F#m".to_string(), 0),
             ("Fm7".to_string(), 0),
-            ("E".to_string(), 8),
+            ("E".to_string(), 14),
         ],
-        "only the dragged chip moved, to the glyph its canonical anchor aimed at"
+        "only the dragged chip moved, onto the glyph under the cursor"
     );
 }
 
