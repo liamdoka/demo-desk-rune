@@ -11,7 +11,8 @@ mod trim;
 mod tests;
 
 pub use chords::{
-    common_prefix_bytes, common_suffix_bytes, normalize_chords, rebase_chords, utf16_to_byte_offset,
+    common_prefix_bytes, common_suffix_bytes, normalize_chords, rebase_chords,
+    rebase_chords_anchored, utf16_to_byte_offset,
 };
 pub use document::{
     Chord, ENTIRE_SONG, Line, LineId, SCHEMA, SectionId, SectionKind, SectionMark, SectionView,

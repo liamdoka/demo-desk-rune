@@ -44,7 +44,7 @@ use crate::app::{AppError, AppState, ErrorKind, Selection};
 use crate::copy;
 use crate::domain::{
     Chord, Line, LineId, SectionId, SectionKind, SectionMark, Song, SongId, common_prefix_bytes,
-    common_suffix_bytes, rebase_chords,
+    common_suffix_bytes, rebase_chords, rebase_chords_anchored,
 };
 use crate::store::{Store, StoreError};
 use crate::theme::{self, metrics};
@@ -330,7 +330,15 @@ fn sync_text(s: &mut AppState) -> bool {
     }
     let next = edit.text.clone();
     song.ensure_one_section();
-    apply_text(song, text, &next);
+    // The post-edit caret (paragraph + lyric-relative byte in `next`) anchors the diff
+    // where the text alone is ambiguous (repeated characters/lines): a deletion leaves
+    // the caret at its start, typed text at its end.
+    let starts = paragraph_starts(&next);
+    let caret_para = paragraph_at(&starts, edit.focus);
+    let caret_rel = edit
+        .focus
+        .saturating_sub(starts[caret_para] + anchor_width(&next, starts[caret_para]));
+    apply_text(song, text, &next, Some((caret_para, caret_rel)));
     // A Return before a materialised anchor leaves it at the start of the *next* paragraph,
     // where it is no longer display-only: the editor would keep it while `lyric` strips it, so
     // the next keystroke would embed U+200B. Strip every stray one before the editor and the
@@ -535,20 +543,70 @@ fn common_suffix(old: &[&str], next: &[&str], prefix: usize) -> usize {
         .count()
 }
 
+/// The line-level `(prefix, suffix)` split, anchored at the post-edit caret paragraph
+/// among the maximal alignments when the line-count change is a pure insertion or
+/// deletion of whole lines (identical neighbour lines make the span position otherwise
+/// arbitrary: deleting the first of two identical lines must keep the *second* line's
+/// object and chords). Replacements keep the standard maximal-prefix split.
+fn anchored_line_split(
+    old: &[&str],
+    next: &[&str],
+    prefix_std: usize,
+    suffix_std: usize,
+    caret: Option<(usize, usize)>,
+) -> (usize, usize) {
+    let Some((caret_para, _)) = caret else {
+        return (prefix_std, suffix_std);
+    };
+    let delta = next.len() as i64 - old.len() as i64;
+    if delta == 0 {
+        return (prefix_std, suffix_std);
+    }
+    let pure_deletion = delta < 0 && next.len() - suffix_std == prefix_std;
+    let pure_insertion = delta > 0 && old.len() - suffix_std == prefix_std;
+    if !pure_deletion && !pure_insertion {
+        return (prefix_std, suffix_std);
+    }
+    let total_max = (0..=prefix_std)
+        .map(|p| p + common_suffix(old, next, p))
+        .max()
+        .unwrap_or(0);
+    let target = if pure_deletion {
+        caret_para
+    } else {
+        caret_para.saturating_sub(delta as usize)
+    };
+    (0..=prefix_std)
+        .map(|p| (p, common_suffix(old, next, p)))
+        .filter(|&(p, s)| {
+            p + s == total_max
+                && (pure_deletion && next.len() - s == p || pure_insertion && old.len() - s == p)
+        })
+        .min_by_key(|&(p, _)| (p.abs_diff(target), p))
+        .unwrap_or((prefix_std, suffix_std))
+}
+
 /// Rebase `song.lines` from `old` text onto `next` text: one flat reconciliation over the
 /// paragraph diff. Untouched prefix/suffix lines keep their `Line` objects (ids, marks,
 /// chords); the changed middle clones old lines positionally and rebases their chords, lines
 /// created by a split take a fresh id and no mark, and a join keeps the first line's mark.
 /// The old first line's mark is preserved on the new first line when the edit replaces line 0,
 /// so a select-all paste cannot silently drop the document's first section.
-fn apply_text(song: &mut Song, old: &str, next: &str) {
+///
+/// `caret` is the post-edit caret as `(paragraph in next, lyric-relative byte)`: among the
+/// maximal alignments the text alone admits (repeated characters/lines make several
+/// indistinguishable), pure line deletions/insertions and pure character deletions/
+/// insertions on the caret's line anchor at the caret instead of the last possible span.
+fn apply_text(song: &mut Song, old: &str, next: &str, caret: Option<(usize, usize)>) {
     let old_lines: Vec<&str> = old.split('\n').collect();
     let next_lines: Vec<&str> = next.split('\n').collect();
     let old_first_mark = song.lines.first().and_then(|line| line.section.clone());
 
     if song.lines.len() == old_lines.len() {
-        let prefix = common_prefix(&old_lines, &next_lines);
-        let suffix = common_suffix(&old_lines, &next_lines, prefix);
+        let prefix_std = common_prefix(&old_lines, &next_lines);
+        let suffix_std = common_suffix(&old_lines, &next_lines, prefix_std);
+        let (prefix, suffix) =
+            anchored_line_split(&old_lines, &next_lines, prefix_std, suffix_std, caret);
         let old_end = old_lines.len() - suffix;
         let next_end = next_lines.len() - suffix;
 
@@ -634,7 +692,15 @@ fn apply_text(song: &mut Song, old: &str, next: &str) {
                 line.lyrics = next_lyrics;
                 line.normalize_chords();
             } else {
-                line.chords = rebase_chords(&previous_lyrics, &next_lyrics, &line.chords);
+                line.chords = match caret.filter(|(para, _)| *para == next_index) {
+                    Some((_, caret_rel)) => rebase_chords_anchored(
+                        &previous_lyrics,
+                        &next_lyrics,
+                        &line.chords,
+                        caret_rel,
+                    ),
+                    None => rebase_chords(&previous_lyrics, &next_lyrics, &line.chords),
+                };
                 line.lyrics = next_lyrics;
             }
             replacement.push(line);
@@ -661,7 +727,15 @@ fn apply_text(song: &mut Song, old: &str, next: &str) {
                     line.lyrics = next_lyrics;
                     line.normalize_chords();
                 } else {
-                    line.chords = rebase_chords(&previous_lyrics, &next_lyrics, &line.chords);
+                    line.chords = match caret.filter(|(para, _)| *para == index) {
+                        Some((_, caret_rel)) => rebase_chords_anchored(
+                            &previous_lyrics,
+                            &next_lyrics,
+                            &line.chords,
+                            caret_rel,
+                        ),
+                        None => rebase_chords(&previous_lyrics, &next_lyrics, &line.chords),
+                    };
                     line.lyrics = next_lyrics;
                 }
                 new_lines.push(line);
@@ -2155,7 +2229,7 @@ mod tests {
         let mut song = fixtures::small_song();
         let (old, _) = build_text(&song);
         let verse_id = song.sections()[0].id;
-        apply_text(&mut song, &old, "brand new first line");
+        apply_text(&mut song, &old, "brand new first line", None);
         assert_eq!(song.lines.len(), 1);
         assert_eq!(song.lines[0].lyrics, "brand new first line");
         assert_eq!(
@@ -2179,7 +2253,7 @@ mod tests {
         let mut paragraphs = old.split('\n');
         let _ = paragraphs.next();
         let next = paragraphs.collect::<Vec<_>>().join("\n");
-        apply_text(&mut song, &old, &next);
+        apply_text(&mut song, &old, &next, None);
         assert_eq!(song.lines[0].lyrics, "covered in silver,");
         assert_eq!(
             song.lines[0].section.as_ref().expect("mark transferred").id,
@@ -2863,6 +2937,64 @@ mod tests {
     }
 
     #[test]
+    fn backspacing_a_repeated_character_anchors_at_the_caret() {
+        // The text diff alone cannot tell which 'a' was deleted; the caret can. Deleting
+        // the 2nd of four chorded 'a's displaces only B (to the append slot, every other
+        // spot taken) — C and D ride their characters left instead of D teleporting.
+        let root = TempRoot::new("sheet-repeat-anchor");
+        let mut song = fixtures::empty_song();
+        song.lines[0].lyrics = "aaaa".to_string();
+        song.lines[0].chords = vec![
+            Chord::new(0, "A"),
+            Chord::new(1, "B"),
+            Chord::new(2, "C"),
+            Chord::new(3, "D"),
+        ];
+        song.lines.push(Line::new("omega"));
+        let mut rt = headless(&root, Some(song));
+
+        caret_at(&mut rt, 2);
+        press(&mut rt, Key::Backspace, Mods::default());
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines[0].lyrics, "aaa");
+        assert_eq!(
+            song.lines[0].chords,
+            vec![
+                Chord::new(0, "A"),
+                Chord::new(1, "C"),
+                Chord::new(2, "D"),
+                Chord::new(3, "B")
+            ]
+        );
+    }
+
+    #[test]
+    fn deleting_the_first_of_two_identical_lines_keeps_the_survivors_chords() {
+        // Identical neighbour lines are indistinguishable to the paragraph diff; the
+        // caret paragraph (0 after the deletion) anchors the deleted span at line 0,
+        // so the surviving second line keeps its own object and chords.
+        let mut song = fixtures::empty_song();
+        song.lines[0].lyrics = "same".to_string();
+        song.lines[0].chords = vec![Chord::new(0, "C")];
+        let mut second = Line::new("same");
+        second.chords = vec![Chord::new(0, "G")];
+        let survivor_id = second.id;
+        song.lines.push(second);
+        song.lines.push(Line::new("omega"));
+        let (old, _) = build_text(&song);
+
+        apply_text(&mut song, &old, "same\nomega", Some((0, 0)));
+
+        assert_eq!(song.lines.len(), 2);
+        assert_eq!(
+            song.lines[0].id, survivor_id,
+            "the second line object survives"
+        );
+        assert_eq!(song.lines[0].chords, vec![Chord::new(0, "G")]);
+    }
+
+    #[test]
     fn replacing_a_line_keeps_the_next_lines_chords() {
         let root = TempRoot::new("sheet-line80-keep-next");
         let mut rt = headless(&root, Some(two_chord_song()));
@@ -3012,7 +3144,7 @@ mod tests {
         // in their original order instead of collapsing to the last one.
         let mut song = three_chords_at_zero_song();
         let (old, _) = build_text(&song);
-        apply_text(&mut song, &old, "\nomega");
+        apply_text(&mut song, &old, "\nomega", None);
 
         assert_eq!(song.lines.len(), 2);
         assert_eq!(song.lines[0].lyrics, "");

@@ -3,8 +3,8 @@
 use time::{Duration, OffsetDateTime};
 
 use super::chords::{
-    byte_to_utf16_offset, normalize_chords, rebase_chords, utf16_to_byte_offset,
-    utf16_to_byte_offsets,
+    byte_to_utf16_offset, normalize_chords, rebase_chords, rebase_chords_anchored,
+    utf16_to_byte_offset, utf16_to_byte_offsets,
 };
 use super::document::{Chord, ENTIRE_SONG, Line, SCHEMA, SectionKind, SectionMark, Song, Take};
 use super::fixtures::{empty_song, long_song, small_song};
@@ -713,6 +713,34 @@ fn rebase_pure_deletion_clamp_avoids_an_occupied_spot() {
     assert_eq!(rebased, chords(&[(1, "L"), (2, "E")]));
     let rebased = rebase_chords("Hi 👋", "Hi ", &chords(&[(3, "C"), (7, "G")]));
     assert_eq!(rebased, chords(&[(2, "C"), (3, "G")]));
+}
+
+#[test]
+fn rebase_anchored_deletion_picks_the_caret_position_among_repeats() {
+    let marks = chords(&[(0, "A"), (1, "B"), (2, "C"), (3, "D")]);
+    // Backspace the 2nd 'a' (caret 1 afterwards): B's character is the deleted one, so
+    // B appends past the shifted C and D — not D teleported to the append slot as the
+    // unanchored diff (which attributes the deletion to the last 'a') would leave it.
+    assert_eq!(
+        rebase_chords_anchored("aaaa", "aaa", &marks, 1),
+        chords(&[(0, "A"), (1, "C"), (2, "D"), (3, "B")])
+    );
+    // Forward-delete the 1st 'a' (caret 0): A is displaced to the append slot.
+    assert_eq!(
+        rebase_chords_anchored("aaaa", "aaa", &marks, 0),
+        chords(&[(0, "B"), (1, "C"), (2, "D"), (3, "A")])
+    );
+    // Backspace the last 'a' (caret 3): the standard alignment already sits there.
+    assert_eq!(
+        rebase_chords_anchored("aaaa", "aaa", &marks, 3),
+        chords(&[(0, "A"), (1, "B"), (2, "C"), (3, "D")])
+    );
+    // Typing an 'a' after the 1st character (caret 2): the insertion inherits B's spot
+    // per the pure-insertion rule, C shifts right.
+    assert_eq!(
+        rebase_chords_anchored("aaa", "aaaa", &chords(&[(0, "A"), (1, "B"), (2, "C")]), 2),
+        chords(&[(0, "A"), (1, "B"), (3, "C")])
+    );
 }
 
 #[test]
