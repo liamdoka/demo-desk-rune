@@ -60,14 +60,6 @@ pub mod metrics {
     /// A press must travel this far before it becomes a chip drag.
     pub const DRAG_THRESHOLD: f32 = 3.0;
 
-    // Take flags in the sheet's trailing margin.
-    pub const TAKE_FLAG: (f32, f32) = (164.0, 38.0);
-    pub const TAKE_FLAG_TRAILING: f32 = 174.0;
-    pub const TAKE_FLAG_RADIUS: f32 = 4.0;
-    pub const TAKE_FLAG_ACCENT_W: f32 = 2.0;
-    /// Below this container width the flags are not drawn.
-    pub const TAKE_FLAG_MIN_W: f32 = 600.0;
-
     // Theme swatch scene layout (dev-only; no product surface uses these).
     pub const SWATCH_ROW_H: f32 = 24.0;
     pub const SWATCH_LABEL_W: f32 = 132.0;

@@ -128,6 +128,25 @@ fn scene_song(s: &mut AppState) -> Song {
         }
         let _ = std::fs::write(&path, b"scene audio");
     }
+    // Headless scenes have no `AppHandle` for the waveform loader, so seed every take's
+    // mini waveform from the review fixture instead (28 bars, rotated per take so rows
+    // differ). Scene data only: the pinned card keeps its own seeded preview, and the
+    // real loader stays authoritative in the app.
+    let peaks = crate::audio::waveform::downsample(&review_peaks(), 28);
+    for (index, take) in song.takes.iter().enumerate() {
+        let mut bars = peaks.clone();
+        if !bars.is_empty() {
+            let shift = index * 3 % bars.len();
+            bars.rotate_left(shift);
+        }
+        s.console.take_waveforms.insert(
+            take.id,
+            super::MiniWaveform {
+                take: take.id,
+                bars: std::sync::Arc::new(std::sync::OnceLock::from(bars)),
+            },
+        );
+    }
     s.library.songs = vec![crate::store::SongSummary {
         id: song.id,
         name: song.name.clone(),
@@ -175,6 +194,9 @@ pub fn scene_armed(s: &mut AppState) {
             bars: std::sync::Arc::new(std::sync::OnceLock::from(review_peaks())),
         });
     }
+    // The scene selects the Chorus in the sidebar, yet recording still defaults to the entire
+    // song: only an explicit picker choice in `record_target` anchors a take to a section.
+    s.console.record_target = None;
     s.console.capture = Capture::Armed;
     s.console.click = false;
 }
@@ -182,20 +204,11 @@ pub fn scene_armed(s: &mut AppState) {
 /// Scene `console-recording`: a live take with meter and waveform (fake backend, no disk).
 pub fn scene_recording(s: &mut AppState) {
     let song = scene_song(s);
-    let section = song
-        .sections()
-        .first()
-        .map(|section| section.id)
-        .unwrap_or_default();
-    let title = song
-        .sections()
-        .first()
-        .map(|section| section.title.to_string())
-        .unwrap_or_default();
+    // The default recording is song-wide: no section anchor, `Entire song` snapshot.
     let plan = TakePlan {
         song: song.id,
-        section,
-        section_title: title,
+        section: None,
+        section_title: crate::domain::ENTIRE_SONG.to_string(),
         number: next_take_number(&song),
         file: take_file(next_take_number(&song), "2026-12-08T16-30-00"),
         created_at: "2026-12-08T16:30:00Z".to_string(),
@@ -204,7 +217,7 @@ pub fn scene_recording(s: &mut AppState) {
         attempt: 1,
         started: 0.0,
         take_number: plan.number,
-        target: section,
+        target: None,
         plan,
     };
     s.console.elapsed_text.set("0:42");
@@ -251,10 +264,17 @@ pub fn scene_error_mic(s: &mut AppState) {
 /// Scene `error-missing-file`: a take row whose audio is gone (Playback::missing badges it).
 pub fn scene_error_missing(s: &mut AppState) {
     let mut song = scene_song(s);
+    let mut missing = None;
     if let Some(take) = song.takes.first_mut() {
         take.file = "Takes/Take_1_missing.m4a".to_string();
+        missing = Some(take.id);
     }
     s.doc.song = Some(song);
+    // A missing file decodes to no bars in the app, so drop its seeded mini waveform and
+    // let the row draw the faint baseline; its sibling keeps real bars.
+    if let Some(id) = missing {
+        s.console.take_waveforms.remove(&id);
+    }
     s.console.capture = Capture::Armed;
 }
 

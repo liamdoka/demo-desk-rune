@@ -131,6 +131,17 @@ fn escape(s: &mut AppState, tx: &mut Tx) {
         crate::ui::settings::done(s, tx);
         return;
     }
+    // Take Info comes before the other console popovers: it is the topmost editor, and
+    // its staged edits are discarded (never saved) by this close. Focus returns to the
+    // take's row, the anchor the popover was opened from.
+    if s.console.take_info.is_some() {
+        let take = s.console.take_info.as_ref().map(|info| info.take);
+        crate::ui::console::close_take_info(s);
+        if let Some(take) = take {
+            tx.focus(format!("take-{take}"), false);
+        }
+        return;
+    }
     if s.console.input_open {
         s.console.input_open = false;
         return;
@@ -585,6 +596,37 @@ mod tests {
         );
     }
 
+    /// Take Info is the topmost console editor: one Esc discards it (focus back on the
+    /// take's row) before the Input & Mix / Metronome popovers underneath are touched.
+    #[test]
+    fn esc_closes_take_info_before_the_other_console_popovers() {
+        let root = TempRoot::new("keys-esc-take-info");
+        let mut rt = runtime(song_state(&root));
+        let take = rt.state.doc.song.as_ref().expect("fixture").takes[0].id;
+        rt.update(|s, _| {
+            crate::ui::console::open_take_info(s, take);
+            s.console.input_open = true;
+            s.console.metronome_open = true;
+        });
+        rt.frame(0.0);
+        assert!(rt.state.console.take_info.is_some(), "the editor is open");
+
+        rt.key(escape());
+        rt.frame(0.0);
+
+        assert!(rt.state.console.take_info.is_none(), "Esc closed Take Info");
+        assert!(rt.state.console.input_open, "Input & Mix is untouched");
+        assert!(rt.state.console.metronome_open, "Metronome is untouched");
+        // Focus returns into the row (its menu button here: the play key is disabled
+        // for the fixture's missing file, so the anchor return lands on the next
+        // enabled control in the row).
+        let focused = rt.presented_focus_key();
+        assert!(
+            matches!(focused, Some(key) if key == format!("take-{take}") || key == format!("take-menu-{take}")),
+            "focus returns to the row/menu, got {focused:?}"
+        );
+    }
+
     #[test]
     fn esc_closes_the_library_row_menu() {
         let root = TempRoot::new("keys-esc-library-menu");
@@ -756,6 +798,33 @@ mod settings_screen_keys {
             rt.state.screen,
             Screen::Workspace,
             "Settings' Done runs before the workspace-only branches"
+        );
+    }
+
+    /// Take Info anchors to a workspace row, so opening Settings clears it (like the
+    /// other workspace transients) and the first Esc there is still Done.
+    #[test]
+    fn settings_clears_an_open_take_info_editor() {
+        let root = TempRoot::new("keys-settings-take-info");
+        let mut rt = runtime(song_state(&root));
+        let take = rt.state.doc.song.as_ref().expect("fixture").takes[0].id;
+        rt.update(|s, _| crate::ui::console::open_take_info(s, take));
+        rt.frame(0.0);
+        assert!(rt.state.console.take_info.is_some(), "the editor is open");
+
+        fire(&mut rt, "Settings…");
+        assert_eq!(rt.state.screen, Screen::Settings);
+        assert!(
+            rt.state.console.take_info.is_none(),
+            "Settings clears the editor on open"
+        );
+
+        rt.key(escape());
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.screen,
+            Screen::Workspace,
+            "the first Esc is Done, not an invisible editor close"
         );
     }
 

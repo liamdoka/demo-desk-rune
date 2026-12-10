@@ -144,6 +144,7 @@ pub fn small_song() -> Song {
                 duration: 184.2,
                 trim_start: 0.0,
                 trim_end: 0.0,
+                tags: Vec::new(),
             },
             Take {
                 id: take_two,
@@ -155,6 +156,7 @@ pub fn small_song() -> Song {
                 duration: 192.0,
                 trim_start: 3.5,
                 trim_end: 180.0,
+                tags: vec!["solo".to_string()],
             },
         ],
     }

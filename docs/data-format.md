@@ -79,7 +79,8 @@ A file whose `id` does not match its folder name is reported as corrupt and left
       "file": "Takes/Take_1_2026-11-30T12-20-00.m4a",
       "duration": 184.2,
       "trim_start": 2.5,
-      "trim_end": 180.0
+      "trim_end": 180.0,
+      "tags": ["solo"]
     }
   ]
 }
@@ -99,11 +100,12 @@ A file whose `id` does not match its folder name is reported as corrupt and left
 | `lines[]` | Flat lyric paragraphs in document order (schema v2). At least one line, and the first line always carries a section mark (`Verse 1` is synthesized when a document has none). Empty strings are **real lines**; an empty section is a marked empty line. Schema v1 documents (`sections[]` containers) convert to this shape in memory on read and are never rewritten by a read. |
 | `lines[].section` | Optional section mark, present on exactly the line that starts a section: `{id, kind, title}`. `kind` is `Intro`, `Verse`, `Pre-Chorus` (aliases accepted), `Chorus`, `Bridge`, `Outro`, `Custom`. A section runs from its marked line to the line before the next mark. |
 | `lines[].chords[]` | Chord anchors. `at` is a **UTF-8 byte offset** into `lines[].lyrics`, clamped to the line; multiple distinct chords may share one offset (kept in order), and only exact duplicates (`at` plus case-insensitive `name`) are normalized away. |
-| `takes[]` | Recording versions. `section` is nullable: deleting a section drops the anchor but keeps `section_snapshot`, so the display name survives. |
+| `takes[]` | Recording versions. `section` is nullable: a `null` section means the take covers the **entire song** (`section_snapshot` is `"Entire song"`). Deleting a section also drops the anchor to `null` but keeps the old `section_snapshot`, so the display name survives. |
 | `takes[].number` | Song-wide order, `max + 1`; gaps are never reused. |
 | `takes[].file` | Path **relative to the song folder** (`Takes/…`). Store it verbatim; never recompute it. |
 | `takes[].duration` | Measured from the finished audio file, not the wall clock. |
 | `takes[].trim_start`, `trim_end` | Absolute seconds in the file. `trim_end <= 0` means "to the end". A version shares the file with its source. |
+| `takes[].tags` | Free-form labels, normalized on write: trimmed, one leading `#` stripped, lowercased, de-duplicated case-insensitively, at most 12 tags of at most 24 characters. Missing in older documents, which read as `[]`. |
 
 Document writes are atomic: temp file in the same folder → `flush` → `sync_all` → rename → directory
 `sync`. A crash therefore leaves either the old document or the new one, never a half-written JSON

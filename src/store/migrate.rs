@@ -440,6 +440,7 @@ fn convert_take(legacy: LegacyTake, store: &Path) -> Result<Take, StoreError> {
         duration: legacy.duration.unwrap_or(0.0),
         trim_start: legacy.trim_start.unwrap_or(0.0),
         trim_end: legacy.trim_end.unwrap_or(0.0),
+        tags: Vec::new(),
     })
 }
 

@@ -22,8 +22,10 @@ use crate::domain::{SectionId, SongId, TakeId};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TakePlan {
     pub song: SongId,
-    pub section: SectionId,
-    /// The section title copied onto the take (`section_snapshot`).
+    /// The section the take is anchored to, or `None` for an entire-song take.
+    pub section: Option<SectionId>,
+    /// The section title copied onto the take (`section_snapshot`): the section's title, or
+    /// `ENTIRE_SONG` for an entire-song take.
     pub section_title: String,
     /// Song-wide take number (`max + 1`).
     pub number: u16,
@@ -108,7 +110,8 @@ pub enum Capture {
         /// `elapsed()` wins whenever it is available.
         started: f64,
         take_number: u16,
-        target: SectionId,
+        /// The plan's section anchor: `None` records the entire song.
+        target: Option<SectionId>,
         plan: TakePlan,
     },
     Finishing {
@@ -574,11 +577,11 @@ impl Capture {
             attempt: 1,
             started: 0.0,
             take_number: 1,
-            target: crate::domain::SectionId::nil(),
+            target: None,
             plan: TakePlan {
                 song: crate::domain::SongId::nil(),
-                section: crate::domain::SectionId::nil(),
-                section_title: "Verse 1".into(),
+                section: None,
+                section_title: crate::domain::ENTIRE_SONG.into(),
                 number: 1,
                 file: "Takes/test.m4a".into(),
                 created_at: "2026-01-01T00:00:00Z".into(),

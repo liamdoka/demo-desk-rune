@@ -12,7 +12,7 @@ future change can be compared like for like.
 | 1 MB paste (first painted frame) | **2.1 s** | one-off | **over** — see below |
 | Cold start, 50-song sidebar, first frame | **27 ms** | < 1 s | pass |
 | Idle `poll` | `false`, `wake_deadline() == None` | must be false | pass |
-| Scene suite, `RUNE_COMMIT_BUDGET_MS=8` | 20 warnings / 19 scenes (registry now 33) | review | see below |
+| Scene suite, `RUNE_COMMIT_BUDGET_MS=8` | 20 warnings / 19 scenes (registry now 34) | review | see below |
 
 ## What each test does
 

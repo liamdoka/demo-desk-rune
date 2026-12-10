@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rune::{El, Env, Live, MicPermission, Runtime};
+use rune::{El, Env, Key, KeyEvent, Live, MicPermission, Mods, Runtime};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -31,7 +31,7 @@ use crate::testsupport::TempRoot;
 fn plan() -> TakePlan {
     TakePlan {
         song: Uuid::nil(),
-        section: Uuid::from_u128(7),
+        section: Some(Uuid::from_u128(7)),
         section_title: "Chorus".to_string(),
         number: 3,
         file: "Takes/Take_3_2026-12-08T10-00-00.m4a".to_string(),
@@ -660,12 +660,465 @@ fn quick_capture_records_into_the_section_picked_in_its_menu() {
     rt.frame(0.0);
     rt.click(&format!("record-destination-{target}"));
     rt.frame(0.0);
-    assert!(matches!(rt.state.selection, Selection::Section { section, .. } if section == target));
+    // The picker stores its choice in `record_target` only: the sidebar/sheet selection is
+    // untouched, and the plan anchors to the section the user explicitly picked.
+    assert_eq!(rt.state.console.record_target, Some(target));
+    assert!(
+        matches!(rt.state.selection, Selection::Song(id) if id == rt.state.doc.song.as_ref().expect("song").id),
+        "picking a record destination must not change the selection"
+    );
     rt.click("record-key");
     rt.frame(0.0);
     assert!(
-        matches!(&rt.state.console.capture, Capture::Recording { plan, .. } if plan.section == target)
+        matches!(&rt.state.console.capture, Capture::Recording { plan, .. } if plan.section == Some(target))
     );
+}
+
+#[test]
+fn recording_defaults_to_entire_song_without_a_picker_choice() {
+    let root = TempRoot::new("record-entire-default");
+    let mut state = app_with(song_in(&root), &root);
+    assert_eq!(state.console.record_target, None);
+    assert_eq!(Console::default().record_target, None);
+    let (backend, _shared) =
+        TestBackend::new(root.path().join("take.part"), root.path().join("take.m4a"));
+    state.audio.capture.set_backend(Box::new(backend));
+
+    assert!(start_recording(&mut state));
+    assert!(
+        matches!(
+            &state.console.capture,
+            Capture::Recording { plan, target: None, .. }
+                if plan.section.is_none()
+                    && plan.section_title == crate::domain::ENTIRE_SONG
+        ),
+        "a fresh console records the entire song, got {:?}",
+        state.console.capture
+    );
+
+    // The finished row stores the `None` anchor and the Entire song snapshot.
+    assert!(stop_recording(&mut state));
+    let song = state.doc.song.as_ref().expect("song");
+    let take = song.takes.last().expect("inserted take");
+    assert_eq!(take.section, None);
+    assert_eq!(take.section_snapshot, crate::domain::ENTIRE_SONG);
+    assert!(take.tags.is_empty());
+}
+
+#[test]
+fn a_selected_sidebar_section_still_records_entire_song_by_default() {
+    let root = TempRoot::new("record-entire-selection");
+    let mut state = app_with(song_in(&root), &root);
+    let (song_id, section) = {
+        let song = state.doc.song.as_ref().expect("song");
+        (song.id, song.sections()[2].id)
+    };
+    state.selection = Selection::Section {
+        song: song_id,
+        section,
+    };
+    let (backend, _shared) =
+        TestBackend::new(root.path().join("take.part"), root.path().join("take.m4a"));
+    state.audio.capture.set_backend(Box::new(backend));
+
+    assert!(start_recording(&mut state));
+    assert!(
+        matches!(
+            &state.console.capture,
+            Capture::Recording { plan, target: None, .. }
+                if plan.section.is_none()
+                    && plan.section_title == crate::domain::ENTIRE_SONG
+        ),
+        "the sidebar selection must not become the record destination"
+    );
+    // And the armed scene, which selects the Chorus, keeps the same default.
+    let mut scene = AppState::default();
+    scene_armed(&mut scene);
+    assert!(matches!(scene.selection, Selection::Section { .. }));
+    assert_eq!(scene.console.record_target, None);
+}
+
+#[test]
+fn picker_can_choose_a_section_then_entire_song_again() {
+    let root = TempRoot::new("picker-entire-again");
+    let song = song_in(&root);
+    let target = song.sections()[1].id;
+    let mut state = app_with(song, &root);
+    let (backend, _shared) =
+        TestBackend::new(root.path().join("take.part"), root.path().join("take.m4a"));
+    state.audio.capture.set_backend(Box::new(backend));
+    let selection_before = state.selection;
+    let mut rt = render(state);
+
+    rt.click("record-destination-trigger");
+    rt.frame(0.0);
+    rt.click(&format!("record-destination-{target}"));
+    rt.frame(0.0);
+    assert_eq!(rt.state.console.record_target, Some(target));
+    assert_eq!(rt.state.selection, selection_before);
+
+    rt.click("record-destination-trigger");
+    rt.frame(0.0);
+    rt.click("record-destination-entire-song");
+    rt.frame(0.0);
+    assert_eq!(rt.state.console.record_target, None);
+    assert_eq!(rt.state.selection, selection_before);
+
+    rt.click("record-key");
+    rt.frame(0.0);
+    assert!(
+        matches!(
+            &rt.state.console.capture,
+            Capture::Recording { plan, target: None, .. }
+                if plan.section.is_none()
+                    && plan.section_title == crate::domain::ENTIRE_SONG
+        ),
+        "choosing Entire song again records song-wide"
+    );
+}
+
+#[test]
+fn assign_take_section_and_tags_change_the_row_and_queue_a_save() {
+    let root = TempRoot::new("assign-take-metadata");
+    let mut state = app_with(song_in(&root), &root);
+    let (take_id, verse) = {
+        let song = state.doc.song.as_ref().expect("song");
+        (song.takes[0].id, song.sections()[0].id)
+    };
+    assert!(!state.console.pending_save);
+
+    // Section: re-anchor to the Verse, then back to the entire song.
+    assert!(assign_take_section(&mut state, take_id, Some(verse)));
+    assert!(state.console.pending_save);
+    {
+        let take = &state.doc.song.as_ref().expect("song").takes[0];
+        assert_eq!(take.section, Some(verse));
+        assert_eq!(take.section_snapshot, "Verse 1");
+    }
+    state.console.pending_save = false;
+    assert!(
+        !assign_take_section(&mut state, take_id, Some(verse)),
+        "re-assigning the current anchor changes nothing"
+    );
+    assert!(!state.console.pending_save);
+
+    assert!(assign_take_section(&mut state, take_id, None));
+    assert!(state.console.pending_save);
+    {
+        let take = &state.doc.song.as_ref().expect("song").takes[0];
+        assert_eq!(take.section, None);
+        assert_eq!(take.section_snapshot, crate::domain::ENTIRE_SONG);
+    }
+    state.console.pending_save = false;
+    assert!(!assign_take_section(
+        &mut state,
+        take_id,
+        Some(Uuid::from_u128(999))
+    ));
+    assert!(!assign_take_section(&mut state, Uuid::from_u128(999), None));
+    assert!(!state.console.pending_save);
+
+    // Tags: stored normalized, and only an actual change queues a save.
+    assert!(assign_take_tags(
+        &mut state,
+        take_id,
+        vec![
+            " #Solo ".to_string(),
+            "LIVE".to_string(),
+            "solo".to_string(),
+            String::new(),
+        ]
+    ));
+    assert!(state.console.pending_save);
+    assert_eq!(
+        state.doc.song.as_ref().expect("song").takes[0].tags,
+        vec!["solo".to_string(), "live".to_string()]
+    );
+    state.console.pending_save = false;
+    assert!(!assign_take_tags(
+        &mut state,
+        take_id,
+        vec!["solo".to_string(), "Live".to_string()]
+    ));
+    assert!(!state.console.pending_save);
+    assert!(!assign_take_tags(
+        &mut state,
+        Uuid::from_u128(999),
+        vec!["x".to_string()]
+    ));
+    assert!(!state.console.pending_save);
+}
+
+#[test]
+fn take_info_opens_from_the_row_menu_in_the_root_layer() {
+    let root = TempRoot::new("take-info-open");
+    let state = app_with(song_in(&root), &root);
+    let (first, pinned) = take_ids(&state);
+    let mut rt = shell_render(state);
+
+    // The fixture's pinned take already carries `#solo`, shown on its card's row.
+    let pinned_tag = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some(format!("take-tag-{pinned}-solo").as_str()))
+        .expect("the pinned take row shows its stored tag");
+    assert!(
+        pinned_tag.path.contains("pinned-take-card"),
+        "the tag chip is in the pinned card: {}",
+        pinned_tag.path
+    );
+
+    rt.click(&format!("take-menu-{first}"));
+    rt.frame(0.0);
+    rt.click(&format!("take-info-{first}"));
+    rt.frame(0.0);
+
+    assert!(rt.state.console.menu_take.is_none(), "the row menu closed");
+    assert!(rt.state.console.take_context.is_none());
+    let (take, section, tags_text) = {
+        let info = rt
+            .state
+            .console
+            .take_info
+            .as_ref()
+            .expect("the editor is open");
+        (info.take, info.section, info.tags.text.clone())
+    };
+    assert_eq!(take, first);
+    assert_eq!(
+        section,
+        rt.state.doc.song.as_ref().expect("song").takes[0].section,
+        "the staged section starts as the take's stored anchor"
+    );
+    assert_eq!(tags_text, "", "the first fixture take has no tags to seed");
+
+    for key in [
+        "take-info-popover-content",
+        "take-info-body",
+        "take-info-section",
+        "take-info-tags",
+        "take-info-cancel",
+        "take-info-save",
+    ] {
+        assert!(rt.find(key).is_some(), "take info misses {key}");
+    }
+    let popover = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("take-info-popover-content"))
+        .expect("the take-info popover is mounted");
+    assert!(
+        !popover.path.split('/').any(|segment| segment == "console"),
+        "the popover is not a console descendant: {}",
+        popover.path
+    );
+}
+
+#[test]
+fn take_info_save_stores_normalised_tags_and_queues_a_save() {
+    let root = TempRoot::new("take-info-tags-save");
+    let state = app_with(song_in(&root), &root);
+    let (first, _) = take_ids(&state);
+    let mut rt = shell_render(state);
+
+    rt.update(|s, _| open_take_info(s, first));
+    rt.frame(0.0);
+    rt.update(|s, _| {
+        if let Some(info) = s.console.take_info.as_mut() {
+            info.tags.text = "#Vocals, solo #vocals".to_string();
+        }
+    });
+    rt.frame(0.0);
+
+    // The preview normalises live, before anything is saved.
+    assert!(rt.find("take-info-tag-vocals").is_some(), "preview #vocals");
+    assert!(rt.find("take-info-tag-solo").is_some(), "preview #solo");
+    assert!(
+        rt.state.doc.song.as_ref().expect("song").takes[0]
+            .tags
+            .is_empty(),
+        "nothing is stored yet"
+    );
+
+    rt.click("take-info-save");
+    rt.frame(0.0);
+
+    assert!(
+        rt.state.console.take_info.is_none(),
+        "save closes the editor"
+    );
+    assert_eq!(
+        rt.state.doc.song.as_ref().expect("song").takes[0].tags,
+        vec!["vocals".to_string(), "solo".to_string()]
+    );
+    assert!(rt.find(&format!("take-tag-{first}-vocals")).is_some());
+    assert!(rt.find(&format!("take-tag-{first}-solo")).is_some());
+    assert!(
+        matches!(
+            rt.state.save,
+            crate::ui::save::SaveMachine::Dirty { attempt: 1, .. }
+        ),
+        "the save is queued: {:?}",
+        rt.state.save
+    );
+}
+
+#[test]
+fn take_info_stages_a_section_until_save_and_can_return_to_entire_song() {
+    let root = TempRoot::new("take-info-section-save");
+    let state = app_with(song_in(&root), &root);
+    let (first, _) = take_ids(&state);
+    let verse = state.doc.song.as_ref().expect("song").sections()[0].id;
+    let mut rt = shell_render(state);
+
+    rt.update(|s, _| open_take_info(s, first));
+    rt.frame(0.0);
+    assert_eq!(take_info_section_title(&rt.state), "Chorus");
+
+    rt.click("take-info-section");
+    rt.frame(0.0);
+    assert!(rt.find("take-info-section-entire").is_some());
+    assert!(
+        rt.find(&format!("take-info-section-{verse}")).is_some(),
+        "every song section is offered"
+    );
+
+    rt.click(&format!("take-info-section-{verse}"));
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state.console.take_info.as_ref().expect("open").section,
+        Some(verse),
+        "the pick is staged"
+    );
+    assert!(
+        !rt.state
+            .console
+            .take_info
+            .as_ref()
+            .expect("open")
+            .section_open
+    );
+    assert_eq!(take_info_section_title(&rt.state), "Verse 1");
+    assert!(rt.find(&format!("take-info-section-{verse}")).is_none());
+    {
+        let take = &rt.state.doc.song.as_ref().expect("song").takes[0];
+        assert_ne!(take.section, Some(verse), "not saved yet");
+        assert_eq!(take.section_snapshot, "Chorus");
+    }
+
+    rt.click("take-info-save");
+    rt.frame(0.0);
+    {
+        let take = &rt.state.doc.song.as_ref().expect("song").takes[0];
+        assert_eq!(take.section, Some(verse));
+        assert_eq!(take.section_snapshot, "Verse 1");
+    }
+
+    // Reopen (staged from the stored anchor) and go back to Entire song.
+    rt.update(|s, _| open_take_info(s, first));
+    rt.frame(0.0);
+    assert_eq!(take_info_section_title(&rt.state), "Verse 1");
+    rt.click("take-info-section");
+    rt.frame(0.0);
+    rt.click("take-info-section-entire");
+    rt.frame(0.0);
+    assert_eq!(
+        take_info_section_title(&rt.state),
+        crate::domain::ENTIRE_SONG
+    );
+    rt.click("take-info-save");
+    rt.frame(0.0);
+    let take = &rt.state.doc.song.as_ref().expect("song").takes[0];
+    assert_eq!(take.section, None);
+    assert_eq!(take.section_snapshot, crate::domain::ENTIRE_SONG);
+}
+
+#[test]
+fn take_info_cancel_and_escape_discard_staged_edits() {
+    let root = TempRoot::new("take-info-discard");
+    let state = app_with(song_in(&root), &root);
+    let (first, _) = take_ids(&state);
+    let (section, tags) = {
+        let take = &state.doc.song.as_ref().expect("song").takes[0];
+        (take.section, take.tags.clone())
+    };
+    let mut rt = shell_render(state);
+
+    // Cancel discards both the tags text and the staged section.
+    rt.update(|s, _| open_take_info(s, first));
+    rt.frame(0.0);
+    rt.update(|s, _| {
+        if let Some(info) = s.console.take_info.as_mut() {
+            info.tags.text = "junk".to_string();
+            info.section = None;
+        }
+    });
+    rt.frame(0.0);
+    rt.click("take-info-cancel");
+    rt.frame(0.0);
+    assert!(rt.state.console.take_info.is_none(), "cancel closes");
+    {
+        let take = &rt.state.doc.song.as_ref().expect("song").takes[0];
+        assert_eq!(take.section, section);
+        assert_eq!(take.tags, tags);
+    }
+
+    // Escape discards too, and returns focus to the take's row.
+    rt.update(|s, _| open_take_info(s, first));
+    rt.frame(0.0);
+    rt.update(|s, _| {
+        if let Some(info) = s.console.take_info.as_mut() {
+            info.tags.text = "junk".to_string();
+        }
+    });
+    rt.frame(0.0);
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    rt.frame(0.0);
+    assert!(rt.state.console.take_info.is_none(), "Escape closes");
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    // Focus returns into the row: the kit's anchor return lands on the row's first
+    // enabled control (the play key is disabled for the fixture's missing file, so
+    // the ellipsis menu button takes it).
+    let focused = rt.presented_focus_key();
+    assert!(
+        matches!(focused, Some(key) if key == format!("take-{first}") || key == format!("take-menu-{first}")),
+        "focus returns to the row/menu, got {focused:?}"
+    );
+    {
+        let take = &rt.state.doc.song.as_ref().expect("song").takes[0];
+        assert_eq!(take.section, section);
+        assert_eq!(take.tags, tags);
+    }
+}
+
+#[test]
+fn take_row_shows_at_most_four_tags_then_a_plus_count() {
+    let root = TempRoot::new("take-row-tags-overflow");
+    let mut state = app_with(song_in(&root), &root);
+    let id = state.doc.song.as_ref().expect("song").takes[0].id;
+    state.doc.song.as_mut().expect("song").takes[0].tags =
+        (1..=6).map(|n| format!("tag{n}")).collect();
+
+    let rt = render(state);
+    for n in 1..=4 {
+        assert!(
+            rt.find(&format!("take-tag-{id}-tag{n}")).is_some(),
+            "tag{n} chip is shown"
+        );
+    }
+    assert!(rt.find(&format!("take-tag-{id}-tag5")).is_none());
+    assert!(rt.find(&format!("take-tag-{id}-more")).is_some());
+    let texts: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter_map(|element| element.text)
+        .collect();
+    assert!(texts.iter().any(|text| text == "+2"), "{texts:?}");
 }
 
 #[test]
@@ -679,7 +1132,7 @@ fn pinned_take_sits_above_the_armed_record_controls() {
         .presented("pinned-take-card")
         .expect("the pinned take card is mounted");
     let card_bottom = card_y + card_h;
-    for key in ["console-armed", "record-destination-trigger", "record-key"] {
+    for key in ["record-destination-trigger", "record-key"] {
         let ([_, y, _, _], _) = rt
             .presented(key)
             .unwrap_or_else(|| panic!("{key} is mounted in the armed console"));
@@ -687,6 +1140,154 @@ fn pinned_take_sits_above_the_armed_record_controls() {
             y > card_bottom,
             "{key} starts at {y}, below the pinned take card ending at {card_bottom}"
         );
+    }
+}
+
+#[test]
+fn record_controls_live_in_the_console_footer() {
+    let root = TempRoot::new("footer-record-controls");
+
+    let mut armed = AppState::default();
+    armed.console.store = Some(Store::with_root(root.path()));
+    scene_armed(&mut armed);
+
+    let mut failed = app_with(song_in(&root), &root);
+    failed.console.capture = Capture::Failed {
+        error: AppError {
+            kind: ErrorKind::MicDenied,
+            detail: String::new(),
+        },
+        interrupted: false,
+    };
+
+    let mut recording = AppState::default();
+    recording.console.store = Some(Store::with_root(root.path()));
+    scene_recording(&mut recording);
+
+    let mut review = AppState::default();
+    review.console.store = Some(Store::with_root(root.path()));
+    scene_review(&mut review);
+
+    // (scene, state, the record destination is shown only while Armed/Failed)
+    let cases = [
+        ("armed", armed, true),
+        ("failed", failed, true),
+        ("recording", recording, false),
+        ("review", review, false),
+    ];
+    for (scene, state, expect_destination) in cases {
+        let rt = render(state);
+        let in_footer = |key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .is_some_and(|element| {
+                    element
+                        .path
+                        .split('/')
+                        .any(|segment| segment == "console-footer")
+                })
+        };
+
+        // The footer owns the only record key in every scene.
+        let record_keys: Vec<_> = rt
+            .elements()
+            .into_iter()
+            .filter(|element| element.key.as_deref() == Some("record-key"))
+            .collect();
+        assert_eq!(
+            record_keys.len(),
+            1,
+            "{scene} mounts exactly one record key"
+        );
+        assert!(
+            in_footer("record-key"),
+            "{scene} record key is a console-footer descendant: {}",
+            record_keys[0].path
+        );
+        assert!(in_footer("console-footer"), "{scene} footer is mounted");
+
+        // The footer still carries the Input & Mix and Metronome chips.
+        for key in ["console-input", "console-metronome"] {
+            assert!(in_footer(key), "{scene} {key} is in the console footer");
+        }
+
+        let ([_, record_y, _, record_h], _) = rt
+            .presented("record-key")
+            .unwrap_or_else(|| panic!("{scene} record key is mounted"));
+        let record_bottom = record_y + record_h;
+
+        // Below the take list (and the pinned card, when one is shown).
+        let ([_, list_y, _, list_h], _) = rt
+            .presented("take-list")
+            .unwrap_or_else(|| panic!("{scene} take list is mounted"));
+        assert!(
+            record_y > list_y + list_h,
+            "{scene} record key at {record_y} sits below the take list ending at {}",
+            list_y + list_h
+        );
+        if let Some(([_, pinned_y, _, pinned_h], _)) = rt.presented("pinned-take-card") {
+            assert!(
+                record_y > pinned_y + pinned_h,
+                "{scene} record key sits below the pinned take card"
+            );
+        }
+
+        // Above the chip row.
+        for key in ["console-input", "console-metronome"] {
+            let ([_, chip_y, _, _], _) = rt
+                .presented(key)
+                .unwrap_or_else(|| panic!("{scene} {key} is mounted"));
+            assert!(
+                record_bottom <= chip_y + 1.0,
+                "{scene} record key ({record_y}..{record_bottom}) sits above {key} at {chip_y}"
+            );
+        }
+
+        // The destination rides in the footer (Armed/Failed only), above the record key.
+        if expect_destination {
+            assert!(
+                in_footer("record-destination-trigger"),
+                "{scene} record destination is a console-footer descendant"
+            );
+            let key_el = rt
+                .elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some("record-destination-trigger"))
+                .expect("the record destination is mounted");
+            assert!(
+                key_el
+                    .path
+                    .split('/')
+                    .any(|segment| segment == "console-footer"),
+                "{scene} destination path is under the footer: {}",
+                key_el.path
+            );
+            let ([_, dest_y, _, dest_h], _) = rt
+                .presented("record-destination-trigger")
+                .expect("the record destination is presented");
+            assert!(
+                dest_y > list_y + list_h,
+                "{scene} destination at {dest_y} sits below the take list"
+            );
+            assert!(
+                dest_y + dest_h <= record_y + 1.0,
+                "{scene} destination ({}..{}) sits above the record key at {record_y}",
+                dest_y,
+                dest_y + dest_h
+            );
+            if let Some(([_, pinned_y, _, pinned_h], _)) = rt.presented("pinned-take-card") {
+                assert!(
+                    dest_y > pinned_y + pinned_h,
+                    "{scene} destination sits below the pinned take card"
+                );
+            }
+        } else {
+            assert!(
+                rt.find("record-destination-trigger").is_none(),
+                "{scene} shows no record destination outside Armed/Failed"
+            );
+        }
     }
 }
 
@@ -756,7 +1357,9 @@ fn real_record_key_paints_finishing_while_finalization_is_blocked() {
         );
 
         if cancel {
-            rt.click("record-cancel");
+            // The footer's record key reads "Cancel recording" while Finishing; it is
+            // the one cancel path now that the busy card carries no key of its own.
+            rt.click("record-key");
             assert_eq!(rt.state.console.capture, Capture::Armed);
             // Retrying before the same backend is back must not reuse the output path.
             rt.click("record-key");
@@ -1510,6 +2113,15 @@ fn scene_recording_shows_the_live_clock_and_meter() {
     let rt = render(state);
     assert!(rt.find("level-meter-fill").is_some());
     assert!(rt.find("live-waveform").is_some());
+    let texts: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter_map(|element| element.text)
+        .collect();
+    assert!(
+        texts.iter().any(|text| text == crate::domain::ENTIRE_SONG),
+        "an entire-song recording is tagged Entire song, not Verse/Untitled: {texts:?}"
+    );
 }
 
 #[test]

@@ -29,7 +29,7 @@ use rune::{LiveText, MicPermission, PointerPress, TextEdit};
 
 use crate::app::{AppError, AppState, ErrorKind};
 use crate::audio::capture::{CaptureConfig, ChannelMode, InputDevice};
-use crate::domain::{SongId, Take, TakeId, format_timestamp};
+use crate::domain::{SectionId, SongId, Take, TakeId, format_timestamp};
 use crate::store::{Prefs, Store, StoreError};
 
 use actions::start_click;
@@ -43,6 +43,17 @@ pub use view::view;
 pub struct TakeContext {
     pub take: TakeId,
     pub point: PointerPress,
+}
+
+/// The take-info editor's staged state: nothing here reaches the document until Save.
+pub struct TakeInfo {
+    pub take: TakeId,
+    /// The tags field, initialised as `#tag` joined by spaces (e.g. `#vocals #solo`).
+    pub tags: TextEdit,
+    /// The staged section choice; `None` is "Entire song".
+    pub section: Option<SectionId>,
+    /// Whether the section picker's menu is open.
+    pub section_open: bool,
 }
 
 /// The take row's context menu, for the shell's root overlay layer.
@@ -83,6 +94,12 @@ pub struct Console {
     pub(super) auditioned_take: Option<TakeId>,
     /// The pinned take's waveform preview, decoded off the UI thread.
     pinned_waveform: Option<PinnedWaveform>,
+    /// Per-take mini waveforms for the non-pinned rows, decoded off the UI thread.
+    take_waveforms: std::collections::HashMap<TakeId, MiniWaveform>,
+    /// The user's explicit pre-record destination: a section, or `None` for the entire song.
+    /// This is only ever what the record-destination picker stored — never the sidebar
+    /// selection, and never a fallback to the first section.
+    pub record_target: Option<crate::domain::SectionId>,
     record_target_open: bool,
     /// Metronome switch. The click is a user preference, so it survives a take.
     pub click: bool,
@@ -112,6 +129,12 @@ pub struct Console {
     /// The take row whose right-click menu is open (never the ellipsis popover: that one is
     /// anchored to its button, this one to the pointer).
     pub take_context: Option<TakeContext>,
+    /// The take-info editor, open for one take; its edits are staged until Save.
+    pub take_info: Option<TakeInfo>,
+    /// Binding fallback for the tags field if it ever edits while the editor is closed
+    /// (it only mounts while open, so this is unreachable in practice, like the chord
+    /// editor's scratch field).
+    take_info_scratch: TextEdit,
     /// The trim edge the current canvas drag follows.
     pub trim_handle: TrimHandle,
     /// Fences a worker-decoded review's peaks against a newer row click.
@@ -141,6 +164,8 @@ impl Default for Console {
             selected_take: None,
             auditioned_take: None,
             pinned_waveform: None,
+            take_waveforms: std::collections::HashMap::new(),
+            record_target: None,
             record_target_open: false,
             click: false,
             channels: ChannelMode::default(),
@@ -154,6 +179,8 @@ impl Default for Console {
             pending_delete_take: None,
             delete_in_flight: false,
             take_context: None,
+            take_info: None,
+            take_info_scratch: TextEdit::default(),
             trim_handle: TrimHandle::Start,
             review_attempt: 0,
             elapsed_text: LiveText::new("0:00"),
@@ -197,10 +224,38 @@ impl Console {
     pub fn reviewing(&self) -> Option<&Review> {
         self.capture.review()
     }
+
+    /// The cached mini-waveform bars for one take row, when they have landed.
+    pub(super) fn mini_waveform_bars(&self, take: TakeId) -> Option<Vec<f32>> {
+        self.take_waveforms
+            .get(&take)
+            .filter(|waveform| waveform.take == take)
+            .and_then(|waveform| waveform.bars.get())
+            .filter(|bars| !bars.is_empty())
+            .cloned()
+    }
+
+    /// Seed a mini waveform without a decode worker, so row tests are deterministic.
+    #[cfg(test)]
+    pub(super) fn seed_mini_waveform(&mut self, take: TakeId, bars: Vec<f32>) {
+        self.take_waveforms.insert(
+            take,
+            MiniWaveform {
+                take,
+                bars: std::sync::Arc::new(std::sync::OnceLock::from(bars)),
+            },
+        );
+    }
 }
 
 /// The pinned take's decoded waveform, shared with its background decode.
 struct PinnedWaveform {
+    take: TakeId,
+    bars: std::sync::Arc<std::sync::OnceLock<Vec<f32>>>,
+}
+
+/// One non-pinned take's decoded mini waveform, shared with its background decode.
+struct MiniWaveform {
     take: TakeId,
     bars: std::sync::Arc<std::sync::OnceLock<Vec<f32>>>,
 }
@@ -268,7 +323,7 @@ fn apply_one(s: &mut AppState, effect: Effect) {
             s.console.metronome.stop();
             let take = Take {
                 id: take_id,
-                section: Some(plan.section),
+                section: plan.section,
                 section_snapshot: plan.section_title,
                 number: plan.number,
                 created_at: plan.created_at,
@@ -276,6 +331,7 @@ fn apply_one(s: &mut AppState, effect: Effect) {
                 duration: captured.duration,
                 trim_start: 0.0,
                 trim_end: 0.0,
+                tags: Vec::new(),
             };
             if let Some(song) = s.doc.song.as_mut().filter(|song| song.id == plan.song) {
                 song.takes.push(take);

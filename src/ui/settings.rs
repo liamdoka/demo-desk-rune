@@ -48,6 +48,7 @@ fn clear_workspace_transients(s: &mut AppState) {
     s.console.metronome_open = false;
     s.console.menu_take = None;
     s.console.take_context = None;
+    s.console.take_info = None;
     s.chords.selected = None;
 }
 
@@ -914,11 +915,11 @@ mod tests {
             attempt: 4,
             started: 0.0,
             take_number: 1,
-            target: uuid::Uuid::nil(),
+            target: None,
             plan: crate::ui::console::TakePlan {
                 song: uuid::Uuid::nil(),
-                section: uuid::Uuid::nil(),
-                section_title: "Verse".to_owned(),
+                section: None,
+                section_title: crate::domain::ENTIRE_SONG.to_owned(),
                 number: 1,
                 file: "Takes/Take_1_recording.m4a".to_owned(),
                 created_at: "2026-12-09T12:00:00Z".to_owned(),

@@ -6,19 +6,22 @@
 
 use std::sync::{Arc, OnceLock};
 
-use rune::{Tx, WakeKey};
+use rune::{TextEdit, Tx, WakeKey};
 use uuid::Uuid;
 
-use crate::app::{AppError, AppState, ErrorKind, Selection};
+use crate::app::{AppError, AppState, ErrorKind};
 use crate::audio::capture::{CaptureError, CaptureState, ChannelMode};
 use crate::audio::playback::{PROGRESS_CADENCE, Playback, PlaybackError, PlaybackState};
 use crate::audio::waveform::PeaksFile;
-use crate::domain::{SectionView, SongId, Take, TakeId, format_timestamp, next_take_number};
+use crate::domain::{
+    ENTIRE_SONG, SectionId, SectionView, SongId, Take, TakeId, format_timestamp, next_take_number,
+    normalize_take_tags,
+};
 use crate::store::{Store, StoreError};
 
 use super::document::{take_file, trash_take};
 use super::machine::{Capture, Event, TakePlan};
-use super::{PinnedWaveform, handle, metronome};
+use super::{MiniWaveform, PinnedWaveform, TakeInfo, handle, metronome};
 
 /// The wake that keeps `poll` running while a take plays. Keyed so stopping playback can
 /// cancel the last deadline instead of letting one stale tick fire.
@@ -95,6 +98,7 @@ pub fn poll(s: &mut AppState, _now: f64) -> bool {
 pub fn app_poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let changed = poll(s, now);
     refresh_pinned_waveform(s);
+    refresh_take_waveforms(s);
     if s.console.capture.is_recording() {
         // Writer faults may arrive when no input or animation is requesting frames.
         tx.wake_after_key(CAPTURE_WAKE, std::time::Duration::from_millis(50));
@@ -171,6 +175,74 @@ fn refresh_pinned_waveform(s: &mut AppState) {
     }
 }
 
+/// Load a mini waveform for every take still missing one, off the UI thread. Entries for
+/// takes that left the song are dropped; a superseded decode is fenced by `Arc::ptr_eq`,
+/// exactly like the pinned preview.
+fn refresh_take_waveforms(s: &mut AppState) {
+    if !s.overlays.console_pane.is_open() {
+        return;
+    }
+    let Some(song) = s.doc.song.as_ref() else {
+        return;
+    };
+    let song_id = song.id;
+    let live: Vec<TakeId> = song.takes.iter().map(|take| take.id).collect();
+    s.console
+        .take_waveforms
+        .retain(|take, _| live.contains(take));
+
+    let (Some(handle), Some(store)) = (s.handle.clone(), s.console.store()) else {
+        return;
+    };
+    let missing: Vec<(TakeId, std::path::PathBuf, f64, f64)> = song
+        .takes
+        .iter()
+        .filter(|take| !s.console.take_waveforms.contains_key(&take.id))
+        .map(|take| {
+            (
+                take.id,
+                store.take_path(song_id, &take.file),
+                take.trim_start,
+                take.playback_end(),
+            )
+        })
+        .collect();
+
+    for (take_id, path, start, end) in missing {
+        let bars = Arc::new(OnceLock::new());
+        s.console.take_waveforms.insert(
+            take_id,
+            MiniWaveform {
+                take: take_id,
+                bars: bars.clone(),
+            },
+        );
+        let pending = bars.clone();
+        let handle = handle.clone();
+        if rune::task::spawn("take-waveform", move || {
+            let values = PeaksFile::read_sidecar(&path)
+                .or_else(|| PeaksFile::from_file(&path).ok())
+                .map(|peaks| peaks.trimmed_bars(start, end, 28))
+                .unwrap_or_default();
+            handle.update_if(move |s, _| {
+                if !s
+                    .console
+                    .take_waveforms
+                    .get(&take_id)
+                    .is_some_and(|waveform| Arc::ptr_eq(&waveform.bars, &pending))
+                {
+                    return false;
+                }
+                pending.set(values).is_ok()
+            });
+        })
+        .is_err()
+        {
+            let _ = bars.set(Vec::new());
+        }
+    }
+}
+
 /// Schedule the newest take edit through autosave.
 pub fn flush_pending(s: &mut AppState, tx: &mut Tx) {
     if !s.console.pending_save {
@@ -230,17 +302,11 @@ fn begin_recording(s: &mut AppState) -> bool {
         return false;
     };
     let destination = record_destination(s);
-    let section = destination
-        .as_ref()
-        .map_or_else(Default::default, |section| section.id);
     let number = next_take_number(song);
     let plan = TakePlan {
         song: song.id,
-        section,
-        section_title: destination
-            .map(|section| section.title.to_string())
-            .filter(|title| !title.trim().is_empty())
-            .unwrap_or_else(|| crate::copy::UNTITLED_SECTION.to_string()),
+        section: destination.section_id(),
+        section_title: destination.title(),
         number,
         file: take_file(number, &now),
         created_at: now,
@@ -251,32 +317,262 @@ fn begin_recording(s: &mut AppState) -> bool {
     handle(s, Event::RecordPressed { attempt, plan })
 }
 
-/// Both the selector and the capture plan use the same fallback when a section is deleted.
-pub(super) fn record_destination(s: &AppState) -> Option<SectionView<'_>> {
-    let song = s.doc.song.as_ref()?;
-    if let Selection::Section { song: id, section } = s.selection
-        && id == song.id
-        && let Some(section) = song.section(section)
-    {
-        return Some(section);
-    }
-    song.sections().into_iter().next()
+/// Where the next take will be anchored: the whole song, or one explicit section.
+///
+/// `EntireSong` is the default and the fallback for a stale explicit choice (its section was
+/// deleted, or belongs to another song); it is never derived from the sidebar selection or
+/// from the song's first section.
+pub(super) enum RecordDestination<'a> {
+    EntireSong,
+    Section(SectionView<'a>),
 }
 
+impl RecordDestination<'_> {
+    /// The section the take anchors to, or `None` for an entire-song take.
+    pub(super) fn section_id(&self) -> Option<SectionId> {
+        match self {
+            Self::EntireSong => None,
+            Self::Section(section) => Some(section.id),
+        }
+    }
+
+    /// The title the destination shows (and the plan snapshots): [`ENTIRE_SONG`], the section
+    /// title, or `Untitled` for a section with a blank title.
+    pub(super) fn title(&self) -> String {
+        match self {
+            Self::EntireSong => ENTIRE_SONG.to_string(),
+            Self::Section(section) => {
+                if section.title.trim().is_empty() {
+                    crate::copy::UNTITLED_SECTION.to_string()
+                } else {
+                    section.title.to_string()
+                }
+            }
+        }
+    }
+
+    pub(super) fn is_entire_song(&self) -> bool {
+        matches!(self, Self::EntireSong)
+    }
+}
+
+/// Both the selector and the capture plan resolve the destination through this one place.
+pub(super) fn record_destination(s: &AppState) -> RecordDestination<'_> {
+    let Some(song) = s.doc.song.as_ref() else {
+        return RecordDestination::EntireSong;
+    };
+    match s.console.record_target {
+        Some(section) => song
+            .section(section)
+            .map_or(RecordDestination::EntireSong, RecordDestination::Section),
+        None => RecordDestination::EntireSong,
+    }
+}
+
+/// The destination's display title: [`ENTIRE_SONG`] or the chosen section's title.
+pub(super) fn record_destination_title(s: &AppState) -> String {
+    record_destination(s).title()
+}
+
+/// Store the picker's choice. `None` chooses the entire song again. This only records the
+/// pre-record choice in `Console::record_target`; it never moves the sidebar/sheet selection.
 pub(super) fn select_record_destination(
     s: &mut AppState,
     song: SongId,
-    section: crate::domain::SectionId,
+    section: Option<SectionId>,
 ) {
     s.console.record_target_open = false;
-    if !take_actions_blocked(s)
+    if take_actions_blocked(s) {
+        return;
+    }
+    let Some(doc) = s.doc.song.as_ref() else {
+        return;
+    };
+    if doc.id != song {
+        return;
+    }
+    if let Some(section) = section
+        && doc.section(section).is_none()
+    {
+        return;
+    }
+    s.console.record_target = section;
+}
+
+/// Anchor an existing take to a section — or back to the entire song with `None` — through the
+/// domain rule. Queues the edited document for autosave and returns whether anything actually
+/// changed (a missing take/section, or re-assigning the current anchor, changes nothing).
+pub fn assign_take_section(s: &mut AppState, take: TakeId, section: Option<SectionId>) -> bool {
+    let Some(song) = s.doc.song.as_mut() else {
+        return false;
+    };
+    let before = song
+        .takes
+        .iter()
+        .find(|candidate| candidate.id == take)
+        .map(|existing| (existing.section, existing.section_snapshot.clone()));
+    let Some((before_section, before_snapshot)) = before else {
+        return false;
+    };
+    if !song.set_take_section(take, section) {
+        return false;
+    }
+    let changed = song
+        .takes
+        .iter()
+        .find(|candidate| candidate.id == take)
+        .is_some_and(|existing| {
+            existing.section != before_section || existing.section_snapshot != before_snapshot
+        });
+    if changed {
+        s.console.pending_save = true;
+    }
+    changed
+}
+
+/// Replace a take's tags with their normalized form through the domain rule. Queues the edited
+/// document for autosave and returns whether the stored tags actually changed.
+pub fn assign_take_tags(s: &mut AppState, take: TakeId, tags: Vec<String>) -> bool {
+    let Some(song) = s.doc.song.as_mut() else {
+        return false;
+    };
+    let before = song
+        .takes
+        .iter()
+        .find(|candidate| candidate.id == take)
+        .map(|existing| existing.tags.clone());
+    let Some(before) = before else {
+        return false;
+    };
+    if !song.set_take_tags(take, tags) {
+        return false;
+    }
+    let changed = song
+        .takes
+        .iter()
+        .find(|candidate| candidate.id == take)
+        .is_some_and(|existing| existing.tags != before);
+    if changed {
+        s.console.pending_save = true;
+    }
+    changed
+}
+
+// --- take info editor ---------------------------------------------------------
+
+/// Parse the tags field: values separated by spaces or commas, then normalized by the one
+/// domain rule (trimmed, one leading `#` stripped, lowercased, de-duplicated).
+fn parse_take_info_tags(text: &str) -> Vec<String> {
+    normalize_take_tags(text.split(|c: char| c == ',' || c.is_whitespace()))
+}
+
+/// The editor's normalised tags as they currently stand — the live preview's chips.
+pub(super) fn staged_take_info_tags(s: &AppState) -> Vec<String> {
+    s.console
+        .take_info
+        .as_ref()
+        .map(|info| parse_take_info_tags(&info.tags.text))
+        .unwrap_or_default()
+}
+
+/// Open the take-info editor for one take: close the take menus, the record-destination
+/// menu and the Input & Mix / Metronome popovers, then stage the take's stored tags
+/// (`#tag` joined by spaces) and its current section. Nothing is saved until Save.
+pub fn open_take_info(s: &mut AppState, take_id: TakeId) {
+    s.console.menu_take = None;
+    s.console.take_context = None;
+    s.console.record_target_open = false;
+    s.console.input_open = false;
+    s.console.metronome_open = false;
+    let Some(take) = s
+        .doc
+        .song
+        .as_ref()
+        .and_then(|song| song.takes.iter().find(|take| take.id == take_id))
+    else {
+        return;
+    };
+    let tags = take
+        .tags
+        .iter()
+        .map(|tag| format!("#{tag}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let section = take.section;
+    s.console.take_info = Some(TakeInfo {
+        take: take_id,
+        tags: TextEdit::new(tags),
+        section,
+        section_open: false,
+    });
+}
+
+/// Close the take-info editor, discarding its staged edits.
+pub fn close_take_info(s: &mut AppState) {
+    s.console.take_info = None;
+}
+
+/// Toggle the editor's section menu.
+pub fn toggle_take_info_section(s: &mut AppState) {
+    if let Some(info) = s.console.take_info.as_mut() {
+        info.section_open = !info.section_open;
+    }
+}
+
+/// Stage a section pick (`None` = Entire song) and close the section menu. The pick is
+/// only staged — the take keeps its stored anchor until Save. A pick naming a section
+/// the open song does not have is refused, like the record destination's.
+pub fn select_take_info_section(s: &mut AppState, section: Option<SectionId>) {
+    if let Some(section_id) = section
         && s.doc
             .song
             .as_ref()
-            .is_some_and(|doc| doc.id == song && doc.section(section).is_some())
+            .is_none_or(|song| song.section(section_id).is_none())
     {
-        s.selection = Selection::Section { song, section };
+        return;
     }
+    if let Some(info) = s.console.take_info.as_mut() {
+        info.section = section;
+        info.section_open = false;
+    }
+}
+
+/// The staged section's display title: [`ENTIRE_SONG`] for the whole song, otherwise the
+/// section's current title (or `Untitled` for a blank one), falling back to
+/// [`ENTIRE_SONG`] for a stale staged id.
+pub fn take_info_section_title(s: &AppState) -> String {
+    let Some(info) = s.console.take_info.as_ref() else {
+        return ENTIRE_SONG.to_string();
+    };
+    match info.section {
+        None => ENTIRE_SONG.to_string(),
+        Some(section_id) => s
+            .doc
+            .song
+            .as_ref()
+            .and_then(|song| song.section(section_id))
+            .map(|section| {
+                if section.title.trim().is_empty() {
+                    crate::copy::UNTITLED_SECTION.to_string()
+                } else {
+                    section.title.to_string()
+                }
+            })
+            .unwrap_or_else(|| ENTIRE_SONG.to_string()),
+    }
+}
+
+/// Save the take-info editor: parse the tags field, assign tags and the staged section
+/// through the domain rules, flush the pending save, then close. A save that changes
+/// nothing (same tags, same anchor) just closes.
+pub fn save_take_info(s: &mut AppState, tx: &mut Tx) {
+    let Some(info) = s.console.take_info.take() else {
+        return;
+    };
+    let tags = parse_take_info_tags(&info.tags.text);
+    assign_take_tags(s, info.take, tags);
+    assign_take_section(s, info.take, info.section);
+    flush_pending(s, tx);
 }
 
 /// The record key in `Recording`: stop and finalise. Returns whether it transitioned.
@@ -808,6 +1104,7 @@ fn land_locate(
     match outcome {
         Ok(()) => {
             s.console.pinned_waveform = None;
+            s.console.take_waveforms.remove(&take_id);
             if s.error
                 .as_ref()
                 .is_some_and(|error| error.kind == ErrorKind::Store)
@@ -1021,6 +1318,7 @@ pub fn toggle_input_popover(s: &mut AppState) {
     s.console.input_open = !s.console.input_open;
     if s.console.input_open {
         s.console.metronome_open = false;
+        s.console.take_info = None;
         s.console.devices = s.audio.capture.devices();
     }
 }
@@ -1031,6 +1329,7 @@ pub fn toggle_metronome_popover(s: &mut AppState) {
     s.console.metronome_open = !s.console.metronome_open;
     if s.console.metronome_open {
         s.console.input_open = false;
+        s.console.take_info = None;
         sync_bpm(s);
     }
 }
