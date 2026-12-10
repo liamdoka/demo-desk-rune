@@ -284,6 +284,86 @@ fn click_on_empty_line_lane_inserts() {
 }
 
 #[test]
+fn space_with_a_chip_selected_opens_no_editor() {
+    // Space used to open the rename editor with a blank draft, and Enter on it deleted
+    // the chip. Whitespace never opens the editor now.
+    let mut rt = runtime(fixture());
+    rt.click("chord-pill-0-0");
+    key(&mut rt, Key::Text(" ".to_string()));
+    assert!(
+        rt.state.chords.editing.is_none(),
+        "Space does not open the rename editor over a selected chip"
+    );
+    assert!(
+        chord_offsets(&rt.state, 0)
+            .iter()
+            .any(|(_, chord)| chord.name == "E/B" && chord.at == 0),
+        "the chip is untouched: {:?}",
+        chord_offsets(&rt.state, 0)
+    );
+}
+
+#[test]
+fn typing_over_a_selected_chip_cancels_on_click_away_but_commits_on_enter() {
+    // A stray lyric keystroke after clicking a chip opens a rename draft; clicking away
+    // cancels it instead of silently renaming the chord. Enter still commits.
+    let mut rt = runtime(fixture());
+    rt.click("chord-pill-0-0");
+    key(&mut rt, Key::Text("x".to_string()));
+    assert!(rt.state.chords.editing.is_some(), "typing opens the draft");
+    click(&mut rt, 100.0, 200.0);
+    assert!(
+        rt.state.chords.editing.is_none(),
+        "clicking away dismisses the draft"
+    );
+    assert!(
+        chord_offsets(&rt.state, 0)
+            .iter()
+            .any(|(_, chord)| chord.name == "E/B" && chord.at == 0),
+        "the typed draft did not rename the chip: {:?}",
+        chord_offsets(&rt.state, 0)
+    );
+
+    let mut rt = runtime(fixture());
+    rt.click("chord-pill-0-0");
+    key(&mut rt, Key::Text("x".to_string()));
+    key(&mut rt, Key::Enter);
+    assert!(
+        chord_offsets(&rt.state, 0)
+            .iter()
+            .any(|(_, chord)| chord.name == "x" && chord.at == 0),
+        "Enter commits the typed draft: {:?}",
+        chord_offsets(&rt.state, 0)
+    );
+}
+
+#[test]
+fn lyrics_focused_keys_belong_to_the_field() {
+    // With the lyrics field focused, arrows/typing are the caret's, even if a chip
+    // selection is still recorded: the chip shortcuts act from the pill's own focus.
+    let mut rt = runtime(fixture());
+    rt.click("chord-pill-0-0");
+    rt.update(|_s, tx| tx.focus("lyrics", false));
+    let before = rt.state.doc.edit.text.clone();
+
+    key(&mut rt, Key::Text("z".to_string()));
+    assert!(
+        rt.state.chords.editing.is_none(),
+        "no rename editor hijacks the keystroke"
+    );
+    assert_ne!(
+        rt.state.doc.edit.text, before,
+        "the character lands in the lyrics"
+    );
+    assert!(
+        chord_offsets(&rt.state, 0)
+            .iter()
+            .any(|(_, chord)| chord.name == "E/B"),
+        "the chip is not renamed by lyric typing"
+    );
+}
+
+#[test]
 fn right_click_chip_opens_the_menu() {
     let mut rt = runtime(fixture());
     let (x, y) = match rt.find("chord-pill-0-0") {
@@ -1331,6 +1411,47 @@ fn a_bunched_chip_can_leave_the_cluster_to_a_nearby_glyph() {
             ("E".to_string(), 1),
         ],
         "only the nudged chip moved, one glyph right"
+    );
+}
+
+#[test]
+fn set_near_on_an_empty_line_adds_instead_of_renaming() {
+    // ⌘K with no target on an empty line that already carries a bunched chord adds the
+    // new chord beside it; it must not rename the first chord at offset 0.
+    let mut s = AppState::default();
+    let mut song = fixtures::empty_song();
+    song.lines[0].chords = vec![Chord::new(0, "C")];
+    s.doc.open(song);
+
+    assert!(chords::set_near(&mut s, 0, "G").is_some());
+    assert_eq!(
+        offsets_of(&s, 0),
+        vec![("C".to_string(), 0), ("G".to_string(), 0)]
+    );
+}
+
+#[test]
+fn pressing_another_pill_commits_the_open_editor() {
+    // Clicking a far pill while the inline editor is open dismisses it the usual
+    // click-away way (a valid draft commits) instead of silently dropping the draft.
+    let mut rt = runtime(cluster_state(WIDE_LINE));
+    rt.click("chord-pill-0-0");
+    key(&mut rt, Key::Enter);
+    rt.frame(0.0);
+    key(&mut rt, Key::Text("Z".to_string()));
+    assert!(rt.state.chords.editing.is_some(), "the draft is open");
+
+    rt.click("chord-pill-0-2");
+    assert!(rt.state.chords.editing.is_none(), "the editor dismissed");
+    assert_eq!(rt.state.chords.selected, Some((0, 2)));
+    assert_eq!(
+        offsets_of(&rt.state, 0),
+        vec![
+            ("Z".to_string(), 0),
+            ("G".to_string(), 0),
+            ("Am".to_string(), 0)
+        ],
+        "the draft committed before the press selected the other pill"
     );
 }
 

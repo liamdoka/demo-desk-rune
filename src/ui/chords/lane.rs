@@ -920,10 +920,12 @@ fn pill(
         chip = chip.outline(metrics::FOCUS_RING, metrics::FOCUS_RING_INSET, accent);
     }
     chip = chip
-        .on_press_tx(move |s: &mut AppState, _tx| {
+        .on_press_tx(move |s: &mut AppState, tx| {
+            // Pressing another pill dismisses an open editor the usual click-away way
+            // (a valid draft commits) instead of silently dropping it.
+            super::dismiss_edit(s, tx);
             s.chords.selected = Some((line, index));
             s.chords.hover_line = Some(line);
-            s.chords.editing = None;
         })
         .on_double_press_tx(move |s: &mut AppState, tx| {
             super::begin_edit(s, line, index, None, tx);
@@ -934,7 +936,8 @@ fn pill(
                 super::editor::drag_chip(s, line, index, &drag_name, field_x, drag, tx);
             }
         })
-        .on_secondary_press(move |s: &mut AppState, point, _tx| {
+        .on_secondary_press(move |s: &mut AppState, point, tx| {
+            super::dismiss_edit(s, tx);
             s.chords.selected = Some((line, index));
             s.chords.context = Some(super::ContextState { line, index, point });
         })
