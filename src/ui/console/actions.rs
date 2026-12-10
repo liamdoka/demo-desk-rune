@@ -1016,10 +1016,22 @@ pub(super) fn song_bpm(s: &AppState) -> u16 {
 // --- input & mix ------------------------------------------------------------
 
 /// Open/close the input popover and refresh the device list (enumeration is a handler job).
+/// Only one console popover is up at a time, so opening this one closes the metronome.
 pub fn toggle_input_popover(s: &mut AppState) {
     s.console.input_open = !s.console.input_open;
     if s.console.input_open {
+        s.console.metronome_open = false;
         s.console.devices = s.audio.capture.devices();
+    }
+}
+
+/// Open/close the Metronome popover. Opening it closes Input & Mix and syncs the BPM field
+/// from the song, so the popover always starts from the tempo the metronome will use.
+pub fn toggle_metronome_popover(s: &mut AppState) {
+    s.console.metronome_open = !s.console.metronome_open;
+    if s.console.metronome_open {
+        s.console.input_open = false;
+        sync_bpm(s);
     }
 }
 

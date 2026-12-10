@@ -5,9 +5,7 @@
 //! `Copy` values), never indices. Audio work — capture, peaks, decode, device enumeration — stays
 //! behind the audio module; this file binds `Live` handles and draws `Shape`s.
 
-use rune::{
-    El, Icon, Phase, Shape, TextStyle, Tx, canvas_with_live, col, el, icon, row, text, text_input,
-};
+use rune::{El, Icon, Phase, Shape, TextStyle, Tx, canvas_with_live, col, el, icon, row, text};
 use rune_kit::glyphs;
 use rune_kit::{
     Button, ButtonSkin, ButtonVariant, Callout, ControlSize, IconButton, IconButtonVariant, Kit,
@@ -24,8 +22,8 @@ use crate::ui::chrome;
 
 use super::machine::Capture;
 use super::{
-    cancel_recording, commit_bpm, dismiss_failure, nudge_bpm, seek_fraction, seek_seconds,
-    start_recording, stop_recording, toggle_input_popover,
+    cancel_recording, dismiss_failure, seek_fraction, seek_seconds, start_recording,
+    stop_recording, toggle_input_popover, toggle_metronome_popover,
 };
 
 const PLAY_LABEL: &str = "Play";
@@ -64,6 +62,7 @@ const fn mono(size: f32, weight: f32) -> TextStyle {
 }
 
 mod input;
+mod metronome;
 mod quick;
 mod review;
 mod takes;
@@ -71,6 +70,17 @@ mod takes;
 /// The take row's right-click menu for the shell's root overlay layer.
 pub(super) fn take_menu_layer(s: &AppState, k: &Kit) -> Vec<El> {
     takes::menu_layer(s, k)
+}
+
+/// The console's popovers, built for the shell's root overlay layer.
+///
+/// Mounting them inside the pane puts them under the sheet, which the root layer paints after
+/// every pane: the popover opened from the console footer must be in this layer to sit on top.
+pub(super) fn popover_layer(s: &AppState, k: &Kit) -> Vec<El> {
+    let mut layer = Vec::new();
+    input::overlay(s, k, &mut layer);
+    metronome::overlay(s, k, &mut layer);
+    layer
 }
 
 pub fn view(s: &AppState, k: &Kit) -> El {
@@ -127,8 +137,6 @@ pub fn view(s: &AppState, k: &Kit) -> El {
         pane = pane.child(transport(s, k));
     }
     pane = pane.child(console_footer(s, k));
-
-    input::overlay(s, k, &mut layer);
 
     pane.children(layer)
 }
@@ -479,7 +487,6 @@ fn live_bars(mut shape: Shape, w: f32, h: f32, values: &[f32], dark: bool) -> Sh
 // --- metronome --------------------------------------------------------------
 
 fn console_footer(s: &AppState, k: &Kit) -> El {
-    let on = s.console.click;
     col()
         .key("console-footer")
         .w_full()
@@ -493,80 +500,22 @@ fn console_footer(s: &AppState, k: &Kit) -> El {
                 .center_y()
                 .gap(space::S1)
                 .child(input_chip(s, k))
-                .child(
-                    row()
-                        .gap(space::S1)
-                        .center_y()
-                        .child(
-                            text(if on { "Metronome on" } else { "Metronome off" })
-                                .font(type_::META)
-                                .color(k.c.text_muted)
-                                .a11y_hidden(),
-                        )
-                        .child(
-                            crate::ui::recording_controls::click_switch(s)
-                                .label("Metronome")
-                                .hide_label()
-                                .control_size(ControlSize::Mini)
-                                .build(k)
-                                .key("click-switch"),
-                        ),
-                ),
+                .child(metronome_chip(s, k)),
         )
-        .child(metronome_row(s, k))
 }
 
-fn metronome_row(s: &AppState, k: &Kit) -> El {
-    row()
-        .key("metronome")
-        .w_full()
-        .gap(space::S1)
-        .center_y()
-        .child(icon(&CLICK, 14.0).color(k.c.icon_muted).a11y_hidden())
-        .child(
-            el().key("bpm-field")
-                .w(46.0)
-                .h(24.0)
-                .radius(k.radius.sm)
-                .border(1.0, k.c.border_base)
-                .fill(k.c.bg_base)
-                .px(4.0)
-                .center_y()
-                .child(
-                    text_input(&s.console.bpm_edit, mono(12.0, 400.0))
-                        .key("bpm-input")
-                        .w_full()
-                        .single_line()
-                        .label("Tempo (BPM)")
-                        .color(k.c.text_base)
-                        .on_edit(|s: &mut AppState| &mut s.console.bpm_edit)
-                        .on_submit(|s: &mut AppState, _| commit_bpm(s))
-                        .on_focus_change(|s: &mut AppState, focused, _| {
-                            if !focused {
-                                commit_bpm(s);
-                            }
-                        }),
-                ),
-        )
-        .child(text(copy::BPM).font(type_::META).color(k.c.text_faint))
-        .child(
-            IconButton::new(&glyphs::MINUS)
-                .variant(IconButtonVariant::GhostMuted)
-                .control_size(ControlSize::Mini)
-                .label("Slower")
-                .on_press(|s: &mut AppState| nudge_bpm(s, -1))
-                .build(k)
-                .key("bpm-down"),
-        )
-        .child(
-            IconButton::new(&glyphs::PLUS)
-                .variant(IconButtonVariant::GhostMuted)
-                .control_size(ControlSize::Mini)
-                .label("Faster")
-                .on_press(|s: &mut AppState| nudge_bpm(s, 1))
-                .build(k)
-                .key("bpm-up"),
-        )
+fn metronome_chip(s: &AppState, k: &Kit) -> El {
+    let on = s.console.click;
+    Button::new("Metronome")
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .icon(&CLICK)
+        .trailing(icon(&glyphs::CHEVRON_DOWN, 10.0))
+        .pressed(on)
+        .on_press(|s: &mut AppState| toggle_metronome_popover(s))
+        .build(k)
+        .help(if on { "Metronome on" } else { "Metronome off" })
+        .key("console-metronome")
 }
 
 // --- transport --------------------------------------------------------------
@@ -762,10 +711,9 @@ fn failure(s: &AppState, k: &Kit) -> Option<El> {
             Button::new(copy::OPEN_SETTINGS)
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Small)
-                .on_press_tx(|_s: &mut AppState, tx: &mut Tx| {
-                    let _ = tx.open_url(
-                        "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
-                    );
+                .on_press(|_s: &mut AppState| {
+                    // Rune's `Tx::open_url` refuses the settings URL scheme, so AppKit opens it.
+                    let _ = crate::ui::system_settings::open_microphone_settings();
                 })
                 .build(k)
                 .key("mic-open-settings"),

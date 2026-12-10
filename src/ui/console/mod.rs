@@ -5,7 +5,7 @@
 //! * [`machine`] — the pure `Capture` state machine and its effects.
 //! * [`metronome`] — the click generator and its audio thread.
 //! * [`view`] — the Takes inspector: record key, metronome, meter, live waveform, trim review,
-//!   take list and the input/mix popover.
+//!   take list and the input/mix and metronome popovers.
 //! * [`actions`] — user verbs, playback/host hooks and [`poll`]; [`document`] — pure take edits;
 //!   [`scenes`] — the five fixtures.
 //! * this module — state (`Console`) and effect application.
@@ -48,6 +48,12 @@ pub struct TakeContext {
 /// The take row's context menu, for the shell's root overlay layer.
 pub fn take_menu_layer(s: &AppState, k: &rune_kit::Kit) -> Vec<rune::El> {
     view::take_menu_layer(s, k)
+}
+
+/// The console's popovers (Input & Mix, Metronome), for the shell's root overlay layer so they
+/// paint above the sheet rather than under it.
+pub fn popover_layer(s: &AppState, k: &rune_kit::Kit) -> Vec<rune::El> {
+    view::popover_layer(s, k)
 }
 
 /// Closes an open take row menu. Returns whether one was open, so the key map consumes the Escape
@@ -94,6 +100,8 @@ pub struct Console {
     pub bpm_edit: TextEdit,
     /// Input & mix popover.
     pub input_open: bool,
+    /// Metronome (tempo and click) popover. Opening one popover closes the other.
+    pub metronome_open: bool,
     /// The take whose ellipsis menu is open.
     pub menu_take: Option<TakeId>,
     /// The take a confirm dialog will delete when accepted.
@@ -140,6 +148,7 @@ impl Default for Console {
             devices: Vec::new(),
             bpm_edit: TextEdit::new("88"),
             input_open: false,
+            metronome_open: false,
             menu_take: None,
             pending_delete_take: None,
             delete_in_flight: false,

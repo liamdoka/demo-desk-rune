@@ -135,6 +135,10 @@ fn escape(s: &mut AppState, tx: &mut Tx) {
         s.console.input_open = false;
         return;
     }
+    if s.console.metronome_open {
+        s.console.metronome_open = false;
+        return;
+    }
     if s.console.menu_take.take().is_some() {
         return;
     }

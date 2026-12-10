@@ -48,6 +48,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         layer.extend(library::layer(s, k));
         layer.extend(console::take_menu_layer(s, k));
         layer.extend(crate::ui::chords::layer(s, cx));
+        // Console popovers anchor to footer chips inside the pane, but mount in the root layer
+        // after the sheet so the sheet can never paint over them.
+        layer.extend(console::popover_layer(s, k));
     }
     rune_kit::root(body, layer)
 }
