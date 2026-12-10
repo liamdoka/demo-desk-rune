@@ -662,10 +662,11 @@ fn rebase_typing_at_the_chord_keeps_it_at_that_offset() {
 }
 
 #[test]
-fn rebase_deleting_the_chorded_character_drops_the_chord() {
+fn rebase_deleting_the_chorded_character_clamps_to_the_deletion_point() {
     let rebased = rebase_chords("Hello", "Hllo", &chords(&[(1, "E"), (2, "L")]));
-    // "E" dies with its character; the second chord rides the same character and moves left.
-    assert_eq!(rebased, chords(&[(1, "L")]));
+    // A pure deletion keeps its chords: "E" slides to the deletion point, joining the
+    // second chord as it rides its character left.
+    assert_eq!(rebased, chords(&[(1, "E"), (1, "L")]));
 }
 
 #[test]
@@ -686,17 +687,18 @@ fn rebase_replace_a_line_drops_its_chords() {
 }
 
 #[test]
-fn rebase_deleting_everything_drops_chords() {
+fn rebase_deleting_everything_keeps_chords_at_zero() {
+    // Deleting the whole text is a pure deletion: every chord survives, bunched at 0.
     let rebased = rebase_chords("abc", "", &chords(&[(0, "C"), (2, "E")]));
-    assert!(rebased.is_empty());
+    assert_eq!(rebased, chords(&[(0, "C"), (0, "E")]));
 }
 
 #[test]
 fn rebase_emoji_never_splits_a_scalar() {
-    // "Hi 👋" is 7 bytes (H i space + 4-byte emoji). Deleting the emoji kills a chord on it and
-    // shifts the end anchor left by four bytes.
+    // "Hi 👋" is 7 bytes (H i space + 4-byte emoji). Deleting the emoji clamps its chord to
+    // the deletion point, where the end anchor also lands after shifting left by four bytes.
     let rebased = rebase_chords("Hi 👋", "Hi ", &chords(&[(3, "C"), (7, "G")]));
-    assert_eq!(rebased, chords(&[(3, "G")]));
+    assert_eq!(rebased, chords(&[(3, "C"), (3, "G")]));
     for chord in &rebased {
         assert!("Hi ".is_char_boundary(chord.at as usize));
     }
@@ -707,7 +709,9 @@ fn rebase_combining_marks_shift_whole_scalars() {
     let prev = "e\u{301}very line";
     let next = "\u{301}very line"; // the base "e" deleted, the combining mark stays
     let rebased = rebase_chords(prev, next, &chords(&[(0, "Em"), (3, "C")]));
-    assert_eq!(rebased, chords(&[(2, "C")]));
+    // The base deletion is pure: its chord clamps to 0 (the combining mark's start) and
+    // the following chord shifts a whole scalar left to its boundary.
+    assert_eq!(rebased, chords(&[(0, "Em"), (2, "C")]));
     for chord in &rebased {
         assert!(next.is_char_boundary(chord.at as usize));
     }
