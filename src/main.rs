@@ -231,6 +231,7 @@ fn main() -> std::process::ExitCode {
 mod tests {
     use super::SCENES;
     use crate::app::AppState;
+    use crate::theme;
     use crate::ui;
     use std::collections::HashSet;
 
@@ -258,6 +259,14 @@ mod tests {
         rt
     }
 
+    fn rect(rt: &rune::Runtime<AppState>, key: &str) -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("{key} is not mounted"))
+            .rect
+    }
+
     #[test]
     fn focus_scene_collapses_panes_instead_of_only_setting_a_flag() {
         let empty = scene_runtime("empty");
@@ -269,45 +278,26 @@ mod tests {
         assert!(!focus.state.overlays.sidebar_pane.is_open());
         assert!(!focus.state.overlays.console_pane.is_open());
 
-        let (empty_sheet_x, _) = empty.find("sheet").unwrap_or((0.0, 0.0));
-        let (focus_sheet_x, _) = focus.find("sheet").unwrap_or((0.0, 0.0));
-        assert!(
-            focus_sheet_x > empty_sheet_x + 80.0,
-            "the sheet takes the collapsed space: empty {empty_sheet_x}, focus {focus_sheet_x}"
-        );
+        let empty_sheet = rect(&empty, "sheet");
+        let focus_sheet = rect(&focus, "sheet");
+        let side_widths = theme::metrics::SIDEBAR_W + theme::metrics::CONSOLE_W;
+        assert!(focus_sheet[2] >= empty_sheet[2] + side_widths - 2.0);
     }
 
     #[test]
-    fn shell_keeps_the_shipped_pane_widths() {
-        let env = rune::Env {
-            system_dark: true,
-            scale: 2.0,
-        };
-        let mut rt = rune::Runtime::new(AppState::default(), ui::view, (1180.0, 760.0), env);
-        rt.frame(0.0);
+    fn shell_uses_the_configured_pane_widths() {
+        let rt = scene_runtime("empty");
+        let sidebar = rect(&rt, "sidebar");
+        let sheet = rect(&rt, "sheet");
+        let console = rect(&rt, "console");
+        let strip = rect(&rt, "strip");
+        let footer = rect(&rt, "console-footer");
 
-        let centre = |key: &str| {
-            let Some((x, y)) = rt.find(key) else {
-                panic!("{key} is not mounted");
-            };
-            (x, y)
-        };
-
-        let (sidebar_x, _) = centre("sidebar");
-        let (sheet_x, _) = centre("sheet");
-        let (console_x, _) = centre("console");
-        let (_, strip_y) = centre("strip");
-
-        // 232 | 1 | flexible | 1 | 440 at 1180 wide; the strip is 52 tall at the bottom.
-        assert!(
-            (sidebar_x - 116.0).abs() < 1.0,
-            "sidebar centre {sidebar_x}"
-        );
-        assert!((sheet_x - 486.5).abs() < 1.0, "sheet centre {sheet_x}");
-        assert!(
-            (console_x - 960.0).abs() < 1.0,
-            "console centre {console_x}"
-        );
-        assert!((strip_y - 734.0).abs() < 1.0, "strip centre {strip_y}");
+        assert!((sidebar[2] - theme::metrics::SIDEBAR_W).abs() < 1.0);
+        assert!((console[2] - theme::metrics::CONSOLE_W).abs() < 1.0);
+        assert!((sheet[0] - (sidebar[0] + sidebar[2])).abs() <= 1.0);
+        assert!((console[0] - (sheet[0] + sheet[2])).abs() <= 1.0);
+        assert!((strip[3] - theme::metrics::STRIP_H).abs() < 1.0);
+        assert!(strip[1] + strip[3] <= footer[1]);
     }
 }

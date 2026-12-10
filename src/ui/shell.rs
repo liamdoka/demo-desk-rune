@@ -1,7 +1,7 @@
-//! The window frame: `SplitView` (232 / sheet / 440), the toolbar band, Focus Mode and the
+//! The window frame: `SplitView` (232 / sheet / 320), the toolbar band, Focus Mode and the
 //! overlay layer. U08 owns this file.
 //!
-//! Geometry is the shipped Swift app's: sidebar 232 (220–320), console 440 (400–460), one hairline
+//! Geometry is the shipped Swift app's: sidebar 232 (220–320), console 320 (300–460), one hairline
 //! between panes. `SplitView::flat_main(true)` draws those hairlines on the shared edges.
 //!
 //! The pane bodies below are shell-owned placeholders: U09 replaces the library body, U10 the
@@ -452,6 +452,53 @@ mod tests {
     }
 
     #[test]
+    fn quick_capture_plays_the_main_take_even_when_another_is_selected() {
+        let root = TempRoot::new("quick-capture-main");
+        let mut state = state_with_wavs(&root);
+        let song = state.doc.song.as_ref().expect("song");
+        let main = song.main_take().expect("main take").id;
+        let other = song
+            .takes
+            .iter()
+            .find(|take| take.id != main)
+            .expect("other take")
+            .id;
+        state.console.selected_take = Some(other);
+        let mut rt = runtime(state);
+        let main_key = format!("take-{main}");
+        let mut mounted = rt
+            .elements()
+            .into_iter()
+            .filter(|element| element.key.as_deref() == Some(&main_key));
+        assert!(
+            mounted
+                .next()
+                .is_some_and(|element| element.path.contains("main-take-card"))
+        );
+        assert!(mounted.next().is_none(), "the main take is only shown once");
+
+        rt.click("main-take-play");
+        rt.frame(0.0);
+        assert_eq!(rt.state.console.auditioned_take, Some(main));
+        assert_eq!(rt.state.audio.playback.state(), PlaybackState::Playing);
+        assert_eq!(
+            label_of(&rt, "main-take-play").as_deref(),
+            Some("Pause main take")
+        );
+
+        rt.click("main-take-play");
+        rt.frame(0.0);
+        assert_eq!(rt.state.audio.playback.state(), PlaybackState::Paused);
+        rt.click(&format!("take-audition-{other}"));
+        rt.frame(0.0);
+        assert_eq!(rt.state.console.auditioned_take, Some(other));
+        assert!(
+            rt.find("strip-play").is_some(),
+            "the other take has transport"
+        );
+    }
+
+    #[test]
     fn strip_renders_a_failed_player_instead_of_silence() {
         let mut state = AppState::default();
         state
@@ -500,14 +547,14 @@ mod tests {
     }
 
     #[test]
-    fn strip_mounts_at_the_console_foot_inside_its_padding() {
+    fn strip_mounts_above_the_console_footer_inside_its_padding() {
         let rt = runtime(AppState::default());
         let strips: Vec<_> = rt
             .elements()
             .into_iter()
             .filter(|element| element.key.as_deref() == Some("strip"))
             .collect();
-        assert_eq!(strips.len(), 1, "one strip, at the console foot");
+        assert_eq!(strips.len(), 1, "one strip inside the console");
         let strip = &strips[0];
         assert!(
             strip.path.split('/').any(|segment| segment == "console"),
@@ -531,10 +578,11 @@ mod tests {
             .presented("strip")
             .map(|([_, y, _, h], _)| y + h)
             .unwrap_or(0.0);
+        let ([_, footer_y, _, footer_h], _) = rt.presented("console-footer").expect("footer");
+        assert!(strip_bottom <= footer_y, "the strip sits above the footer");
         assert!(
-            (strip_bottom - (cy + ch)).abs() < 1.0,
-            "the strip beds into the console's bottom: {strip_bottom} vs {}",
-            cy + ch
+            (footer_y + footer_h - (cy + ch)).abs() < 1.0,
+            "the footer sits at the bottom"
         );
     }
 
@@ -710,7 +758,7 @@ mod tests {
     }
 
     #[test]
-    fn shell_mounts_every_piece_and_the_pane_ranges_are_the_shipped_ones() {
+    fn shell_mounts_every_piece_with_resizable_panes() {
         let rt = runtime(AppState::default());
         for key in [
             "sidebar",
@@ -731,7 +779,7 @@ mod tests {
         }
         assert_eq!(rt.state.overlays.sidebar_pane.min_width(), 220.0);
         assert_eq!(rt.state.overlays.sidebar_pane.max_width(), 320.0);
-        assert_eq!(rt.state.overlays.console_pane.min_width(), 400.0);
+        assert_eq!(rt.state.overlays.console_pane.min_width(), 300.0);
         assert_eq!(rt.state.overlays.console_pane.max_width(), 460.0);
     }
 

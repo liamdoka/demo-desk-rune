@@ -4,6 +4,8 @@
 //! console follows: no `SheetDoc::revision` bump, so the lyric editor never rebuilds because a
 //! take was recorded, trimmed or deleted.
 
+use std::sync::{Arc, OnceLock};
+
 use rune::{Tx, WakeKey};
 use uuid::Uuid;
 
@@ -11,12 +13,12 @@ use crate::app::{AppError, AppState, ErrorKind, Selection};
 use crate::audio::capture::{CaptureError, CaptureState, ChannelMode};
 use crate::audio::playback::{PROGRESS_CADENCE, Playback, PlaybackError, PlaybackState};
 use crate::audio::waveform::PeaksFile;
-use crate::domain::{SongId, Take, TakeId, format_timestamp, next_take_number};
+use crate::domain::{SectionView, SongId, Take, TakeId, format_timestamp, next_take_number};
 use crate::store::{Store, StoreError};
 
 use super::document::{take_file, trash_take};
 use super::machine::{Capture, Event, TakePlan};
-use super::{handle, metronome};
+use super::{MainWaveform, handle, metronome};
 
 /// The wake that keeps `poll` running while a take plays. Keyed so stopping playback can
 /// cancel the last deadline instead of letting one stale tick fire.
@@ -94,6 +96,7 @@ pub fn poll(s: &mut AppState, _now: f64) -> bool {
 /// U10's `ui::save::app_poll` in one frame callback).
 pub fn app_poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let changed = poll(s, now);
+    refresh_main_waveform(s);
     if s.console.capture.is_recording() {
         // Writer faults may arrive when no input or animation is requesting frames.
         tx.wake_after_key(CAPTURE_WAKE, std::time::Duration::from_millis(50));
@@ -112,8 +115,65 @@ pub fn app_poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// Hand a take edit to U10's autosave machine. The shell's `poll` calls this each frame; the
-/// debounce, worker and stale-write fence stay entirely in [`crate::ui::save`].
+/// Load only the pinned take, off the UI thread. A later main selection or audio restore can
+/// replace the request before it finishes.
+fn refresh_main_waveform(s: &mut AppState) {
+    if !s.overlays.console_pane.is_open() || !s.console.capture.shows_quick_capture() {
+        return;
+    }
+    let Some((song, take)) = s
+        .doc
+        .song
+        .as_ref()
+        .and_then(|song| Some((song, song.main_take()?)))
+    else {
+        s.console.main_waveform = None;
+        return;
+    };
+    if s.console
+        .main_waveform
+        .as_ref()
+        .is_some_and(|preview| preview.take == take.id)
+    {
+        return;
+    }
+    let (Some(handle), Some(store)) = (s.handle.clone(), s.console.store()) else {
+        return;
+    };
+    let path = store.take_path(song.id, &take.file);
+    let (start, end) = (take.trim_start, take.playback_end());
+    let bars = Arc::new(OnceLock::new());
+    s.console.main_waveform = Some(MainWaveform {
+        take: take.id,
+        bars: bars.clone(),
+    });
+    let pending = bars.clone();
+    if rune::task::spawn("main-take-waveform", move || {
+        // The capture worker already writes sidecars. Read old takes without racing a review's
+        // sidecar write if both surfaces need the same uncached file.
+        let values = PeaksFile::read_sidecar(&path)
+            .or_else(|| PeaksFile::from_file(&path).ok())
+            .map(|peaks| peaks.trimmed_bars(start, end, 56))
+            .unwrap_or_default();
+        handle.update_if(move |s, _| {
+            if !s
+                .console
+                .main_waveform
+                .as_ref()
+                .is_some_and(|preview| Arc::ptr_eq(&preview.bars, &pending))
+            {
+                return false;
+            }
+            pending.set(values).is_ok()
+        });
+    })
+    .is_err()
+    {
+        let _ = bars.set(Vec::new());
+    }
+}
+
+/// Schedule the newest take edit through autosave.
 pub fn flush_pending(s: &mut AppState, tx: &mut Tx) {
     if !s.console.pending_save {
         return;
@@ -133,6 +193,7 @@ pub fn flush_pending(s: &mut AppState, tx: &mut Tx) {
 /// draft untouched; accepting discards the draft via [`confirm_record_over_draft`]. Every route
 /// to recording — the key, ⌘R, a retry — comes through here, so the guard cannot be bypassed.
 pub fn start_recording(s: &mut AppState) -> bool {
+    s.console.record_target_open = false;
     match &s.console.capture {
         Capture::Recording { .. } => return stop_recording(s),
         Capture::Starting { .. } | Capture::Finishing { .. } => return false,
@@ -170,20 +231,15 @@ fn begin_recording(s: &mut AppState) -> bool {
     let Some(song) = s.doc.song.as_ref() else {
         return false;
     };
-    let section = match s.selection {
-        Selection::Section { song: id, section } if id == song.id => section,
-        _ => song
-            .sections()
-            .first()
-            .map(|section| section.id)
-            .unwrap_or_default(),
-    };
+    let destination = record_destination(s);
+    let section = destination
+        .as_ref()
+        .map_or_else(Default::default, |section| section.id);
     let number = next_take_number(song);
     let plan = TakePlan {
         song: song.id,
         section,
-        section_title: song
-            .section(section)
+        section_title: destination
             .map(|section| section.title.to_string())
             .filter(|title| !title.trim().is_empty())
             .unwrap_or_else(|| crate::copy::UNTITLED_SECTION.to_string()),
@@ -195,6 +251,34 @@ fn begin_recording(s: &mut AppState) -> bool {
     s.console.attempt = s.console.attempt.wrapping_add(1);
     let attempt = s.console.attempt;
     handle(s, Event::RecordPressed { attempt, plan })
+}
+
+/// Both the selector and the capture plan use the same fallback when a section is deleted.
+pub(super) fn record_destination(s: &AppState) -> Option<SectionView<'_>> {
+    let song = s.doc.song.as_ref()?;
+    if let Selection::Section { song: id, section } = s.selection
+        && id == song.id
+        && let Some(section) = song.section(section)
+    {
+        return Some(section);
+    }
+    song.sections().into_iter().next()
+}
+
+pub(super) fn select_record_destination(
+    s: &mut AppState,
+    song: SongId,
+    section: crate::domain::SectionId,
+) {
+    s.console.record_target_open = false;
+    if !take_actions_blocked(s)
+        && s.doc
+            .song
+            .as_ref()
+            .is_some_and(|doc| doc.id == song && doc.section(section).is_some())
+    {
+        s.selection = Selection::Section { song, section };
+    }
 }
 
 /// The record key in `Recording`: stop and finalise. Returns whether it transitioned.
@@ -388,6 +472,10 @@ fn report_audition(s: &mut AppState, take_id: TakeId, result: Result<(), Playbac
     match result {
         Ok(()) => {
             s.console.selected_take = Some(take_id);
+            s.console.auditioned_take = Some(take_id);
+            s.console
+                .elapsed_text
+                .set(super::view::clock(s.audio.playback.elapsed()));
             if matches!(&s.error, Some(error) if error.kind == ErrorKind::NothingToPlay) {
                 s.error = None;
             }
@@ -398,6 +486,21 @@ fn report_audition(s: &mut AppState, take_id: TakeId, result: Result<(), Playbac
                 detail: error.to_string(),
             });
         }
+    }
+}
+
+pub(super) fn is_auditioning(s: &AppState, take: TakeId) -> bool {
+    s.console.auditioned_take == Some(take) && s.audio.playback.is_active()
+}
+
+pub(super) fn toggle_take_playback(s: &mut AppState, take: TakeId) {
+    if take_actions_blocked(s) {
+        return;
+    }
+    if is_auditioning(s, take) {
+        s.audio.playback.toggle();
+    } else {
+        play_take(s, take);
     }
 }
 
@@ -706,6 +809,7 @@ fn land_locate(
     }
     match outcome {
         Ok(()) => {
+            s.console.main_waveform = None;
             if s.error
                 .as_ref()
                 .is_some_and(|error| error.kind == ErrorKind::Store)

@@ -131,6 +131,10 @@ pub enum Capture {
 }
 
 impl Capture {
+    pub(super) fn shows_quick_capture(&self) -> bool {
+        matches!(self, Self::Armed | Self::Failed { .. })
+    }
+
     pub fn is_recording(&self) -> bool {
         matches!(self, Self::Recording { .. })
     }
@@ -209,6 +213,7 @@ pub enum Event {
         /// The store still has the row but its audio file is missing.
         missing: bool,
     },
+    CloseReview,
     /// Dismiss the inline failure callout.
     DismissFailed,
 }
@@ -469,6 +474,11 @@ pub fn step(state: &mut Capture, event: Event) -> Vec<Effect> {
                 Effect::SelectTake(None),
                 Effect::DocumentChanged,
             ]
+        }
+
+        (Capture::Review(review), Event::CloseReview) if !review.changed() => {
+            *state = Capture::Armed;
+            vec![Effect::SelectTake(Some(review.take_id))]
         }
 
         (

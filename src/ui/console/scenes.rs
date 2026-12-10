@@ -156,9 +156,25 @@ fn review_peaks() -> Vec<f32> {
         .collect()
 }
 
-/// Scene `console-armed`: a loaded song, the record key at rest, tempo + click row.
+/// Scene `console-armed`: record destination and the pinned take in Quick Capture.
 pub fn scene_armed(s: &mut AppState) {
-    scene_song(s);
+    let song = scene_song(s);
+    if let Some(section) = song
+        .sections()
+        .into_iter()
+        .find(|section| section.kind == crate::domain::SectionKind::Chorus)
+    {
+        s.selection = Selection::Section {
+            song: song.id,
+            section: section.id,
+        };
+    }
+    if let Some(take) = song.main_take() {
+        s.console.main_waveform = Some(super::MainWaveform {
+            take: take.id,
+            bars: std::sync::Arc::new(std::sync::OnceLock::from(review_peaks())),
+        });
+    }
     s.console.capture = Capture::Armed;
     s.console.click = false;
 }
