@@ -633,7 +633,6 @@ pub fn details_body(s: &AppState, k: &Kit) -> El {
                 .child(fact_cell(k, "details-capo-cell", "CAPO", capo))
                 .child(fact_cell(k, "details-time", "TIME", meter_grid)),
         )
-        .child(mono_lyrics_row(s, k))
         .child(notes_editor(s, k))
         .child(
             row().w_full().justify_end().child(
@@ -651,22 +650,6 @@ pub fn details_body(s: &AppState, k: &Kit) -> El {
             ),
         );
     body
-}
-
-/// Monospace lyric sheet: the chords are character-anchored, so a fixed pitch makes columns line
-/// up and drag targets obvious. Persisted in `Prefs`, default on.
-fn mono_lyrics_row(s: &AppState, k: &Kit) -> El {
-    row()
-        .key("details-mono-row")
-        .w_full()
-        .justify_between()
-        .center_y()
-        .child(
-            text("Monospace lyrics")
-                .font(type_::LABEL)
-                .color(k.c.text_base),
-        )
-        .child(chrome::monospace_lyrics_switch(s, k, "details-mono-toggle"))
 }
 
 /// The notes scratchpad: 96 pt, plain, 11 pt, no spellcheck or corrections.
