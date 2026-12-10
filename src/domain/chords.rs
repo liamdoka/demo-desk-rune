@@ -23,35 +23,105 @@ fn floor_char_boundary(text: &str, at: usize) -> usize {
     at
 }
 
+/// Every scalar boundary of `text`, including the append slot at its length.
+fn boundaries(text: &str) -> Vec<usize> {
+    text.char_indices()
+        .map(|(at, _)| at)
+        .chain(std::iter::once(text.len()))
+        .collect()
+}
+
+/// The nearest available spot to `intended` among `boundaries`: the intended spot itself
+/// when free, else the smallest free boundary after it (appended past the occupant), else
+/// the largest free boundary before it. `None` when every boundary is occupied.
+fn nearest_available(
+    intended: usize,
+    boundaries: &[usize],
+    occupied: &std::collections::BTreeSet<usize>,
+) -> Option<usize> {
+    if !occupied.contains(&intended) {
+        return Some(intended);
+    }
+    boundaries
+        .iter()
+        .copied()
+        .filter(|at| *at > intended && !occupied.contains(at))
+        .min()
+        .or_else(|| {
+            boundaries
+                .iter()
+                .copied()
+                .filter(|at| *at < intended && !occupied.contains(at))
+                .max()
+        })
+}
+
 /// Trim names, drop empties, clamp to the line length (on a scalar boundary), and stable-sort
 /// ascending by offset.
 ///
 /// Multiple *distinct* chords may share one offset (#83): they are preserved in their original
 /// (insertion) order, which the lane paints fanned to the right. Only an exact duplicate — the
-/// same clamped offset and a case-insensitively equal name — is dropped, deterministically
-/// keeping the first occurrence, so a paste/undo rebuild cannot stack invisible duplicates.
+/// same offset and a case-insensitively equal name at the spot actually taken — is dropped,
+/// deterministically keeping the first occurrence, so a paste/undo rebuild cannot stack
+/// invisible duplicates.
+///
+/// Chords whose offset had to clamp (past the end, or floored off a scalar) are placed after
+/// every chord that kept its offset, and append to the nearest available spot when their
+/// clamped spot is taken — so a whole-line replacement that shrinks the line spreads its
+/// surviving chords over the tail instead of piling them all on the append slot. When no
+/// spot is available (an empty line) they keep the clamped spot, stacked as before.
 pub fn normalize_chords(line: &mut Line) {
-    let mut chords: Vec<Chord> = Vec::with_capacity(line.chords.len());
-    for chord in &line.chords {
-        let name = chord.name.trim();
-        if name.is_empty() {
-            continue;
-        }
-        let at = floor_char_boundary(&line.lyrics, chord.at as usize) as u32;
-        let duplicate = chords
+    let boundaries = boundaries(&line.lyrics);
+    let displaced = |at: usize| {
+        at > line.lyrics.len() || floor_char_boundary(&line.lyrics, at) != at.min(line.lyrics.len())
+    };
+    fn place(
+        placed: &mut Vec<(usize, Chord)>,
+        occupied: &mut std::collections::BTreeSet<usize>,
+        at: usize,
+        name: &str,
+        index: usize,
+    ) {
+        let at = at as u32;
+        if placed
             .iter()
-            .any(|kept| kept.at == at && kept.name.eq_ignore_ascii_case(name));
-        if duplicate {
+            .any(|(_, kept)| kept.at == at && kept.name.eq_ignore_ascii_case(name))
+        {
+            return;
+        }
+        occupied.insert(at as usize);
+        placed.push((
+            index,
+            Chord {
+                at,
+                name: name.to_string(),
+            },
+        ));
+    }
+
+    // Placed chords carry their input index so the final order is stable against the
+    // input, not against the two placement passes.
+    let mut placed: Vec<(usize, Chord)> = Vec::with_capacity(line.chords.len());
+    let mut occupied: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+
+    for (index, chord) in line.chords.iter().enumerate() {
+        let name = chord.name.trim();
+        if name.is_empty() || displaced(chord.at as usize) {
             continue;
         }
-        chords.push(Chord {
-            at,
-            name: name.to_string(),
-        });
+        place(&mut placed, &mut occupied, chord.at as usize, name, index);
     }
-    // `sort_by_key` is stable: chords that clamped onto one offset keep insertion order.
-    chords.sort_by_key(|chord| chord.at);
-    line.chords = chords;
+    for (index, chord) in line.chords.iter().enumerate() {
+        let name = chord.name.trim();
+        if name.is_empty() || !displaced(chord.at as usize) {
+            continue;
+        }
+        let intended = floor_char_boundary(&line.lyrics, chord.at as usize);
+        let spot = nearest_available(intended, &boundaries, &occupied).unwrap_or(intended);
+        place(&mut placed, &mut occupied, spot, name, index);
+    }
+    placed.sort_by_key(|(index, chord)| (chord.at, *index));
+    line.chords = placed.into_iter().map(|(_, chord)| chord).collect();
 }
 
 impl Line {
@@ -242,36 +312,16 @@ fn rebase_inner(prev: &str, next: &str, chords: &[Chord], caret_rel: Option<usiz
     }
 
     if pure_deletion {
-        let boundaries: Vec<usize> = next
-            .char_indices()
-            .map(|(at, _)| at)
-            .chain(std::iter::once(next.len()))
-            .collect();
+        let boundaries = boundaries(next);
         for (index, chord) in chords
             .iter()
             .enumerate()
             .filter(|(_, chord)| clamped(chord.at as usize))
         {
             let intended = floor_char_boundary(next, prefix);
-            // Nearest available spot: forward from the intended spot first (appended
-            // after the occupant), then backward. No spot at all (an empty line, or every
-            // boundary taken) keeps the intended spot, stacked as before.
-            let spot = if !occupied.contains(&intended) {
-                Some(intended)
-            } else {
-                boundaries
-                    .iter()
-                    .copied()
-                    .filter(|at| *at > intended && !occupied.contains(at))
-                    .min()
-                    .or_else(|| {
-                        boundaries
-                            .iter()
-                            .copied()
-                            .filter(|at| *at < intended && !occupied.contains(at))
-                            .max()
-                    })
-            };
+            // Nearest available spot (forward first, then backward); no spot at all (an
+            // empty line, or every boundary taken) keeps the intended spot, stacked.
+            let spot = nearest_available(intended, &boundaries, &occupied);
             place(
                 &mut rebased,
                 &mut occupied,

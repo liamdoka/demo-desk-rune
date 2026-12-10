@@ -516,6 +516,29 @@ fn normalize_chords_allows_the_end_offset() {
     assert_eq!(line.chords, chords(&[(3, "C")]));
 }
 
+#[test]
+fn normalize_chords_spreads_clamped_chords_to_available_spots() {
+    // Chords past the end (a whole-line replacement shrank the line under them) must not
+    // all pile onto the append slot: each appends to the nearest available spot behind
+    // it, in input order, while chords that kept their offset stay put.
+    let mut line = Line {
+        lyrics: "ab".to_string(),
+        chords: chords(&[(0, "X"), (9, "Y"), (5, "Z")]),
+        ..Line::default()
+    };
+    normalize_chords(&mut line);
+    assert_eq!(line.chords, chords(&[(0, "X"), (1, "Z"), (2, "Y")]));
+
+    // With no spot available (empty line) clamped chords keep the shared slot.
+    let mut line = Line {
+        lyrics: String::new(),
+        chords: chords(&[(4, "Y"), (9, "Z")]),
+        ..Line::default()
+    };
+    normalize_chords(&mut line);
+    assert_eq!(line.chords, chords(&[(0, "Y"), (0, "Z")]));
+}
+
 // --- section edits ----------------------------------------------------------
 
 #[test]
