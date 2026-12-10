@@ -516,10 +516,10 @@ fn common_prefix(old: &[&str], next: &[&str]) -> usize {
         .count()
 }
 
-/// Whether `text` replaces the whole of `previous` within one line: no common prefix
-/// and no common suffix at all, so a replacement rebase would drop every chord on the
-/// line. A full-line replace keeps the chord names instead (#80); any shared edge
-/// keeps the partial-edit semantics.
+/// Whether `text` replaces the whole of `previous` within one line (both in lyric
+/// coordinates, anchor-free): no common prefix and no common suffix at all, so a
+/// replacement rebase would drop every chord on the line. A full-line replace keeps
+/// the chord names instead (#80); any shared edge keeps the partial-edit semantics.
 fn is_whole_line_replacement(previous: &str, text: &str) -> bool {
     common_prefix_bytes(previous, text) == 0 && common_suffix_bytes(previous, text, 0) == 0
 }
@@ -607,7 +607,9 @@ fn apply_text(song: &mut Song, old: &str, next: &str) {
                 .map(|lower| lower.chords.clone());
             let mut line = old_line.clone();
             if let Some(lower_chords) = joined_lower_chords {
-                line.chords = rebase_chords(previous, text, &line.chords);
+                // Rebase in lyric coordinates: the display strings may carry a leading
+                // anchor on a marked line, whose bytes are not lyric offsets.
+                line.chords = rebase_chords(&lyric(previous), &lyric(text), &line.chords);
                 let prefix_len = lyric(previous).len() as u32;
                 for chord in lower_chords {
                     line.chords
@@ -620,15 +622,20 @@ fn apply_text(song: &mut Song, old: &str, next: &str) {
                 next_index += 1;
                 continue;
             }
-            if is_whole_line_replacement(previous, text) {
+            // Rebase and whole-line detection run in lyric coordinates: the display
+            // strings may carry a leading anchor on a marked line, whose bytes must
+            // not pollute the prefix/suffix comparison against lyric offsets.
+            let previous_lyrics = lyric(previous);
+            let next_lyrics = lyric(text);
+            if is_whole_line_replacement(&previous_lyrics, &next_lyrics) {
                 // The entire lyric text was replaced (a full-line selection typed
                 // over): keep the line's chord names, clamped/snapped to the new
                 // length, instead of dropping every chord inside the span (#80).
-                line.lyrics = lyric(text);
+                line.lyrics = next_lyrics;
                 line.normalize_chords();
             } else {
-                line.chords = rebase_chords(previous, text, &line.chords);
-                line.lyrics = lyric(text);
+                line.chords = rebase_chords(&previous_lyrics, &next_lyrics, &line.chords);
+                line.lyrics = next_lyrics;
             }
             replacement.push(line);
             old_index += 1;
@@ -648,12 +655,14 @@ fn apply_text(song: &mut Song, old: &str, next: &str) {
             Some(old_line) => {
                 let mut line = old_line.clone();
                 let previous = old_lines.get(index).copied().unwrap_or("");
-                if is_whole_line_replacement(previous, text) {
-                    line.lyrics = lyric(text);
+                let previous_lyrics = lyric(previous);
+                let next_lyrics = lyric(text);
+                if is_whole_line_replacement(&previous_lyrics, &next_lyrics) {
+                    line.lyrics = next_lyrics;
                     line.normalize_chords();
                 } else {
-                    line.chords = rebase_chords(previous, text, &line.chords);
-                    line.lyrics = lyric(text);
+                    line.chords = rebase_chords(&previous_lyrics, &next_lyrics, &line.chords);
+                    line.lyrics = next_lyrics;
                 }
                 new_lines.push(line);
             }
@@ -2822,6 +2831,34 @@ mod tests {
             song.lines[0].chords,
             vec![Chord::new(2, "A"), Chord::new(3, "A"), Chord::new(4, "B")],
             "displaced chords spread to the nearest available spots instead of overlapping"
+        );
+    }
+
+    #[test]
+    fn editing_a_marked_line_typed_from_empty_rebases_in_lyric_coordinates() {
+        // A section's first line that starts empty carries a display-only anchor in the
+        // editor text. Rebasing against that display string (3 anchor bytes) against
+        // lyric-relative chord offsets drifted chords at offset >= 3 by the anchor
+        // length: deleting 'a' pushed the chord on 'd' to the append slot instead of 'd'.
+        let root = TempRoot::new("sheet-anchor-rebase");
+        let mut rt = headless(&root, Some(fixtures::empty_song()));
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+        caret_at(&mut rt, starts[0] + ANCHOR.len_utf8());
+        type_text(&mut rt, "abcd");
+        rt.update(|s, _tx| {
+            assert!(crate::ui::chords::set_chord(s, 0, 3, "G"), "chord on 'd'");
+        });
+        rt.frame(0.0);
+
+        caret_at(&mut rt, starts[0] + ANCHOR.len_utf8());
+        press(&mut rt, Key::Delete, Mods::default());
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines[0].lyrics, "bcd");
+        assert_eq!(
+            song.lines[0].chords,
+            vec![Chord::new(2, "G")],
+            "the chord rides 'd' after the deletion before it"
         );
     }
 
