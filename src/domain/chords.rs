@@ -1,8 +1,11 @@
 //! Chord anchors: normalization, the text-edit rebase, and the one-time UTF-16 → UTF-8
 //! conversion used by the SwiftData migration.
 //!
-//! A chord decorates exactly one character and dies with it. Swift stored `ChordMark.offset` as
-//! a UTF-16 code unit because TextKit ranges are UTF-16; Rust stores a UTF-8 byte offset. Every
+//! A chord normally decorates one character. The plain rebase drops chords whose characters are
+//! genuinely deleted; the sheet layer adds two survival rules (#80): replacing a line's entire
+//! lyrics keeps that line's chord names clamped to the new text, and a deliberate two-line join
+//! shifts the lower line's chords onto the merged line. Swift stored `ChordMark.offset` as a
+//! UTF-16 code unit because TextKit ranges are UTF-16; Rust stores a UTF-8 byte offset. Every
 //! function here keeps offsets on a scalar boundary.
 
 use std::collections::BTreeMap;
@@ -45,7 +48,7 @@ impl Line {
 }
 
 /// Byte length of the common prefix of `a` and `b`, always on a scalar boundary.
-fn common_prefix_bytes(a: &str, b: &str) -> usize {
+pub fn common_prefix_bytes(a: &str, b: &str) -> usize {
     let mut prefix = 0;
     for ((at, left), (_, right)) in a.char_indices().zip(b.char_indices()) {
         if left != right {
@@ -57,7 +60,7 @@ fn common_prefix_bytes(a: &str, b: &str) -> usize {
 }
 
 /// Byte length of the common suffix of `a` and `b`, not overlapping `prefix`.
-fn common_suffix_bytes(a: &str, b: &str, prefix: usize) -> usize {
+pub fn common_suffix_bytes(a: &str, b: &str, prefix: usize) -> usize {
     let limit = a.len().min(b.len()).saturating_sub(prefix);
     let mut suffix = 0;
     for ((a_at, left), (b_at, right)) in a.char_indices().rev().zip(b.char_indices().rev()) {

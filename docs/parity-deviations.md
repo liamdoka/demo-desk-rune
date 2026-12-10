@@ -36,6 +36,13 @@ Visible differences from the shipped SwiftUI app (M9 + M10), and why. Every entr
    line from Return at the start of the marked line. This is the permanent B+C model chosen for
    #75, not a staging patch; dropping take attribution later is still possible without changing
    the line model. (U10/U11)
+13. **Chords survive whole-line lyric replacement and deliberate joins.** Replacing a line's
+   entire lyric text keeps its chord names, clamped to the new length, and a Backspace/Delete
+   join carries both lines' chords onto the merged line; the Swift text attributes dropped a
+   chord when its character did. A full-line selection no longer swallows the trailing newline,
+   so typing over a line replaces it in place instead of merging the line below. Emptying a
+   line's lyrics still normalizes its chords to one at column 0 until an explicit chord-only row
+   exists. (U10/U11, #80)
 
 ## Pending deliberate fixes
 

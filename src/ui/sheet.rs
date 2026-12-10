@@ -18,6 +18,10 @@
 //! **Scale.** Edits diff the paragraph list against the flat `Song::lines`, then touch only the
 //! changed lines. A Backspace/Delete that would join across a section boundary is refused
 //! ([`guard_section_boundary`]), so a join never has to guess which section owns the merged line.
+//! A single-paragraph selection is shrunk to exclude its trailing newline
+//! ([`normalize_line_selection`]), a whole-line replacement keeps the line's chords clamped to
+//! the new text, and a deliberate two-line join carries the lower line's chords onto the merged
+//! line.
 //!
 //! **Clipboard.** Copy/Cut and Paste ride Rune's `on_input_copy` / `on_input_paste` hooks. The OS
 //! clipboard always receives clean plain text (display anchors stripped, never chords), so other
@@ -39,7 +43,8 @@ use rune_kit::Kit;
 use crate::app::{AppError, AppState, ErrorKind, Selection};
 use crate::copy;
 use crate::domain::{
-    Chord, Line, LineId, SectionId, SectionKind, SectionMark, Song, SongId, rebase_chords,
+    Chord, Line, LineId, SectionId, SectionKind, SectionMark, Song, SongId, common_prefix_bytes,
+    common_suffix_bytes, rebase_chords,
 };
 use crate::store::{Store, StoreError};
 use crate::theme::{self, metrics};
@@ -503,6 +508,14 @@ fn common_prefix(old: &[&str], next: &[&str]) -> usize {
         .count()
 }
 
+/// Whether `text` replaces the whole of `previous` within one line: no common prefix
+/// and no common suffix at all, so the ordinary rebase would drop every chord on the
+/// line. A full-line replace keeps the chord names instead (#80); any shared edge
+/// keeps the partial-edit semantics.
+fn is_whole_line_replacement(previous: &str, text: &str) -> bool {
+    common_prefix_bytes(previous, text) == 0 && common_suffix_bytes(previous, text, 0) == 0
+}
+
 /// Length of the common line suffix, not overlapping the prefix.
 fn common_suffix(old: &[&str], next: &[&str], prefix: usize) -> usize {
     let limit = old.len().min(next.len()).saturating_sub(prefix);
@@ -567,9 +580,48 @@ fn apply_text(song: &mut Song, old: &str, next: &str) {
                 next_index += 2;
                 continue;
             }
+            // A deliberate join: this paragraph is the old line and the next old line
+            // concatenated (Backspace at the next line's start, Delete at this line's
+            // end). The lower line is spliced away below, so carry its chords onto the
+            // merged line at the first line's lyric length instead of dropping them
+            // (#80). Scoped to the simple two-line join; a partial join keeps the
+            // ordinary rebase below.
+            let lower_index = prefix + old_index + 1;
+            let joined_lower_chords: Option<Vec<Chord>> = song
+                .lines
+                .get(lower_index)
+                .filter(|_| lower_index < old_end)
+                .filter(|_| {
+                    text.len() == previous.len() + old_lines[lower_index].len()
+                        && text.starts_with(previous)
+                        && &text[previous.len()..] == old_lines[lower_index]
+                })
+                .map(|lower| lower.chords.clone());
             let mut line = old_line.clone();
-            line.chords = rebase_chords(previous, text, &line.chords);
-            line.lyrics = lyric(text);
+            if let Some(lower_chords) = joined_lower_chords {
+                line.chords = rebase_chords(previous, text, &line.chords);
+                let prefix_len = lyric(previous).len() as u32;
+                for chord in lower_chords {
+                    line.chords
+                        .push(Chord::new(prefix_len.saturating_add(chord.at), chord.name));
+                }
+                line.lyrics = lyric(text);
+                line.normalize_chords();
+                replacement.push(line);
+                old_index += 2;
+                next_index += 1;
+                continue;
+            }
+            if is_whole_line_replacement(previous, text) {
+                // The entire lyric text was replaced (a full-line selection typed
+                // over): keep the line's chord names, clamped/snapped to the new
+                // length, instead of dropping every chord inside the span (#80).
+                line.lyrics = lyric(text);
+                line.normalize_chords();
+            } else {
+                line.chords = rebase_chords(previous, text, &line.chords);
+                line.lyrics = lyric(text);
+            }
             replacement.push(line);
             old_index += 1;
             next_index += 1;
@@ -588,8 +640,13 @@ fn apply_text(song: &mut Song, old: &str, next: &str) {
             Some(old_line) => {
                 let mut line = old_line.clone();
                 let previous = old_lines.get(index).copied().unwrap_or("");
-                line.chords = rebase_chords(previous, text, &line.chords);
-                line.lyrics = lyric(text);
+                if is_whole_line_replacement(previous, text) {
+                    line.lyrics = lyric(text);
+                    line.normalize_chords();
+                } else {
+                    line.chords = rebase_chords(previous, text, &line.chords);
+                    line.lyrics = lyric(text);
+                }
                 new_lines.push(line);
             }
             None => new_lines.push(fresh_line(text)),
@@ -698,6 +755,42 @@ fn guard_section_boundary(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
         s.overlays.toast(copy::SECTION_BOUNDARY_HINT);
     }
     true
+}
+
+/// Shrink a single-paragraph selection that includes its trailing newline back to
+/// the visible lyric text (#80).
+///
+/// Rune's paragraph unit (triple-click) spans `line_start..next_line_start`, newline
+/// included, so typing over it would merge the next line into this one. When the
+/// selection is exactly one paragraph's range and a next paragraph exists, move the
+/// endpoint at the newline back one byte; an empty line collapses to a caret at its
+/// start. Multi-paragraph selections, selections ending mid-line and the last line
+/// (no trailing newline) are untouched. The shrunken range no longer matches the
+/// paragraph-plus-newline shape, so re-entry from the same handler is a no-op.
+/// Called from the field's `on_input_selection` handler in `chords::decorate`
+/// before chord selection/hover are cleared.
+pub(crate) fn normalize_line_selection(s: &mut AppState) {
+    let (anchor, focus) = {
+        let edit = &s.doc.edit;
+        let (lo, hi) = edit.range();
+        if lo == hi {
+            return;
+        }
+        let starts = paragraph_starts(&edit.text);
+        let Some(paragraph) = starts.iter().position(|&start| start == lo) else {
+            return;
+        };
+        let Some(&next_start) = starts.get(paragraph + 1) else {
+            return;
+        };
+        // Exactly this paragraph, newline included — nothing more, nothing less.
+        if hi != next_start || edit.text.as_bytes().get(hi - 1) != Some(&b'\n') {
+            return;
+        }
+        let shrink = |endpoint: usize| if endpoint == hi { hi - 1 } else { endpoint };
+        (shrink(edit.anchor), shrink(edit.focus))
+    };
+    s.doc.edit.set_selection(anchor, focus);
 }
 
 // --- clipboard: chord-preserving copy/paste ---------------------------------
@@ -2039,9 +2132,10 @@ mod tests {
                 .id,
             verse_id
         );
-        assert!(
-            song.lines[0].chords.is_empty(),
-            "replaced text drops its chords"
+        assert_eq!(
+            song.lines[0].chords,
+            vec![Chord::new(0, "E/B"), Chord::new(11, "Amaj7")],
+            "a whole-line replacement keeps its chord names, clamped to the new text (#80)"
         );
 
         // Deleting the whole first line: the Verse mark transfers to the line that now
@@ -2495,6 +2589,246 @@ mod tests {
         assert_eq!(
             song.lines[0].chords,
             vec![Chord::new(0, "C"), Chord::new(6, "G")]
+        );
+    }
+
+    // --- #80: full-line selection must not swallow the newline or drop chords ------
+
+    /// Triple-click the first paragraph of the sheet through the real pointer path.
+    fn triple_click_first_line(rt: &mut Runtime<AppState>) {
+        let line = match rt.text_line("lyrics", 0) {
+            Some(line) => line,
+            None => panic!("the sheet field is laid out"),
+        };
+        let (x, y) = (line.rect[0] + 30.0, line.rect[1] + line.rect[3] * 0.5);
+        for _ in 0..3 {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.0);
+        }
+        rt.frame(0.0);
+    }
+
+    #[test]
+    fn triple_click_line_selection_excludes_the_newline_and_replaces_in_place() {
+        let root = TempRoot::new("sheet-line80-triple");
+        let mut rt = headless(&root, Some(two_chord_song()));
+        let gamma_id = rt.state.doc.song.as_ref().expect("open").lines[1].id;
+
+        triple_click_first_line(&mut rt);
+
+        assert_eq!(
+            rt.state.doc.edit.range(),
+            (0, "alpha beta".len()),
+            "paragraph selection stops before the trailing newline: {:?}",
+            rt.state.doc.edit.selected()
+        );
+        type_text(&mut rt, "X");
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(
+            song.lines.len(),
+            3,
+            "typing must not merge the next line up"
+        );
+        assert_eq!(song.lines[0].lyrics, "X");
+        assert_eq!(song.lines[1].lyrics, "gamma delta");
+        assert_eq!(song.lines[1].id, gamma_id, "the next line is untouched");
+        assert_eq!(
+            song.lines[1].chords,
+            vec![Chord::new(0, "D"), Chord::new(6, "A")]
+        );
+        assert_eq!(song.lines[2].lyrics, "omega");
+    }
+
+    #[test]
+    fn cmd_shift_right_selects_only_the_line_text() {
+        let root = TempRoot::new("sheet-line80-cmd-shift-right");
+        let mut rt = headless(&root, Some(two_chord_song()));
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+
+        caret_at(&mut rt, starts[0]);
+        press(
+            &mut rt,
+            Key::Right,
+            Mods {
+                cmd: true,
+                shift: true,
+                ..Mods::default()
+            },
+        );
+
+        assert_eq!(
+            rt.state.doc.edit.range(),
+            (starts[0], starts[0] + "alpha beta".len()),
+            "Cmd+Shift+Right stops at the line end without the newline: {:?}",
+            rt.state.doc.edit.selected()
+        );
+        type_text(&mut rt, "X");
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines.len(), 3, "no merge with the line below");
+        assert_eq!(song.lines[0].lyrics, "X");
+        assert_eq!(song.lines[1].lyrics, "gamma delta");
+    }
+
+    #[test]
+    fn replacing_a_line_keeps_its_chords() {
+        let root = TempRoot::new("sheet-line80-keep-own");
+        let mut rt = headless(&root, Some(two_chord_song()));
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+
+        caret_at(&mut rt, starts[0]);
+        select(&mut rt, starts[0], starts[0] + "alpha beta".len());
+        type_text(&mut rt, "X");
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines[0].lyrics, "X");
+        assert_eq!(
+            song.lines[0].chords,
+            vec![Chord::new(0, "C"), Chord::new(1, "G")],
+            "whole-line replacement keeps the chord names, clamped to the new length"
+        );
+    }
+
+    #[test]
+    fn replacing_a_line_keeps_the_next_lines_chords() {
+        let root = TempRoot::new("sheet-line80-keep-next");
+        let mut rt = headless(&root, Some(two_chord_song()));
+        let before = rt.state.doc.song.as_ref().expect("open").lines.clone();
+
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+        caret_at(&mut rt, starts[0]);
+        select(&mut rt, starts[0], starts[0] + "alpha beta".len());
+        type_text(&mut rt, "X");
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines.len(), 3);
+        assert_eq!(song.lines[1].id, before[1].id, "the next line keeps its id");
+        assert_eq!(
+            song.lines[1].section, before[1].section,
+            "the next line keeps its section ownership"
+        );
+        assert_eq!(
+            song.lines[1].chords,
+            vec![Chord::new(0, "D"), Chord::new(6, "A")]
+        );
+        assert_eq!(song.lines[1].lyrics, "gamma delta");
+        assert!(
+            song.lines[0].section.is_some(),
+            "the replaced line keeps its own mark"
+        );
+    }
+
+    #[test]
+    fn backspace_join_keeps_both_lines_chords() {
+        let root = TempRoot::new("sheet-line80-join-backspace");
+        let mut rt = headless(&root, Some(two_chord_song()));
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+
+        caret_at(&mut rt, starts[1]);
+        press(&mut rt, Key::Backspace, Mods::default());
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines.len(), 2);
+        assert_eq!(song.lines[0].lyrics, "alpha betagamma delta");
+        assert_eq!(
+            song.lines[0].chords,
+            vec![
+                Chord::new(0, "C"),
+                Chord::new(6, "G"),
+                Chord::new(10, "D"),
+                Chord::new(16, "A"),
+            ],
+            "the lower line's chords shift onto the merged line"
+        );
+        assert_eq!(song.lines[1].lyrics, "omega");
+    }
+
+    #[test]
+    fn delete_join_keeps_both_lines_chords() {
+        let root = TempRoot::new("sheet-line80-join-delete");
+        let mut rt = headless(&root, Some(two_chord_song()));
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+
+        caret_at(&mut rt, starts[1] - 1);
+        press(&mut rt, Key::Delete, Mods::default());
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines.len(), 2);
+        assert_eq!(song.lines[0].lyrics, "alpha betagamma delta");
+        assert_eq!(
+            song.lines[0].chords,
+            vec![
+                Chord::new(0, "C"),
+                Chord::new(6, "G"),
+                Chord::new(10, "D"),
+                Chord::new(16, "A"),
+            ],
+            "the lower line's chords shift onto the merged line"
+        );
+        assert_eq!(song.lines[1].lyrics, "omega");
+    }
+
+    #[test]
+    fn normalize_line_selection_leaves_multi_paragraph_and_last_line_selections_alone() {
+        let mut s = AppState::default();
+        s.doc.open(two_chord_song());
+        // "alpha beta\ngamma delta\nomega": a two-paragraph range keeps its newline.
+        s.doc.edit.set_selection(0, 23);
+        normalize_line_selection(&mut s);
+        assert_eq!(
+            s.doc.edit.range(),
+            (0, 23),
+            "multi-paragraph selections are untouched"
+        );
+        // The last line has no trailing newline to give back.
+        s.doc.edit.set_selection(23, 28);
+        normalize_line_selection(&mut s);
+        assert_eq!(s.doc.edit.range(), (23, 28));
+        // A selection ending mid-line is not a paragraph selection.
+        s.doc.edit.set_selection(0, 5);
+        normalize_line_selection(&mut s);
+        assert_eq!(s.doc.edit.range(), (0, 5));
+    }
+
+    #[test]
+    fn normalize_line_selection_collapses_an_empty_line_to_a_caret() {
+        let mut song = fixtures::empty_song();
+        song.lines[0].lyrics = "alpha".to_string();
+        song.lines.push(Line::new(""));
+        song.lines.push(Line::new("omega"));
+        let mut s = AppState::default();
+        s.doc.open(song);
+        assert_eq!(s.doc.edit.text, "alpha\n\nomega");
+        // The empty paragraph is bytes 6..7 (its newline); selecting it exactly shrinks
+        // to a caret at the line start instead of selecting the break.
+        s.doc.edit.set_selection(6, 7);
+        normalize_line_selection(&mut s);
+        assert_eq!(s.doc.edit.range(), (6, 6));
+    }
+
+    #[test]
+    fn partial_replace_still_drops_only_the_replaced_characters_chord() {
+        // #80 scope guard: replacing one character is not a whole-line replacement, so
+        // the chord on that character dies while the chord after it shifts normally.
+        let root = TempRoot::new("sheet-line80-partial");
+        let mut rt = headless(&root, Some(two_chord_song()));
+
+        caret_at(&mut rt, 0);
+        select(&mut rt, 0, 1);
+        type_text(&mut rt, "X");
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines[0].lyrics, "Xlpha beta");
+        assert_eq!(
+            song.lines[0].chords,
+            vec![Chord::new(6, "G")],
+            "C sat on the replaced `a`; G survives in place"
+        );
+        assert_eq!(
+            song.lines[1].chords,
+            vec![Chord::new(0, "D"), Chord::new(6, "A")]
         );
     }
 
