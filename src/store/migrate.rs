@@ -3,7 +3,7 @@
 //! Read-only, idempotent and all-or-nothing at the document level:
 //!
 //! 1. If `migrated-v2.json` exists, do nothing.
-//! 2. Find the store (next to `Songs/`, per the shipped Swift app). Absent = silent skip.
+//! 2. Find the store beside `Songs/`. Absent = silent skip.
 //! 3. Copy `store{,-wal,-shm}` into `Backup/DemoDeskV2.store.<unix>` **before** reading. The
 //!    original is never opened, so it can never be modified.
 //! 4. Read the backup and convert every row into a [`Song`] in memory — UUID blobs, Core Data
@@ -13,7 +13,7 @@
 //!    source and the backup intact and the marker absent, so the next launch retries.
 //!
 //! Verified against the live store on this machine (`ZSONGRECORD` 11 columns, `ZTAKERECORD` 14
-//! columns, 16-byte UUID blobs, `ZDOCUMENTDATA` as UTF-8 JSON with Swift's `type` key, take paths
+//! columns, 16-byte UUID blobs, `ZDOCUMENTDATA` as UTF-8 JSON with a `type` key, take paths
 //! already `Takes/Take_5_….m4a`).
 
 use std::fs;
@@ -82,11 +82,13 @@ pub struct MigrationReport {
 
 impl MigrationReport {
     /// True when there was no SwiftData store to import (a clean install).
+    #[cfg(test)]
     pub fn skipped(&self) -> bool {
         !self.already_migrated && self.source.is_none()
     }
 
     /// True when this run wrote documents.
+    #[cfg(test)]
     pub fn imported(&self) -> bool {
         self.songs_imported > 0 || self.takes_imported > 0
     }
@@ -484,7 +486,7 @@ fn core_data_timestamp(
     Ok(format_timestamp(at))
 }
 
-/// Swift clamps BPM to 40…=240 in its UI; anything outside that never came from the UI.
+/// Valid tempos in the source library are 40 through 240 BPM.
 fn bpm(value: i64) -> Option<u16> {
     u16::try_from(value)
         .ok()
@@ -502,7 +504,7 @@ fn non_empty(value: Option<String>) -> Option<String> {
 
 // --- document JSON ----------------------------------------------------------
 
-/// Swift's `SongDocument` as written into `ZDOCUMENTDATA` (keys `sections`, `notes`, `type`,
+/// Source document stored in `ZDOCUMENTDATA` (keys `sections`, `notes`, `type`,
 /// `offset`). Kotlin-free and tolerant: unknown section types become `Custom`.
 #[derive(Deserialize)]
 struct LegacyDocument {
@@ -547,8 +549,7 @@ struct DecodedDocument {
 }
 
 fn decode_document(bytes: Option<&[u8]>, store: &Path) -> Result<DecodedDocument, StoreError> {
-    // Swift's `SongRecord.encode` writes `Data()` when encoding fails; treat that as empty,
-    // but never silently drop bytes that claim to be JSON.
+    // Empty source data represents a document whose encoding failed. Malformed JSON is reported.
     let Some(bytes) = bytes.filter(|bytes| !bytes.is_empty()) else {
         return Ok(DecodedDocument {
             notes: String::new(),
@@ -608,7 +609,7 @@ fn convert_line(legacy: LegacyLine) -> Line {
         if name.is_empty() {
             continue;
         }
-        // Swift offsets are UTF-16 code units; the document is UTF-8 bytes.
+        // Convert source UTF-16 offsets to UTF-8 lyric bytes.
         let utf16 = u32::try_from(chord.offset.max(0)).unwrap_or(u32::MAX);
         chords.push(Chord {
             at: utf16_to_byte_offset(&lyrics, utf16),

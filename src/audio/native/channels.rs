@@ -1,16 +1,7 @@
 //! Channel selection: turn the device's native interleaved `f32` PCM into the take's layout.
 //!
-//! Pure functions, no OS calls, so the four modes are testable without a microphone. The device is
-//! always opened at its **native** channel count (see `research/08-native-capture-bridge.md`
-//! §1.1): asking AudioQueue for one channel makes it downmix before we see samples, which makes
-//! Left/Right impossible and the "never clips" mix law someone else's.
-//!
-//! ```ignore
-//! let stereo = [0.5, -0.5, 0.25, -0.25];
-//! let mut out = Vec::new();
-//! extract_into(ChannelMode::Left, &stereo, 2, &mut out)?;
-//! assert_eq!(out, [0.5, 0.25]);
-//! ```
+//! The input stream uses the device's native channel count so selection and mixing operate on
+//! individual channels.
 
 use crate::audio::capture::ChannelMode;
 

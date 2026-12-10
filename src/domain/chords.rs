@@ -4,7 +4,7 @@
 //! A chord normally decorates one character. The plain rebase drops chords whose characters are
 //! genuinely deleted; the sheet layer adds two survival rules (#80): replacing a line's entire
 //! lyrics keeps that line's chord names clamped to the new text, and a deliberate two-line join
-//! shifts the lower line's chords onto the merged line. Swift stored `ChordMark.offset` as a
+//! shifts the lower line's chords onto the merged line. The migration source stores chord offsets as a
 //! UTF-16 code unit because TextKit ranges are UTF-16; Rust stores a UTF-8 byte offset. Every
 //! function here keeps offsets on a scalar boundary.
 
@@ -91,10 +91,10 @@ pub fn common_suffix_bytes(a: &str, b: &str, prefix: usize) -> usize {
 ///
 /// - chords entirely before the change are unchanged,
 /// - chords inside the replaced span are dropped (deleting the chorded character deletes the
-///   chord, exactly as the Swift text attributes did),
+///   chord),
 /// - chords after the change shift by the byte delta,
 /// - a chord sitting exactly on a pure insertion point stays at that offset, so typing at the
-///   chord's character keeps the chord there (`U02`),
+///   chord's character keeps the chord there,
 /// - the result is snapped to scalar boundaries, clamped, and stable-sorted by offset.
 ///
 /// Multiple distinct chords at one offset survive in insertion order (#83); only an exact
@@ -156,6 +156,7 @@ pub fn utf16_to_byte_offset(text: &str, utf16: u32) -> u32 {
 }
 
 /// Convert a batch of UTF-16 offsets. The migration uses this per line.
+#[cfg(test)]
 pub fn utf16_to_byte_offsets(text: &str, offsets: &[u32]) -> Vec<u32> {
     offsets
         .iter()
@@ -164,6 +165,7 @@ pub fn utf16_to_byte_offsets(text: &str, offsets: &[u32]) -> Vec<u32> {
 }
 
 /// Inverse conversion, for diagnostics and round-trip tests. Snaps down to a scalar boundary.
+#[cfg(test)]
 pub fn byte_to_utf16_offset(text: &str, byte: u32) -> u32 {
     let at = floor_char_boundary(text, byte as usize);
     text[..at].chars().map(|ch| ch.len_utf16() as u32).sum()

@@ -1,36 +1,23 @@
-//! Song details, notes and the section editor. U13 owns the views.
-//!
-//! The popovers are built here and mounted by [`crate::ui::overlays`] (see [`details_body`] and
-//! [`section_body`]); the typed helpers below are the state transitions the bodies call.
-//!
-//! Product rules (Swift `SongDetailsEditor` / `SectionEditor`):
-//! - Facts save on change, notes ride the sheet's save path.
-//! - A blank song name commits as `Untitled Song`; a blank section title cannot be saved.
-//! - A new section's title follows the type until the user edits the title themselves.
-//! - The last section can never be deleted (the domain refuses it; the UI hides Delete).
+//! Song details, notes and section editing.
 
 use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text};
 use rune_kit::headless;
-use rune_kit::{Button, ButtonVariant, ControlSize, Field, Kit, Switch, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Field, Kit, TextInput};
 
 use crate::app::{AppState, Selection};
 use crate::domain::{self, SectionKind, SectionMark, Song};
 use crate::theme::{self, type_};
-use crate::ui::overlays::OverlayKey;
+use crate::ui::{chrome, overlays::OverlayKey};
 
-/// Keys the shipped picker lists, in its order.
 pub const KEYS: [&str; 12] = [
     "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B",
 ];
 
-/// Meters the shipped picker lists, in its order.
 pub const METERS: [&str; 5] = ["4/4", "3/4", "6/8", "12/8", "2/4"];
 
-/// Tempo bounds (shipped `Stepper(in: 40...240)`).
 pub const BPM_MIN: u16 = 40;
 pub const BPM_MAX: u16 = 240;
 
-/// Capo bounds (shipped `Stepper(in: 0...12)`).
 pub const CAPO_MIN: u8 = 0;
 pub const CAPO_MAX: u8 = 12;
 
@@ -38,7 +25,7 @@ pub const CAPO_MAX: u8 = 12;
 const NOTES_TYPE: TextStyle = TextStyle::new(11.0, 400.0).lh(15.0);
 /// `NotesTextEditor` frame height.
 const NOTES_H: f32 = 96.0;
-/// The popover surface widths (Swift `.frame(width: 360 / 440)`, padding 20).
+/// Fixed popover dimensions.
 ///
 /// The surface pins these, not the body: a fixed-width child can never widen a `max_w` parent,
 /// so a body that spelled out 360 inside the kit's 320 clamp overflowed its own border (#23).
@@ -47,7 +34,7 @@ const NOTES_H: f32 = 96.0;
 pub const DETAILS_W: f32 = 360.0;
 pub const SECTION_W: f32 = 440.0;
 pub const POPOVER_PAD: f32 = 20.0;
-/// The facts grid's cell width (Swift `cell` `.frame(width: 150)`).
+/// The facts grid's cell width.
 const FACT_CELL_W: f32 = 150.0;
 
 /// The draft the section editor is editing.
@@ -63,7 +50,7 @@ pub struct SectionDraft {
 
 /// Everything the details/section surfaces hold between frames.
 ///
-/// `DetailsUi` is the only `AppState` field U13 owns. Defaults are empty: [`sync`] seeds the
+/// [`sync`] seeds the
 /// editors from the loaded document whenever the popover opens (or a scene sets one up).
 #[derive(Default)]
 pub struct DetailsUi {
@@ -308,7 +295,7 @@ pub fn save_section(s: &mut AppState, tx: &mut Tx) -> bool {
     let kind = s.details.section.kind;
     let existing = s.details.section.section;
 
-    // A structural change flushes the previous document first (U10's rule).
+    // Flush pending edits before changing the section structure.
     crate::ui::save::flush(s, tx);
 
     let section_id = if let Some(id) = existing {
@@ -494,23 +481,11 @@ fn slug(value: &str) -> String {
     out
 }
 
-fn kind_slug(kind: SectionKind) -> &'static str {
-    match kind {
-        SectionKind::Intro => "intro",
-        SectionKind::Verse => "verse",
-        SectionKind::PreChorus => "pre-chorus",
-        SectionKind::Chorus => "chorus",
-        SectionKind::Bridge => "bridge",
-        SectionKind::Outro => "outro",
-        SectionKind::Custom => "custom",
-    }
-}
-
 fn type_cell(s: &AppState, k: &Kit, kind: SectionKind) -> El {
     let selected = s.details.section.kind == kind;
     let tint = theme::section_color(kind, k.dark);
     let face = row()
-        .key(format!("section-type-{}", kind_slug(kind)))
+        .key(format!("section-type-{}", chrome::kind_slug(kind)))
         .h(28.0)
         .grow(1.0)
         .min_w(132.0)
@@ -691,18 +666,7 @@ fn mono_lyrics_row(s: &AppState, k: &Kit) -> El {
                 .font(type_::LABEL)
                 .color(k.c.text_base),
         )
-        .child(
-            Switch::new(s.mono_lyrics)
-                .on_toggle(|s: &mut AppState| {
-                    s.mono_lyrics = !s.mono_lyrics;
-                    let mut prefs = crate::store::Prefs::open();
-                    let _ = prefs.set_mono_lyrics(s.mono_lyrics);
-                })
-                .build(k)
-                // A11y label only: the row already prints the visible text.
-                .label("Monospace lyrics")
-                .key("details-mono-toggle"),
-        )
+        .child(chrome::monospace_lyrics_switch(s, k, "details-mono-toggle"))
 }
 
 /// The notes scratchpad: 96 pt, plain, 11 pt, no spellcheck or corrections.
@@ -751,22 +715,13 @@ fn notes_editor(s: &AppState, k: &Kit) -> El {
         )
 }
 
-/// The body for the two overlays U13 owns; `None` for keys other units fill.
-///
-/// `overlays::body` is one line: `details::overlay_body(s, k, key)
-/// .unwrap_or_else(|| chrome::overlay_body(k, key.key()))`.
+/// Render the active document form.
 pub fn overlay_body(s: &AppState, k: &Kit, key: OverlayKey) -> Option<El> {
     match key {
         OverlayKey::SongDetails => Some(details_body(s, k)),
         OverlayKey::SectionEditor => Some(section_body(s, k)),
         _ => None,
     }
-}
-
-/// Close Song Details, committing a blank name first (the shipped `.onDisappear(perform: save)`).
-pub fn close(s: &mut AppState) {
-    commit_name(s);
-    s.overlays.close();
 }
 
 /// The section editor body: title, type grid, Delete / Cancel / Add-Save.
@@ -855,7 +810,7 @@ pub fn section_body(s: &AppState, k: &Kit) -> El {
 // Scene
 // ---------------------------------------------------------------------------------------------
 
-/// Scene `details`: seed the shipped fixture and raise the popover.
+/// Scene `details`: seed the fixture and raise the popover.
 pub fn scene_details(s: &mut AppState) {
     s.doc.song = Some(crate::domain::fixtures::small_song());
     sync(s);
@@ -1309,7 +1264,7 @@ mod tests {
 
     #[test]
     fn more_export_reports_failed_rename_and_removes_the_temporary_file() {
-        let root = TempRoot::new("u13-export-failure");
+        let root = TempRoot::new("export-failure");
         let blocked = root.path().join("Blocked.txt");
         std::fs::create_dir(&blocked).expect("a directory cannot be exported over");
         let mut rt = export_runtime(&root);
@@ -1343,7 +1298,7 @@ mod tests {
     fn more_export_preserves_existing_file_when_destination_is_read_only() {
         use std::os::unix::fs::PermissionsExt;
 
-        let root = TempRoot::new("u13-export-read-only");
+        let root = TempRoot::new("export-read-only");
         let path = root.path().join("Half Light.txt");
         std::fs::write(&path, "previous export").expect("existing export");
         let mut rt = export_runtime(&root);
@@ -1366,12 +1321,18 @@ mod tests {
     #[test]
     fn more_export_replaces_existing_file_and_toasts() {
         use std::io::Read;
-        let root = TempRoot::new("u13-export");
+        let root = TempRoot::new("export");
         let path = root.path().join("Half Light.txt");
         std::fs::write(&path, "previous export").expect("existing export");
         let mut old_file = std::fs::File::open(&path).expect("open existing export");
         let mut rt = export_runtime(&root);
-        let expected = domain::plain_text(rt.state.doc.song.as_ref().expect("fixture"), true);
+        let expected = rt
+            .state
+            .doc
+            .song
+            .as_ref()
+            .expect("fixture")
+            .plain_text(true);
 
         let (kind, options) = rt.file_dialog().expect("the save dialog is pending");
         assert_eq!(kind, rune::FileDialogKind::Save);

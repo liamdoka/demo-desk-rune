@@ -1,4 +1,4 @@
-//! Accessibility-tree assertions for the three surfaces that matter most (U15).
+//! Accessibility-tree assertions for the app workspace and Settings.
 //!
 //! `rt.accessibility_json()` is the same tree VoiceOver reads: role, key, name, value, range and
 //! states. The tests assert what a reader hears, not how the view is built — pixels and element
@@ -390,7 +390,7 @@ mod tests {
     /// Live regions: the record key tells VoiceOver what started or stopped, without moving focus.
     #[test]
     fn recording_start_and_stop_are_announced() {
-        let root = TempRoot::new("u15-a11y-record");
+        let root = TempRoot::new("a11y-record");
         FakeMicrophone::silence().install();
         let mut s = AppState::default();
         console::scene_armed(&mut s);
@@ -431,7 +431,7 @@ mod tests {
     /// A failed save is both an alert banner and an assertive live-region message.
     #[test]
     fn save_failure_is_announced() {
-        let root = crate::testsupport::TempRoot::new("u15-a11y-save");
+        let root = crate::testsupport::TempRoot::new("a11y-save");
         let blocked = root.path().join("blocked");
         std::fs::write(&blocked, b"not a directory").expect("write blocker");
         let mut s = AppState::default();

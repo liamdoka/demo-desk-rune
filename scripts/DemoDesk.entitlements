@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Entitlements for the shipped Demo Desk build (decision D4: App Sandbox stays on).
+  Entitlements for the shipped Demo Desk build.
 
   - app-sandbox: the app has always shipped sandboxed and AppDirs resolves inside the container.
   - device.audio-input: capture needs the microphone under the hardened runtime.

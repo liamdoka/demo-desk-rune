@@ -13,7 +13,7 @@ the migration and any future re-import rely on.
 ```
 <data>/
   Songs/
-    <SONG-UUID>/                    # uppercase, hyphenated (what Swift's UUID().uuidString wrote)
+    <SONG-UUID>/                    # uppercase, hyphenated
       song.json
       Takes/
         Take_3_2026-11-30T12-16-07.m4a
@@ -96,7 +96,7 @@ A file whose `id` does not match its folder name is reported as corrupt and left
 | `key`, `capo`, `time_signature` | Song details; `capo` is `0..=12`, meter is one of the shipped values. |
 | `notes` | Free text. Notes are never part of the lyric flow and export once at the end. |
 | `main_take` | A take id, or `null`. The derived main-take rule falls back to the earliest take. |
-| `lines[]` | Flat lyric paragraphs in document order (schema v2). At least one line, and the first line always carries a section mark (`Verse 1` is synthesized when a document has none). Empty strings are **real lines** (decision D2); an empty section is a marked empty line. Schema v1 documents (`sections[]` containers) convert to this shape in memory on read and are never rewritten by a read. |
+| `lines[]` | Flat lyric paragraphs in document order (schema v2). At least one line, and the first line always carries a section mark (`Verse 1` is synthesized when a document has none). Empty strings are **real lines**; an empty section is a marked empty line. Schema v1 documents (`sections[]` containers) convert to this shape in memory on read and are never rewritten by a read. |
 | `lines[].section` | Optional section mark, present on exactly the line that starts a section: `{id, kind, title}`. `kind` is `Intro`, `Verse`, `Pre-Chorus` (aliases accepted), `Chorus`, `Bridge`, `Outro`, `Custom`. A section runs from its marked line to the line before the next mark. |
 | `lines[].chords[]` | Chord anchors. `at` is a **UTF-8 byte offset** into `lines[].lyrics`, clamped to the line; multiple distinct chords may share one offset (kept in order), and only exact duplicates (`at` plus case-insensitive `name`) are normalized away. |
 | `takes[]` | Recording versions. `section` is nullable: deleting a section drops the anchor but keeps `section_snapshot`, so the display name survives. |
@@ -112,11 +112,9 @@ failure after the rename is reported as a warning because the new file is alread
 
 ## Takes
 
-- **File name:** `Takes/Take_<number>_<created_at with `:`→`-`>.m4a`. The path is derived from the
-  take number and whole-second timestamp; a name clash is not uniquified yet, so a same-number,
-  same-second write can replace an earlier file. Making the stored path the *actually written,
-  uniquified* name is deliberate fix 2 in [`plan/00-charter.md`](plan/00-charter.md).
-- **Format:** AAC/M4A in the shipped build (U05's `ExtAudioFile` writer). Under the fake microphone
+- **File name:** `Takes/Take_<number>_<timestamp>.m4a`. The timestamp uses whole seconds and
+  hyphens in the time portion. The take number and timestamp together determine the file path.
+- **Format:** AAC/M4A with native capture. Under the fake microphone
   in headless runs the bytes are 16-bit mono WAV even though the path ends `.m4a`; this is a test
   facility only and both the peaks decoder and the player accept it.
 - **Shared audio:** "Save as Take N" creates a new row with its own trim and the same `file`. Delete
@@ -173,7 +171,7 @@ the library list is read.
    Data timestamps (seconds since 2001-01-01 UTC), the `ZDOCUMENTDATA` JSON, and UTF-16 chord
    offsets → UTF-8 byte offsets (property-tested over emoji and combining marks).
 5. Write each `song.json` atomically. Audio files stay exactly where they are; song folders keep the
-   uppercase UUID the Swift app used. The marker is written **last**.
+   uppercase UUID. The marker is written **last**.
 
 An error before step 5 writes nothing. An error during step 5 leaves the source and the backup
 intact and the marker absent, so the next launch retries.

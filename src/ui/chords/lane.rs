@@ -1,11 +1,7 @@
-//! Chord geometry and painting: character positions, the lane strip, chips, section rules and
-//! take flags.
+//! Chord chips, section rules and take flags.
 //!
-//! Geometry is the U01 verdict B shape. A chip's painted x comes from the keyed
-//! `TextHighlight`'s layout rect; a drag target and a pre-set snap use the same
-//! `measure(prefix)` arithmetic the spike validated (worst error 0.008 pt on a proportional
-//! field). Nothing here reshapes text: highlights, overlines and line widgets are paint/layout
-//! decorations.
+//! Keyed text highlights supply painted chip positions. Placement and dragging measure the text
+//! prefix to find the nearest character.
 
 use rune::text::measure;
 use rune::{Color, Cx, El, TextHighlight, TextStyle, col, el, row, text};
@@ -15,12 +11,11 @@ use crate::domain::format_duration;
 use crate::theme::{self, metrics};
 
 use super::DragState;
+use crate::ui::sheet::{ANCHOR, paragraph_starts};
 
-/// The display-only anchor character U10 materialises before an empty section line.
-const ANCHOR: char = '\u{200b}';
 /// Paint-only chip vpad (the highlight leaves room above/below the glyphs).
 const CHIP_VPAD: f32 = 2.5;
-/// The shipped collision pad, in points.
+/// Padding between adjacent chord chips.
 pub(super) const COLLISION_PAD: f32 = 2.0;
 /// Horizontal gap between pills fanned from one chord offset (#83), in points.
 pub(super) const CLUSTER_GAP: f32 = 4.0;
@@ -28,26 +23,15 @@ pub(super) const CLUSTER_GAP: f32 = 4.0;
 /// One paragraph and the line it belongs to. Paragraph indices are global (`\n`-delimited),
 /// while chord offsets are relative to the line's lyrics. `line` is the flat `Song::lines`
 /// index (the same number as `paragraph` while the sheet is in sync) and is the source of
-/// truth for addressing a line; `section`/`local` describe the owning mark for colouring.
+/// truth for addressing a line; `section` identifies the owning mark for colouring.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct LineSlot {
     pub paragraph: usize,
     pub line: usize,
     pub section: usize,
-    pub local: usize,
     pub start: usize,
     pub end: usize,
     pub lyrics_start: usize,
-}
-
-pub(super) fn paragraph_starts(text: &str) -> Vec<usize> {
-    let mut starts = Vec::new();
-    let mut at = 0usize;
-    for line in text.split('\n') {
-        starts.push(at);
-        at += line.len() + 1;
-    }
-    starts
 }
 
 pub(super) fn line_slots(s: &AppState) -> Vec<LineSlot> {
@@ -58,11 +42,9 @@ pub(super) fn line_slots(s: &AppState) -> Vec<LineSlot> {
     let starts = paragraph_starts(text);
     let mut slots = Vec::new();
     let mut section_index: Option<usize> = None;
-    let mut section_start = 0usize;
     for (line, lyric_line) in song.lines.iter().enumerate() {
         if lyric_line.section.is_some() {
             section_index = Some(section_index.map_or(0, |index| index + 1));
-            section_start = line;
         }
         let Some(&start) = starts.get(line) else {
             return slots;
@@ -85,7 +67,6 @@ pub(super) fn line_slots(s: &AppState) -> Vec<LineSlot> {
             paragraph: line,
             line,
             section: section_index.unwrap_or(0),
-            local: line - section_start,
             start,
             end,
             lyrics_start,
@@ -98,14 +79,6 @@ pub(super) fn slot_for(s: &AppState, paragraph: usize) -> Option<LineSlot> {
     line_slots(s)
         .into_iter()
         .find(|slot| slot.paragraph == paragraph)
-}
-
-pub(super) fn section_of_paragraph(s: &AppState, paragraph: usize) -> Option<usize> {
-    slot_for(s, paragraph).map(|slot| slot.section)
-}
-
-pub(super) fn local_of_paragraph(s: &AppState, paragraph: usize) -> Option<usize> {
-    slot_for(s, paragraph).map(|slot| slot.local)
 }
 
 pub(super) fn line_text<'a>(text: &'a str, slot: &LineSlot) -> &'a str {
@@ -123,7 +96,8 @@ fn char_at(text: &str, at: usize) -> Option<(usize, usize)> {
 }
 
 /// Absolute byte of `chord`'s character in the sheet text. A chord at (or past) the end rides the
-/// last character, matching the shipped `min(offset, count - 1)`.
+/// last character.
+#[cfg(test)]
 pub(super) fn chord_abs(
     text: &str,
     slot: &LineSlot,
@@ -174,7 +148,7 @@ pub(super) fn chip_width(name: &str, style: TextStyle) -> f32 {
 
 /// The style the sheet's lyrics actually paint in.
 ///
-/// Geometry that measures a line must use this, never [`theme::type_::BODY`]: the mono setting
+/// Geometry follows the same font as the lyric field: monospace
 /// and the Settings text size both change the character advance. Measuring mono lyrics with the
 /// proportional 15 pt body put the hover marker and the click target short of the caret (about
 /// three-quarters of the way along a 28-character line).
@@ -495,8 +469,7 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
                     continue;
                 };
                 // The pill in the lane is the chip. The text highlight supplies the glyph
-                // geometry (and the caret/selection rectangles) only, exactly as the shipped
-                // text view drew no chip over the character.
+                // geometry and the caret and selection rectangles.
                 //
                 // A dragged chip keeps its highlight: its x is where the pill sits, and Rune
                 // cancels a held drag the moment the pressed element unmounts.
@@ -707,7 +680,7 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
 
         if paragraph == 0 {
             // The top lane is a zero-height overlay above the field: its strip paints (and takes
-            // presses) in the field's top padding, matching `chipMinY` in the shipped style.
+            // presses) in the field's top padding.
             top = top.child(
                 strip
                     .absolute(0.0, -metrics::LANE_OFFSET)
@@ -726,9 +699,7 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
     // Section rules and take flags are absolute in the sheet content, from the keyed anchor's
     // unscrolled layout. The wrapper shares the field's origin, so subtracting the field origin
     // gives the absolute child's local point.
-    // Rune's `LineFill` paints a band the height of the line; the shipped rule is a 1 pt
-    // hairline plus a 28×2 segment, so both are absolute shapes placed from the same keyed
-    // section anchor the flag uses.
+    // Each section rule is a one-point line positioned from its section anchor.
     if !composing && field_width > 0.0 {
         for (anchor_index, anchor) in s.doc.anchors.iter().enumerate() {
             let Some(top) = section_top(cx, anchor_index, anchor.line) else {
@@ -736,8 +707,6 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
             };
             let y = top - field_y - metrics::RULE_OFFSET;
             let color = theme::section_color(anchor.kind, dark);
-            // One full-width rule in the section colour. The shipped 28 pt stub read as a stray
-            // mark at the left of the line; a full rule separates sections instead.
             overlay = overlay.child(
                 el().key(format!("section-rule-{anchor_index}"))
                     .absolute(0.0, y)
@@ -796,7 +765,7 @@ fn hide_dragged(s: &AppState, line: usize, index: usize) -> bool {
         .is_some_and(|drag| drag.moved && drag.line == line && drag.index == index)
 }
 
-/// The shipped 6 pt pad around the 8 pt insertion marker.
+/// Hit padding around the insertion marker.
 const MARKER_HIT_PAD: f32 = 6.0;
 
 /// The insertion marker's absolute byte for a pointer at `offset` whose field-space x is `x`, or
@@ -847,10 +816,8 @@ fn clear_lane_hover(s: &mut AppState, paragraph: usize) {
     }
 }
 
-/// A press in a lane: only the insertion marker (plus its 6 pt pad) adds a chord, as the shipped
-/// `mouseDown` did. The editor opens empty; the chip is created on a non-empty commit. `x` is the
-/// press point in the field's own points (`window_x - field_x`), which is also what the marker's
-/// paint geometry uses.
+/// Pressing the insertion marker or its hit padding opens an empty chord editor. The marker
+/// and hit test both use `x` relative to the lyric field.
 fn press_lane(
     s: &mut AppState,
     paragraph: usize,
@@ -903,15 +870,14 @@ fn drop_target(paragraph: usize, lyrics: &str, rel: usize, color: Color, style: 
         .a11y_hidden()
 }
 
-/// The character tint under a drag's snapped target: the theme accent at the shipped 18% wash.
+/// The character tint under a drag's snapped target: the theme accent at 18% opacity.
 /// It follows the same scheme as the chip outline and hover rail, so a non-default theme does
 /// not leave a macOS-blue tint under a themed chip.
 pub(super) fn drop_tint(scheme: usize, dark: bool) -> Color {
     theme::accent(scheme, dark).alpha(0.18)
 }
 
-/// How a lane pill paints: the shipped selection ring, the drag's invisible source, and the
-/// chord style its label and width are measured in (#84).
+/// Chord chip appearance during selection and dragging.
 #[derive(Clone, Copy)]
 struct ChipPaint {
     selected: bool,
@@ -965,7 +931,7 @@ fn pill(
         chip = chip.opacity(0.0);
     }
     if selected {
-        // The shipped focus ring: outside the chip, same weight and radius as the pill.
+        // The focus ring sits outside the chip.
         chip = chip.outline(metrics::FOCUS_RING, metrics::FOCUS_RING_INSET, accent);
     }
     chip = chip

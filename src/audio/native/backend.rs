@@ -70,6 +70,7 @@ impl Default for NativeBackend {
 }
 
 impl NativeBackend {
+    #[cfg(test)]
     pub fn new(store: Store) -> Self {
         Self {
             store: Some(store),

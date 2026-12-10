@@ -160,7 +160,7 @@ pub fn small_song() -> Song {
     }
 }
 
-/// Fifty sections × forty lines = 2 000 lines, used by the paste/typing benchmark (U10).
+/// Fifty sections × forty lines = 2 000 lines, used by the paste/typing benchmark.
 pub fn long_song() -> Song {
     const SECTION_COUNT: usize = 50;
     const LINES_PER_SECTION: usize = 40;

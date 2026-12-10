@@ -110,45 +110,63 @@ pub(super) fn menu_layer(s: &AppState, k: &Kit) -> Vec<El> {
         .absolute(context.point.x, context.point.y)
         .size(0.0, 0.0)
         .a11y_hidden();
-    let menu =
-        rune_kit::context_menu("take-context", trigger, Some(context.point))
-            .on_close(|s: &mut AppState| s.console.take_context = None)
-            .item(MenuItem::new("Play").key("take-context-play").on_select(
-                move |s: &mut AppState| {
-                    s.console.take_context = None;
-                    play_take(s, id);
-                },
-            ))
-            .item(
-                MenuItem::new("Set as Main")
-                    .key("take-context-main")
-                    .checked(main_id == Some(id))
-                    .on_select(move |s: &mut AppState| {
-                        s.console.take_context = None;
-                        set_main_take(s, id);
-                    }),
-            )
-            .item(
-                MenuItem::new("Reveal in Finder")
-                    .key("take-context-reveal")
-                    .on_select_tx(move |s: &mut AppState, tx: &mut Tx| {
-                        s.console.take_context = None;
-                        reveal_take(s, id, tx);
-                    }),
-            )
-            .separator()
-            .item(
-                MenuItem::new("Delete Take")
-                    .key("take-context-delete")
-                    .danger(true)
-                    .on_select(move |s: &mut AppState| {
-                        s.console.take_context = None;
-                        delete_take(s, id);
-                    }),
-            );
+    let menu = rune_kit::context_menu("take-context", trigger, Some(context.point));
     let mut layer = Vec::new();
-    menu.build_overlay(k, &mut layer);
+    take_menu(menu, id, main_id == Some(id), true).build_overlay(k, &mut layer);
     layer
+}
+
+fn take_menu(menu: Menu, id: TakeId, is_main: bool, at_pointer: bool) -> Menu {
+    let item_key = |action| {
+        if at_pointer {
+            format!("take-context-{action}")
+        } else {
+            format!("take-{action}-{id}")
+        }
+    };
+    let close = move |s: &mut AppState| {
+        if at_pointer {
+            s.console.take_context = None;
+        } else {
+            s.console.menu_take = None;
+        }
+    };
+    menu.on_close(close)
+        .item(
+            MenuItem::new("Play")
+                .key(item_key("play"))
+                .on_select(move |s: &mut AppState| {
+                    close(s);
+                    play_take(s, id);
+                }),
+        )
+        .item(
+            MenuItem::new("Set as Main")
+                .key(item_key("main"))
+                .checked(is_main)
+                .on_select(move |s: &mut AppState| {
+                    close(s);
+                    set_main_take(s, id);
+                }),
+        )
+        .item(
+            MenuItem::new("Reveal in Finder")
+                .key(item_key("reveal"))
+                .on_select_tx(move |s: &mut AppState, tx: &mut Tx| {
+                    close(s);
+                    reveal_take(s, id, tx);
+                }),
+        )
+        .separator()
+        .item(
+            MenuItem::new("Delete Take")
+                .key(item_key("delete"))
+                .danger(true)
+                .on_select(move |s: &mut AppState| {
+                    close(s);
+                    delete_take(s, id);
+                }),
+        )
 }
 
 pub(super) fn take_row(
@@ -210,45 +228,7 @@ pub(super) fn take_row(
         .trigger(trigger)
         .open(menu_open)
         .build_trigger(k);
-    Menu::new(menu_key)
-        .open(menu_open)
-        .on_close(|s: &mut AppState| s.console.menu_take = None)
-        .item(
-            MenuItem::new("Play")
-                .key(format!("take-play-{id}"))
-                .on_select(move |s: &mut AppState| {
-                    s.console.menu_take = None;
-                    play_take(s, id);
-                }),
-        )
-        .item(
-            MenuItem::new("Set as Main")
-                .key(format!("take-main-{id}"))
-                .checked(is_main)
-                .on_select(move |s: &mut AppState| {
-                    s.console.menu_take = None;
-                    set_main_take(s, id);
-                }),
-        )
-        .item(
-            MenuItem::new("Reveal in Finder")
-                .key(format!("take-reveal-{id}"))
-                .on_select_tx(move |s: &mut AppState, tx: &mut Tx| {
-                    s.console.menu_take = None;
-                    reveal_take(s, id, tx);
-                }),
-        )
-        .separator()
-        .item(
-            MenuItem::new("Delete Take")
-                .key(format!("take-delete-{id}"))
-                .danger(true)
-                .on_select(move |s: &mut AppState| {
-                    s.console.menu_take = None;
-                    delete_take(s, id);
-                }),
-        )
-        .build_overlay(k, layer);
+    take_menu(Menu::new(menu_key).open(menu_open), id, is_main, false).build_overlay(k, layer);
 
     let mut body = row()
         .key(format!("take-{id}"))

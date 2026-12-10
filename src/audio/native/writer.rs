@@ -1,7 +1,6 @@
 //! `M4aWriter`: PCM `f32` → AAC in an `.m4a` container, via `ExtAudioFile`.
 //!
-//! This is the crate's only `unsafe` surface beyond [`super::hotplug`]. The rules that matter
-//! (measured in `research/08-native-capture-bridge.md` §2):
+//! The file must be configured and disposed in the correct order.
 //!
 //! * `kExtAudioFileProperty_ClientDataFormat` is set **immediately** after create; writing first
 //!   fails with `-66565` (`kExtAudioFileError_InvalidOperationOrder`).
@@ -180,6 +179,7 @@ impl M4aWriter {
     }
 
     /// The take's channel count, as declared to the encoder.
+    #[cfg(test)]
     pub fn channels(&self) -> u16 {
         self.channels
     }
@@ -388,7 +388,7 @@ mod tests {
 
     #[test]
     fn finished_file_starts_with_ftyp_and_contains_moov() {
-        let root = TempRoot::new("u05-writer");
+        let root = TempRoot::new("writer");
         let path = part_path(&root, "recording.part");
         let mut writer = match M4aWriter::new(&path, RATE, 1, 64) {
             Ok(writer) => writer,
@@ -424,7 +424,7 @@ mod tests {
 
     #[test]
     fn abort_path_deletes_an_unfinished_file() {
-        let root = TempRoot::new("u05-abort");
+        let root = TempRoot::new("abort");
         let path = part_path(&root, "recording.part");
         {
             let mut writer = match M4aWriter::new(&path, RATE, 1, 64) {
@@ -445,7 +445,7 @@ mod tests {
 
     #[test]
     fn zero_frame_and_empty_writes_are_rejected() {
-        let root = TempRoot::new("u05-empty");
+        let root = TempRoot::new("empty");
         let path = part_path(&root, "recording.part");
         let mut writer = match M4aWriter::new(&path, RATE, 2, 128) {
             Ok(writer) => writer,
@@ -459,7 +459,7 @@ mod tests {
 
     #[test]
     fn channel_count_is_declared_and_used_as_the_stride() {
-        let root = TempRoot::new("u05-channels");
+        let root = TempRoot::new("channels");
         let path = part_path(&root, "recording.part");
         let mut writer = match M4aWriter::new(&path, RATE, 2, 128) {
             Ok(writer) => writer,
@@ -482,7 +482,7 @@ mod tests {
     #[test]
     fn tone_survives_encode_and_decode() {
         for channels in [1_u16, 2_u16] {
-            let root = TempRoot::new("u05-tone");
+            let root = TempRoot::new("tone");
             let path = part_path(&root, &format!("tone-{channels}ch.m4a"));
             let mut writer = match M4aWriter::new(&path, RATE, channels, 128) {
                 Ok(writer) => writer,
@@ -519,7 +519,7 @@ mod tests {
 
     #[test]
     fn invalid_create_arguments_are_reported() {
-        let root = TempRoot::new("u05-args");
+        let root = TempRoot::new("args");
         let path = part_path(&root, "recording.part");
         assert!(M4aWriter::new(&path, RATE, 0, 64).is_err());
         assert!(M4aWriter::new(&path, 1_000.0, 1, 64).is_err());
@@ -553,7 +553,7 @@ mod tests {
     /// audio must be substantially larger; a regression in `request_bitrate` would make them equal.
     #[test]
     fn bitrate_hint_reaches_the_encoder() {
-        let root = TempRoot::new("u05-bitrate");
+        let root = TempRoot::new("bitrate");
         let pcm = sine(96_000, 1);
         let mut sizes = Vec::new();
         for kbps in [32_u32, 128] {

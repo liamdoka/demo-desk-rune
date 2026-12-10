@@ -1,8 +1,6 @@
 //! The console's click: one bar of synthesised accents, looped through an [`AudioOutput`].
 //!
-//! The shipped Swift app used `AVAudioEngine` with a 35 ms click and a hard-coded four beats per
-//! bar. This port keeps the timbre and envelope and reads the bar length from the song's
-//! `time_signature` (deliberate fix #3): `3/4` is three accents per bar.
+//! The song's time signature sets the number of clicks in a bar. The first beat is accented.
 //!
 //! The generator is pure and tested; the player is a small worker thread refilling a push-mode
 //! output from the device clock. It never runs in `view`.
@@ -13,7 +11,7 @@ use std::time::Duration;
 
 use rune::{AudioOutput, AudioOutputSpec, SampleFormat};
 
-/// The click length (35 ms) and the two tones from the shipped metronome.
+/// Click length and pitch for accented and unaccented beats.
 pub const CLICK_SECONDS: f64 = 0.035;
 pub const ACCENT_HZ: f64 = 1_760.0;
 pub const BEAT_HZ: f64 = 1_180.0;
@@ -26,7 +24,7 @@ pub const RATE: u32 = 44_100;
 
 /// Beats per bar from a `"4/4"`, `"3/4"`, `"6/8"` string: the numerator, clamped to 1…=12.
 ///
-/// A missing or malformed signature falls back to the shipped four, never to a panic.
+/// A missing or malformed time signature defaults to four beats.
 pub fn beats_per_bar(time_signature: Option<&str>) -> usize {
     time_signature
         .and_then(|value| value.split('/').next())
@@ -158,13 +156,11 @@ mod tests {
 
     #[test]
     fn metronome_uses_time_signature() {
-        // The shipped app hard-coded four; the port reads the numerator (deliberate fix #3).
         assert_eq!(beats_per_bar(Some("3/4")), 3);
         assert_eq!(beats_per_bar(Some("4/4")), 4);
         assert_eq!(beats_per_bar(Some("6/8")), 6);
         assert_eq!(beats_per_bar(Some("12/8")), 12);
         assert_eq!(beats_per_bar(Some("2/4")), 2);
-        // Missing/garbage keeps the shipped four rather than panicking.
         assert_eq!(beats_per_bar(None), 4);
         assert_eq!(beats_per_bar(Some("waltz")), 4);
         assert_eq!(beats_per_bar(Some("0/4")), 4);

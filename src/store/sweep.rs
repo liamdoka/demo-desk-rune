@@ -1,13 +1,11 @@
 //! Launch housekeeping: `.part` leftovers, crash temp files, orphan folders and archive expiry.
 //!
-//! Everything here is best-effort: a problem is recorded, never fatal, because the library must
-//! still open. Nothing rewrites a `song.json` — takes whose file is missing are only counted
-//! (and dropped from the in-memory projection by [`super::Store::prune_missing_takes`]) until the
-//! user edits the song, exactly as the brief requires.
+//! Housekeeping records failures and continues scanning. Missing take files are counted while
+//! their rows stay in the song document.
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use time::{Duration, OffsetDateTime};
 
@@ -32,16 +30,6 @@ pub struct SweepReport {
     pub missing_takes: usize,
     /// Human-readable failures; the sweep kept going.
     pub problems: Vec<String>,
-}
-
-impl SweepReport {
-    /// Whether anything actually changed on disk.
-    pub fn is_clean(&self) -> bool {
-        self.parts_deleted == 0
-            && self.temp_files_deleted == 0
-            && self.orphans_quarantined == 0
-            && self.archived_expired == 0
-    }
 }
 
 /// Sweep the songs root at `now` (injected, so archive expiry is testable).
@@ -223,25 +211,4 @@ fn quarantine(root: &Path, dir: &Path, report: &mut SweepReport) {
             destination.display()
         )),
     }
-}
-
-/// Paths of all `*.part` files under `root`; used by tests and by the recorder guard.
-pub fn part_files(root: &Path) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(current) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&current) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            match entry.file_type() {
-                Ok(file_type) if file_type.is_dir() => stack.push(path),
-                Ok(_) if write::is_part(&path) => found.push(path),
-                _ => {}
-            }
-        }
-    }
-    found.sort();
-    found
 }

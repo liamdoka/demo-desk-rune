@@ -1,7 +1,4 @@
-//! Application state and the error type every layer reports through.
-//!
-//! One owned struct, no interior mutability. Selection lives in exactly one place so the
-//! sidebar, the sheet and the console cannot disagree. See ADR-5.
+//! Application state shared by the workspace, Settings and audio controls.
 
 use crate::audio::AudioState;
 use crate::ui::chords::ChordUi;
@@ -24,6 +21,15 @@ pub enum Selection {
     },
 }
 
+impl Selection {
+    pub fn song_id(self) -> Option<uuid::Uuid> {
+        match self {
+            Self::Song(id) | Self::Section { song: id, .. } => Some(id),
+            Self::None => None,
+        }
+    }
+}
+
 /// The window's top-level screen. Settings is a screen of its own (⌘,), not a popover, so the
 /// sheet and the console keep their state and come back exactly as they were.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -31,6 +37,7 @@ pub enum Screen {
     #[default]
     Workspace,
     Settings,
+    ThemeSwatches,
 }
 
 /// The Settings rail. Each pane is a group of app-wide preferences.
@@ -45,16 +52,15 @@ pub enum SettingsTab {
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 5] = [
-        SettingsTab::Appearance,
-        SettingsTab::Lyrics,
-        SettingsTab::Recording,
-        SettingsTab::Shortcuts,
-        SettingsTab::About,
+    #[cfg(test)]
+    pub const ALL: [Self; 5] = [
+        Self::Appearance,
+        Self::Lyrics,
+        Self::Recording,
+        Self::Shortcuts,
+        Self::About,
     ];
 
-    /// The rail's preference pages, under one heading. About is pinned to the foot of the rail
-    /// on its own: a second heading over a single row repeated the row's own label.
     pub const PREFERENCES: [SettingsTab; 4] = [
         SettingsTab::Appearance,
         SettingsTab::Lyrics,
@@ -110,7 +116,6 @@ pub enum ErrorKind {
     /// The transport was pressed while a take owned the output.
     CaptureBusy,
     Store,
-    Export,
 }
 
 pub struct AppState {

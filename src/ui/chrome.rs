@@ -1,36 +1,15 @@
 //! Chrome helpers: empty states, banners, cards, section tags, the theme swatch scene.
-//! U08 owns the shell pieces; U07 owns the swatches.
-
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{Cx, El, Icon, col, el, icon, row, text};
-use rune_kit::{Callout, Kit, ToastRegion};
+use rune_kit::{Callout, Kit, Switch, ToastRegion};
 
-use crate::app::{AppState, ErrorKind, Selection};
+use crate::app::{AppState, ErrorKind, Screen};
 use crate::copy;
 use crate::domain::SectionKind;
 use crate::theme::{self, metrics, space, type_};
 
-/// Set by [`scene_theme_swatches`], read by [`swatches`].
-///
-/// The scene registry only hands a builder `&mut AppState`, and `AppState` is a Phase-0 file, so
-/// the scene channel is a process-global (the one deliberate exception to standard 7). Scenes run
-/// one per process; a later scene cannot clear it, which is fine for `--scene` captures.
-static SWATCHES: AtomicBool = AtomicBool::new(false);
-
-/// Scene `theme-swatches`: show the visual contract instead of the workspace.
-pub fn scene_theme_swatches(_s: &mut AppState) {
-    SWATCHES.store(true, Ordering::Relaxed);
-}
-
-/// True while the swatch scene is on. The shell mounts [`swatch_view`] when this is true.
-pub fn is_swatches() -> bool {
-    SWATCHES.load(Ordering::Relaxed)
-}
-
-/// The swatch page when the scene is on, so `ui::view` can dispatch with one call.
-pub fn swatches(s: &AppState, cx: &mut Cx<AppState>) -> Option<El> {
-    is_swatches().then(|| swatch_view(s, cx))
+pub fn scene_theme_swatches(s: &mut AppState) {
+    s.screen = Screen::ThemeSwatches;
 }
 
 /// The visual contract: section colours, surfaces, the chord chip, record red, focus ring and the
@@ -203,7 +182,7 @@ fn hairline_row(k: &Kit) -> El {
         )
 }
 
-fn kind_slug(kind: SectionKind) -> &'static str {
+pub(super) fn kind_slug(kind: SectionKind) -> &'static str {
     match kind {
         SectionKind::Intro => "intro",
         SectionKind::Verse => "verse",
@@ -216,7 +195,7 @@ fn kind_slug(kind: SectionKind) -> &'static str {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Shell chrome (U08)
+// Shell chrome
 //
 // The parts every surface shares but Rune does not ship: an empty state, the inline error banner,
 // the hairline rule, the card surface, the section tag and the toast region. All of them read
@@ -244,12 +223,6 @@ pub mod icons {
         name: "demo-desk-pause",
         view: 16.0,
         body: r#"<rect x="4.5" y="3.5" width="2.2" height="9" rx="0.5" fill="currentColor"/><rect x="9.3" y="3.5" width="2.2" height="9" rx="0.5" fill="currentColor"/>"#,
-    };
-    /// An upward arrow out of a tray, for Export.
-    pub static EXPORT: Icon = Icon {
-        name: "demo-desk-export",
-        view: 16.0,
-        body: r#"<path d="M8 10.5V2.5M4.75 5.75L8 2.5L11.25 5.75M3 10.5V13.5H13V10.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
     };
     /// A sharp sign, for Add Chord.
     pub static CHORD: Icon = Icon {
@@ -426,8 +399,7 @@ pub fn error_banner(s: &AppState, k: &Kit) -> Option<El> {
         | ErrorKind::DiskFull
         | ErrorKind::CaptureEncode
         | ErrorKind::CaptureOverflow
-        | ErrorKind::Store
-        | ErrorKind::Export => (error.detail.clone(), String::new()),
+        | ErrorKind::Store => (error.detail.clone(), String::new()),
     };
     let mut callout = Callout::danger().title(title).role("alert");
     if !description.is_empty() {
@@ -443,25 +415,23 @@ pub fn error_banner(s: &AppState, k: &Kit) -> Option<El> {
     )
 }
 
-/// The toolbar's principal title: the selected song's name, else the untitled placeholder.
-///
-/// TODO(U09): read the projection's own accessor once the store scan owns `Library`; the id
-/// lookup below is the shell's only dependency on the scaffold shape.
-pub fn song_title(s: &AppState) -> String {
-    let id = match s.selection {
-        Selection::Song(id) => Some(id),
-        Selection::Section { song, .. } => Some(song),
-        Selection::None => None,
-    };
-    id.and_then(|id| s.library.songs.iter().find(|row| row.id == id))
-        .map(|row| row.name.clone())
-        .unwrap_or_else(|| copy::UNTITLED_SONG.to_owned())
+pub(super) fn monospace_lyrics_switch(s: &AppState, k: &Kit, key: &'static str) -> El {
+    Switch::new(s.mono_lyrics)
+        .on_toggle(|s: &mut AppState| {
+            s.mono_lyrics = !s.mono_lyrics;
+            let _ = crate::store::Prefs::open().set_mono_lyrics(s.mono_lyrics);
+        })
+        .build(k)
+        .label("Monospace lyrics")
+        .key(key)
 }
 
-/// The body slot of an overlay whose product panel a later unit fills (U11–U14). Empty rather
-/// than placeholder copy, so no surface ships a string outside `copy.rs`.
-pub fn overlay_body(_k: &Kit, key: &str) -> El {
-    col().key(format!("{key}-body")).w(220.0)
+pub fn song_title(s: &AppState) -> String {
+    s.selection
+        .song_id()
+        .and_then(|id| s.library.songs.iter().find(|row| row.id == id))
+        .map(|row| row.name.clone())
+        .unwrap_or_else(|| copy::UNTITLED_SONG.to_owned())
 }
 
 /// The toast region: bottom-trailing, one column, mounted as an overlay.
@@ -478,23 +448,12 @@ mod tests {
     use super::*;
     use rune::{Env, Runtime};
 
-    /// `swatch_view` is the page itself; only `swatches` consults the scene flag. Rendering it
-    /// directly keeps these tests off the global.
-    fn page_for(s: &AppState, cx: &mut Cx<AppState>) -> El {
-        swatch_view(s, cx)
-    }
-
-    /// `swatches` gated view, for the flag test.
-    fn gated_page(s: &AppState, cx: &mut Cx<AppState>) -> El {
-        swatches(s, cx).unwrap_or_else(|| col().key("not-swatches"))
-    }
-
     fn render(dark: bool, scale: f32) -> Runtime<AppState> {
         let env = Env {
             system_dark: dark,
             scale,
         };
-        let mut rt = Runtime::new(AppState::default(), page_for, (1180.0, 760.0), env);
+        let mut rt = Runtime::new(AppState::default(), swatch_view, (1180.0, 760.0), env);
         rt.frame(0.0);
         rt
     }
@@ -520,26 +479,21 @@ mod tests {
     }
 
     #[test]
-    fn scene_flag_gates_the_page() {
-        // Only this test touches the global, so the parallel test runner cannot race it.
-        SWATCHES.store(false, Ordering::Relaxed);
-        assert!(!is_swatches());
+    fn swatch_scene_only_changes_its_own_window() {
         let env = Env {
             system_dark: true,
             scale: 1.0,
         };
+        let mut scene = AppState::default();
+        scene_theme_swatches(&mut scene);
+        let mut swatches = Runtime::new(scene, crate::ui::view, (1180.0, 760.0), env);
+        let mut workspace =
+            Runtime::new(AppState::default(), crate::ui::view, (1180.0, 760.0), env);
 
-        let mut rt = Runtime::new(AppState::default(), gated_page, (1180.0, 760.0), env);
-        rt.frame(0.0);
-        assert!(rt.find("theme-swatches").is_none());
-
-        let mut s = AppState::default();
-        scene_theme_swatches(&mut s);
-        assert!(is_swatches());
-        let mut rt = Runtime::new(s, gated_page, (1180.0, 760.0), env);
-        rt.frame(0.0);
-        assert!(rt.find("theme-swatches").is_some());
-        SWATCHES.store(false, Ordering::Relaxed);
+        swatches.frame(0.0);
+        workspace.frame(0.0);
+        assert!(swatches.find("theme-swatches").is_some());
+        assert!(workspace.find("theme-swatches").is_none());
     }
 
     #[test]

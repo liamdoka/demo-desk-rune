@@ -76,7 +76,7 @@ fn layout_is_validated_before_any_file_exists() {
 
 #[test]
 fn an_unknown_device_is_refused_without_starting() {
-    let root = TempRoot::new("u05-backend");
+    let root = TempRoot::new("backend");
     let store = Store::with_root(root.path());
     let mut capture = NativeBackend::new(store.clone());
     let song = Uuid::new_v4();

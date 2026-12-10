@@ -38,8 +38,7 @@ pub fn take_display_name(take: &Take) -> String {
 
 /// The main take: the stored id when it matches a row, otherwise the earliest created.
 ///
-/// Ties are broken by take number and then id so the result is deterministic; Swift sorted by
-/// `createdAt` only and relied on a stable sort.
+/// Ties are broken by take number and then id.
 pub fn main_take(song: &Song) -> Option<&Take> {
     if let Some(id) = song.main_take
         && let Some(take) = song.takes.iter().find(|take| take.id == id)
@@ -68,6 +67,7 @@ pub fn format_duration(seconds: f64) -> String {
 ///
 /// Apple's `.relative(presentation: .named)` yields named units ("yesterday", "last week"); this
 /// reproduces that shape without a formatter dependency. Time is injected, never read.
+#[cfg(test)]
 pub fn relative_date(now: OffsetDateTime, then: OffsetDateTime) -> String {
     let seconds = (now - then).whole_seconds();
     if seconds <= 0 {
@@ -97,6 +97,7 @@ pub fn relative_date(now: OffsetDateTime, then: OffsetDateTime) -> String {
     }
 }
 
+#[cfg(test)]
 fn unit(count: i64, name: &str) -> String {
     if count == 1 {
         format!("1 {name} ago")
@@ -106,6 +107,7 @@ fn unit(count: i64, name: &str) -> String {
 }
 
 /// Sidebar meta: `"Created 3 days ago"`.
+#[cfg(test)]
 pub fn created_label(now: OffsetDateTime, then: OffsetDateTime) -> String {
     format!("Created {}", relative_date(now, then))
 }
@@ -116,33 +118,14 @@ pub fn parse_timestamp(text: &str) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(text, &Rfc3339).ok()
 }
 
-/// Sidebar meta from a stored timestamp string.
-pub fn created_label_from_timestamp(now: OffsetDateTime, then: &str) -> Option<String> {
-    parse_timestamp(then).map(|then| created_label(now, then))
-}
-
 /// Format an RFC3339 timestamp for persistence/migration.
 pub fn format_timestamp(value: OffsetDateTime) -> Timestamp {
     value.format(&Rfc3339).unwrap_or_default()
 }
 
 impl Song {
-    pub fn next_section_title(&self, kind: SectionKind) -> String {
-        next_section_title(self, kind)
-    }
-
-    pub fn next_take_number(&self) -> u16 {
-        next_take_number(self)
-    }
-
     /// Note the name overlap with the `main_take` field; call sites are unambiguous.
     pub fn main_take(&self) -> Option<&Take> {
         main_take(self)
-    }
-}
-
-impl Take {
-    pub fn display_name(&self) -> String {
-        take_display_name(self)
     }
 }

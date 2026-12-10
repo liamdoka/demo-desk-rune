@@ -1,4 +1,4 @@
-//! Native menu construction. U14 owns this.
+//! Native menus and command shortcuts.
 //!
 //! Menu items call `crate::actions::*` so the menu, toolbar and keyboard cannot drift.
 //!
@@ -116,6 +116,7 @@ pub fn items() -> Vec<MenuItem<AppState>> {
 }
 
 /// The command with this title, for the tests and for a toolbar that wants the same action.
+#[cfg(test)]
 pub fn command(title: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|command| command.title == title)
 }

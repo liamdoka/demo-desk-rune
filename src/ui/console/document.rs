@@ -9,7 +9,7 @@ use crate::domain::{Song, Take, TakeId, next_take_number};
 
 /// The take file name convention: `Takes/Take_<n>_<yyyy-MM-dd'T'HH-mm-ss>.m4a`.
 pub fn take_file(number: u16, timestamp: &str) -> String {
-    // Swift's `yyyy-MM-dd'T'HH-mm-ss`: whole seconds, hyphens instead of colons. A fractional
+    // Use whole seconds and hyphens in the time portion. A fractional
     // second from `OffsetDateTime::now_utc()` is dropped rather than folded into the name.
     let stamp = timestamp.trim_end_matches('Z');
     let stamp = stamp.split('.').next().unwrap_or(stamp).replace(':', "-");

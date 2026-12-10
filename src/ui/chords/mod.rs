@@ -1,20 +1,8 @@
-//! Chord lane and chord editing. U11 owns this module.
+//! Chord events, display state and undo.
 //!
-//! The sheet's chords are `Chord { at: UTF-8 byte, name }` values beside the text (ADR-3). This
-//! module paints them as keyed `TextHighlight`s over their character, puts an interactive pill in
-//! the lane above the line, and owns the app-side chord undo log. It deliberately keeps all state
-//! in [`ChordUi`]: `AppState` is a Phase-0 file and its field list is fixed (ADR-5).
-//!
-//! **Verdict B (U01).** Keyed highlight rects are exact on a proportional, wrapped field. While
-//! an IME composes they are not, so the chips and lane pills are omitted while
-//! [`TextEdit::is_composing`]; overlines, section rules and the lane gaps stay (Rune remaps
-//! those). A take flag anchored to a keyed highlight is omitted too: it would move under the
-//! composition just as the chip does.
-//!
-//! **Undo.** Chord mutations are app state, not text attributes, so `TextEdit`'s history cannot
-//! see them. [`undo`] reverses chord edits from the current sheet text generation. A later text edit
-//! can rebase or remove chords, so earlier deltas stay unavailable even if the lyrics return to
-//! the same text.
+//! Chord offsets are UTF-8 bytes in their lyric line. Chips and anchored take flags are hidden
+//! during input method composition because keyed highlights can move temporarily.
+//! Chord undo is scoped to the current lyric edit generation.
 
 mod editor;
 mod lane;
@@ -77,7 +65,7 @@ pub struct DragState {
     pub start: [f32; 2],
     pub point: [f32; 2],
     /// The snapped drop target: `(paragraph, byte relative to the line's lyrics)`, the same
-    /// space `Chord::at` and `move_chord` use.
+    /// space `Chord::at` and `move_chord_at_index` use.
     pub target: Option<(usize, u32)>,
     pub moved: bool,
 }
@@ -114,7 +102,7 @@ pub struct ContextState {
     pub point: PointerPress,
 }
 
-/// U11's state. `scratch` backs a `text_input` builder's `on_edit` after the editor it belonged
+/// `scratch` backs a `text_input` builder's `on_edit` after the editor it belonged
 /// to closed in the same frame (the builder needs a stable `&mut TextEdit`).
 pub struct ChordUi {
     /// `(paragraph, index into that line's chords)` of the selected chip.
@@ -372,36 +360,6 @@ pub(super) fn add_new_chord(s: &mut AppState, line: usize, at: u32, name: &str) 
     true
 }
 
-/// Remove the first chord exactly at `at` (relative to the line), leaving any same-offset
-/// siblings in place (#83). Returns whether one was removed. Callers holding a chip index
-/// must prefer [`clear_chord_at_index`].
-pub fn clear_chord(s: &mut AppState, line: usize, at: u32) -> bool {
-    let Some(slot) = lane::slot_for(s, line) else {
-        return false;
-    };
-    let text = s.doc.edit.text.clone();
-    let lyrics = lane::line_text(&text, &slot).to_string();
-    let Some(rel) = clamp_rel(&lyrics, at) else {
-        return false;
-    };
-    let Some(target) = s
-        .doc
-        .song
-        .as_ref()
-        .and_then(|song| song.lines.get(slot.line))
-    else {
-        return false;
-    };
-    let Some(index) = target
-        .chords
-        .iter()
-        .position(|chord| chord.at as usize == rel)
-    else {
-        return false;
-    };
-    clear_chord_at_index(s, line, index)
-}
-
 /// Remove the chord at `index` in `line` only (#83). Returns whether one was removed.
 pub fn clear_chord_at_index(s: &mut AppState, line: usize, index: usize) -> bool {
     let Some(slot) = lane::slot_for(s, line) else {
@@ -432,8 +390,7 @@ pub fn clear_chord_at_index(s: &mut AppState, line: usize, index: usize) -> bool
     true
 }
 
-/// Clear the chord on the word around `caret` (an absolute byte). Clicking anywhere in a word's
-/// lyrics removes the chip anchored to it, as the shipped controller did.
+/// Clear the chord anchored to the word containing the caret byte.
 pub fn clear_under_caret(s: &mut AppState, caret: usize) -> Option<usize> {
     let line = lane::paragraph_of_byte(&s.doc.edit.text, caret);
     let slot = lane::slot_for(s, line)?;
@@ -488,44 +445,6 @@ pub fn clear_under_caret(s: &mut AppState, caret: usize) -> Option<usize> {
         .iter()
         .position(|chord| (chord.at as usize) >= start && (chord.at as usize) <= end)?;
     clear_chord_at_index(s, line, found).then_some(line)
-}
-
-/// Move the first chord at `from_at` from one line/byte to another, refusing occupied
-/// targets. A successful move records undo and arms autosave.
-///
-/// This offset-addressed form is for callers holding no chip index; it resolves the first
-/// chord at the source offset and delegates to [`move_chord_at_index`], so it moves exactly
-/// that one chip even when same-offset siblings stay behind (#83).
-pub fn move_chord(
-    s: &mut AppState,
-    from_line: usize,
-    from_at: u32,
-    to_line: usize,
-    to_at: u32,
-    tx: &mut Tx,
-) -> bool {
-    let Some(from_slot) = lane::slot_for(s, from_line) else {
-        return false;
-    };
-    let text = s.doc.edit.text.clone();
-    let from_text = lane::line_text(&text, &from_slot).to_string();
-    let Some(from_rel) = clamp_rel(&from_text, from_at) else {
-        return false;
-    };
-    let Some(source_index) = s
-        .doc
-        .song
-        .as_ref()
-        .and_then(|song| song.lines.get(from_slot.line))
-        .and_then(|line| {
-            line.chords
-                .iter()
-                .position(|chord| chord.at as usize == from_rel)
-        })
-    else {
-        return false;
-    };
-    move_chord_at_index(s, from_line, source_index, to_line, to_at, tx)
 }
 
 /// Move the chord at `from_index` in `from_line` to `to_at` in `to_line`, refusing occupied
@@ -951,10 +870,10 @@ fn move_without_log(
 // --- editing ----------------------------------------------------------------
 
 /// Anchor the editor from the chord's byte: the line's window rect plus [`lane::chip_x`]. The
-/// chip's keyed highlight cannot anchor a chip that does not exist yet, and the byte anchor is
-/// the shipped geometry (`chipRect` + the 3 pt editor offset). Editing a pill inside a
-/// same-offset cluster adds that pill's fan offset (#83), so the editor opens over the addressed
-/// chip rather than over its first sibling; a new chip anchors at its (free) offset.
+/// chip's keyed highlight cannot anchor a chip that does not exist yet; the byte anchor also
+/// works before a chip exists. Editing a pill inside a same-offset cluster adds that pill's fan
+/// offset (#83), so the editor opens over the addressed chip rather than its first sibling; a new
+/// chip anchors at its free offset.
 fn anchor_edit(s: &AppState, line: usize, index: Option<usize>, at: u32, tx: &mut Tx) {
     let Some(slot) = lane::slot_for(s, line) else {
         return;
@@ -1154,7 +1073,7 @@ pub(super) fn commit_edit(s: &mut AppState, tx: &mut Tx) -> bool {
     };
     if !applied {
         // The name was already this (or the line changed under the editor): close without a
-        // write, as the shipped field did.
+        // write.
         s.chords.editing = None;
         tx.focus("lyrics", false);
         return true;
@@ -1351,7 +1270,7 @@ fn scene_open(s: &mut AppState, song: crate::domain::Song) {
     s.doc.open(song);
 }
 
-/// `chords`: the shipped four-section fixture, the first line's second chip selected.
+/// `chords`: the four-section fixture, the first line's second chip selected.
 pub fn scene_chords(s: &mut AppState) {
     scene_open(s, crate::domain::fixtures::small_song());
     s.chords.selected = Some((0, 1));
@@ -1415,6 +1334,6 @@ pub fn scene_chords_popover(s: &mut AppState) {
 pub fn scene_chords_take_flags(s: &mut AppState) {
     scene_open(s, crate::domain::fixtures::small_song());
     s.chords.selected = Some((0, 0));
-    // The flags need the sheet's 600 pt margin; Focus Mode is the shipped way to widen it.
+    // Focus Mode widens the sheet enough to show take flags.
     let _ = crate::ui::shell::set_focus_mode(s, true);
 }

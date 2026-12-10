@@ -1,4 +1,4 @@
-//! The scripted end-to-end journey (U15), run headlessly by `cargo test`.
+//! The scripted end-to-end journey, run headlessly by `cargo test`.
 //!
 //! One temp root, one app: create a song → type lyrics → add a section → add a chord → record two
 //! seconds from the fake microphone → trim → save a version → rename → export `.txt` → archive.
@@ -17,7 +17,6 @@ mod tests {
 
     use crate::app::{AppState, Selection};
     use crate::audio::capture::RecorderBackend;
-    use crate::domain::plain_text;
     use crate::store::Store;
     use crate::testsupport::TempRoot;
     use crate::ui::console::{Capture, TakePlan};
@@ -272,7 +271,7 @@ mod tests {
 
     #[test]
     fn create_record_review_save_export_archive() {
-        let root = TempRoot::new("u15-journey");
+        let root = TempRoot::new("journey");
         let songs = root.path().join("Songs");
         let store = Store::with_root(songs.clone());
         let mut rt = headless(songs.clone(), false);
@@ -423,7 +422,7 @@ mod tests {
         assert!(written.contains("Half light, half gone"));
         assert!(written.contains("[Verse 2]"), "the added section exports");
         assert!(
-            written == plain_text(rt.state.doc.song.as_ref().expect("song"), true),
+            written == rt.state.doc.song.as_ref().expect("song").plain_text(true),
             "the file is exactly the plain-text projection"
         );
 

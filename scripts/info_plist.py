@@ -15,7 +15,6 @@ import argparse
 import plistlib
 from pathlib import Path
 
-# Mirrors the Swift app's INFOPLIST_KEY_NSMicrophoneUsageDescription verbatim.
 MIC_USAGE = "Record quick song-draft takes."
 
 
@@ -32,7 +31,7 @@ def build_plist(version: str, build: str, executable: str) -> dict[str, object]:
         # A string, not an integer: CFBundleVersion is compared segment by segment and values
         # with a leading zero or more than three segments are rejected by Gatekeeper.
         "CFBundleVersion": build,
-        "LSMinimumSystemVersion": "14.0",  # decision D3
+        "LSMinimumSystemVersion": "14.0",
         "LSApplicationCategoryType": "public.app-category.music",
         "NSHighResolutionCapable": True,
         "NSMicrophoneUsageDescription": MIC_USAGE,

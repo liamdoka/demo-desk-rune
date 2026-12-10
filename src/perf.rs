@@ -1,4 +1,4 @@
-//! Performance measurements for `docs/perf.md` (U15).
+//! Performance measurements for `docs/perf.md`.
 //!
 //! The measured tests are `#[ignore]` so the normal suite stays fast and stable; run them with:
 //!

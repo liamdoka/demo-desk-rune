@@ -1,9 +1,4 @@
-//! Trim rules (`Domain/Services/TrimRules.swift`).
-//!
-//! Trim points live on the take row in seconds. `trim_end <= 0` means "to the end of the file".
-//! Versions share one audio file, so trims are metadata, never edits.
-
-use std::ops::RangeInclusive;
+//! Take trim bounds and effective duration.
 
 use super::document::Take;
 
@@ -53,15 +48,5 @@ impl Take {
 
     pub fn effective_duration(&self) -> f64 {
         effective_duration(self)
-    }
-
-    /// Audible region for playback. An inverted trim yields a zero-width range, not a panic.
-    pub fn playback_range(&self) -> RangeInclusive<f64> {
-        self.trim_start..=self.trim_start.max(self.playback_end())
-    }
-
-    /// True when either trim edge has been moved away from the file bounds.
-    pub fn has_trim(&self) -> bool {
-        self.trim_start > 0.0 || self.trim_end > 0.0
     }
 }

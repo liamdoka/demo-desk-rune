@@ -6,8 +6,7 @@
 # Creates a song, types lyrics, adds a section and a chord, records two seconds from the fake
 # microphone, trims, saves a version and exports .txt — then asserts the exported file.
 #
-# Built with `--no-default-features` on purpose: U05's native capture is for a real window and a
-# real microphone; headless runs use U04's recorder, which the fake microphone drives.
+# The headless journey drives the recorder with a fake microphone.
 #
 # Archive is the one step a static script cannot press: its key carries the new song's UUID.
 # `src/journey.rs` runs the same journey (plus rename and archive) as a normal `cargo test`.

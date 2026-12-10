@@ -161,7 +161,7 @@ fn machine_never_skips_from_armed_to_review() {
             new_id: Uuid::nil(),
         },
         Event::Revert,
-        Event::TrashRetry,
+        Event::CloseReview,
         Event::CancelPressed,
         Event::DismissFailed,
     ] {
@@ -480,22 +480,6 @@ fn save_version_moves_review_onto_the_copy() {
     )));
 }
 
-#[test]
-fn trash_retry_from_review_removes_the_row_and_arms() {
-    let mut capture = review();
-    let id = match &capture {
-        Capture::Review(review) => review.take_id,
-        _ => panic!("review expected"),
-    };
-    let effects = machine::step(&mut capture, Event::TrashRetry);
-    assert_eq!(capture, Capture::Armed);
-    assert!(
-        effects
-            .iter()
-            .any(|effect| matches!(effect, Effect::RemoveTake { take_id } if *take_id == id))
-    );
-}
-
 // --- handlers and guards ----------------------------------------------------
 
 struct TestState {
@@ -753,7 +737,7 @@ fn wait_for_capture(rt: &mut Runtime<AppState>, ready: impl Fn(&AppState) -> boo
 
 #[test]
 fn recording_view_binds_the_installed_backends_live_trace() {
-    let root = TempRoot::new("u12-live-trace");
+    let root = TempRoot::new("live-trace");
     let song = song_in(&root);
     let mut state = app_with(song, &root);
     state.console.capture = started(1);
@@ -795,7 +779,7 @@ fn recording_view_binds_the_installed_backends_live_trace() {
 
 #[test]
 fn cancel_discards_the_partial_and_keeps_prior_takes() {
-    let root = TempRoot::new("u12-cancel");
+    let root = TempRoot::new("cancel");
     let song = song_in(&root);
     let mut state = app_with(song, &root);
     let part = root.path().join("part").join("recording.part");
@@ -833,7 +817,7 @@ fn cancel_discards_the_partial_and_keeps_prior_takes() {
 
 #[test]
 fn failed_start_keeps_prior_takes_and_shows_the_inline_error() {
-    let root = TempRoot::new("u12-failed");
+    let root = TempRoot::new("failed");
     let song = song_in(&root);
     let mut state = app_with(song, &root);
     let (mut backend, _shared) = TestBackend::new(root.path().join("p"), root.path().join("T"));
@@ -854,7 +838,7 @@ fn failed_start_keeps_prior_takes_and_shows_the_inline_error() {
 
 #[test]
 fn poll_ticks_the_timecode_and_catches_an_interruption() {
-    let root = TempRoot::new("u12-poll");
+    let root = TempRoot::new("poll");
     let song = song_in(&root);
     let mut state = app_with(song, &root);
     let (backend, shared) = TestBackend::new(root.path().join("part"), root.path().join("take"));
@@ -893,7 +877,7 @@ fn recording_pauses_playback() {
     ));
 
     // And through a real playback handle where the test host can open one.
-    let root = TempRoot::new("u12-pause");
+    let root = TempRoot::new("pause");
     let wav = root.path().join("take.wav");
     if write_wav(&wav, 0.2).is_ok() {
         let mut playback = Playback::new();
@@ -932,7 +916,7 @@ fn take_ids(state: &AppState) -> (crate::domain::TakeId, crate::domain::TakeId) 
 
 #[test]
 fn play_take_selects_the_row_it_starts() {
-    let root = TempRoot::new("u12-play-select");
+    let root = TempRoot::new("play-select");
     let mut state = state_with_wavs(&root);
     let (first, _) = take_ids(&state);
     assert_eq!(state.console.selected_take, None);
@@ -945,7 +929,7 @@ fn play_take_selects_the_row_it_starts() {
 
 #[test]
 fn toggle_transport_falls_back_selected_then_main_then_earliest() {
-    let root = TempRoot::new("u12-play-fallback");
+    let root = TempRoot::new("play-fallback");
     let mut state = state_with_wavs(&root);
     let (first, main) = take_ids(&state);
     assert_eq!(
@@ -999,7 +983,7 @@ fn playback_errors_map_to_distinct_kinds() {
 
 #[test]
 fn menu_play_selects_the_take_it_starts() {
-    let root = TempRoot::new("u12-menu-play");
+    let root = TempRoot::new("menu-play");
     let state = state_with_wavs(&root);
     let (first, _) = take_ids(&state);
     let mut rt = render(state);
@@ -1038,7 +1022,7 @@ fn a_failed_audition_is_rendered_in_the_console() {
 
 #[test]
 fn app_poll_arms_a_wake_while_playing_and_clears_it_when_idle() {
-    let root = TempRoot::new("u12-play-wake");
+    let root = TempRoot::new("play-wake");
     let mut state = state_with_wavs(&root);
     let (first, _) = take_ids(&state);
     play_take(&mut state, first);
@@ -1094,7 +1078,7 @@ fn app_errors_map_to_the_shipped_callouts() {
 
 #[test]
 fn bpm_commits_clamped_and_never_reuses_a_bad_draft() {
-    let root = TempRoot::new("u12-bpm");
+    let root = TempRoot::new("bpm");
     let song = song_in(&root);
     let mut state = app_with(song, &root);
 
@@ -1129,7 +1113,7 @@ fn take_files_use_the_shipped_whole_second_name() {
 
 #[test]
 fn a_row_click_cannot_interrupt_a_recording() {
-    let root = TempRoot::new("u12-row-click");
+    let root = TempRoot::new("row-click");
     let song = song_in(&root);
     let take = song.takes[0].id;
     let mut state = app_with(song, &root);
@@ -1175,7 +1159,7 @@ fn record_key_without_a_song_is_disabled_and_explains_why() {
 
 #[test]
 fn mic_denied_record_key_is_the_single_retry_path() {
-    let root = TempRoot::new("u12-mic-retry");
+    let root = TempRoot::new("mic-retry");
     let song = song_in(&root);
     let mut state = app_with(song, &root);
     // Permission would now be granted (the user fixed it in System Settings); the retry outcome
@@ -1232,7 +1216,7 @@ fn review_state(root: &TempRoot, changed: bool) -> AppState {
 
 #[test]
 fn recording_over_an_unsaved_trim_draft_asks_first() {
-    let root = TempRoot::new("u12-record-over-draft");
+    let root = TempRoot::new("record-over-draft");
     let mut state = review_state(&root, true);
     let before = state.console.capture.clone();
 
@@ -1266,7 +1250,7 @@ fn recording_over_an_unsaved_trim_draft_asks_first() {
 
 #[test]
 fn cancelling_the_discard_confirm_leaves_the_draft_untouched() {
-    let root = TempRoot::new("u12-discard-cancel");
+    let root = TempRoot::new("discard-cancel");
     let state = review_state(&root, true);
     let Capture::Review(before) = state.console.capture.clone() else {
         panic!("fixture opens a review");
@@ -1316,7 +1300,7 @@ fn cancelling_the_discard_confirm_leaves_the_draft_untouched() {
 
 #[test]
 fn recording_from_an_unchanged_review_starts_immediately() {
-    let root = TempRoot::new("u12-record-unchanged-review");
+    let root = TempRoot::new("record-unchanged-review");
     let mut state = review_state(&root, false);
     assert!(
         start_recording(&mut state),
@@ -1390,7 +1374,7 @@ fn a11y_states(node: &Value) -> Vec<&str> {
 
 #[test]
 fn scenes_render() {
-    let root = TempRoot::new("u12-scenes");
+    let root = TempRoot::new("scenes");
 
     let mut state = AppState::default();
     state.console.store = Some(Store::with_root(root.path()));
@@ -1531,7 +1515,7 @@ fn input_popover_lists_devices_and_disables_left_right_on_the_recorder_backend()
 
 #[test]
 fn input_popover_enables_left_right_when_the_backend_supports_them() {
-    let root = TempRoot::new("u12-all-modes");
+    let root = TempRoot::new("all-modes");
     let mut state = AppState::default();
     scene_armed(&mut state);
     state.console.store = Some(Store::with_root(root.path()));
@@ -1561,7 +1545,7 @@ fn input_popover_enables_left_right_when_the_backend_supports_them() {
 
 #[test]
 fn set_click_starts_stops_and_persists_the_metronome() {
-    let root = TempRoot::new("u12-click-persist");
+    let root = TempRoot::new("click-persist");
     let prefs_path = root.path().join("prefs.json");
     let mut state = app_with(song_in(&root), &root);
     state.console.prefs_path = Some(prefs_path.clone());
@@ -1589,7 +1573,7 @@ fn set_click_starts_stops_and_persists_the_metronome() {
 
 #[test]
 fn a_failed_click_start_rolls_the_switch_off_and_reports_inline() {
-    let root = TempRoot::new("u12-click-failure");
+    let root = TempRoot::new("click-failure");
     let prefs_path = root.path().join("prefs.json");
     let mut state = app_with(song_in(&root), &root);
     state.console.prefs_path = Some(prefs_path.clone());
@@ -1621,8 +1605,8 @@ fn a_failed_click_start_rolls_the_switch_off_and_reports_inline() {
 // --- stored channel modes are kept, never rewritten (#50) ---------------------
 
 #[test]
-fn sync_keeps_a_stored_unsupported_channel_mode() {
-    let root = TempRoot::new("u12-sync-modes");
+fn launch_keeps_a_stored_unsupported_channel_mode() {
+    let root = TempRoot::new("sync-modes");
     let prefs_path = root.path().join("prefs.json");
     {
         let mut prefs = Prefs::at(&prefs_path);
@@ -1632,11 +1616,11 @@ fn sync_keeps_a_stored_unsupported_channel_mode() {
     state.console.prefs_path = Some(prefs_path.clone());
     assert_eq!(state.console.channels, ChannelMode::Stereo);
 
-    sync(&mut state);
+    restore_preferences(&mut state, &Prefs::at(&prefs_path));
     assert_eq!(
         state.console.channels,
         ChannelMode::Left,
-        "the stored Left survives a song load (no silent rewrite to Stereo)"
+        "the stored Left survives launch"
     );
     assert_eq!(
         Prefs::at(&prefs_path).channel_mode().as_deref(),
@@ -1651,7 +1635,7 @@ fn sync_keeps_a_stored_unsupported_channel_mode() {
 
 #[test]
 fn an_unsupported_channel_pick_is_refused_and_explained() {
-    let root = TempRoot::new("u12-channel-refusal");
+    let root = TempRoot::new("channel-refusal");
     let prefs_path = root.path().join("prefs.json");
     let mut state = app_with(song_in(&root), &root);
     state.console.prefs_path = Some(prefs_path.clone());

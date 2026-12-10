@@ -9,6 +9,7 @@ pub mod console;
 pub mod details;
 pub mod library;
 pub mod overlays;
+mod recording_controls;
 pub mod save;
 pub mod settings;
 pub mod sheet;
@@ -19,14 +20,13 @@ mod a11y_tests;
 
 use rune::{Cx, El};
 
-use crate::app::AppState;
+use crate::app::{AppState, Screen};
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    // The swatch page is a scene-only view; it short-circuits the shell when the scene sets it.
-    if let Some(page) = chrome::swatches(s, cx) {
-        return page;
+    match s.screen {
+        Screen::ThemeSwatches => chrome::swatch_view(s, cx),
+        Screen::Workspace | Screen::Settings => shell::view(s, cx),
     }
-    shell::view(s, cx)
 }
 
 /// The active colour scheme: an index into [`crate::schemes::SCHEMES`].

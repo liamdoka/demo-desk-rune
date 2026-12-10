@@ -1,26 +1,15 @@
-//! App-wide Settings (⌘,): a screen of its own, reached from the application menu.
-//!
-//! Per-song facts (key, tempo, capo, notes) stay in Song Details; this screen owns the
-//! preferences that are not per-song. Every change writes through [`crate::store::Prefs`] and
-//! takes effect on the next frame, so the sheet behind it is already updated when Done is pressed.
-//!
-//! The layout follows OpenCode Desktop's settings screen: a rail of grouped, iconed pages, a
-//! sticky page header (title + one-line description), and one card per section whose rows are
-//! copy on the left and the control on the right, separated by hairlines. A page that is a list
-//! of facts (Shortcuts, About) uses the same grammar so the screen reads as one surface.
+//! Application-wide appearance, lyrics, recording and shortcut settings.
 
 use rune::{Align, Color, Cx, El, Icon, ScrollSpec, col, el, icon, row, text};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{
-    Button, ButtonVariant, ControlSize, Keybind, Kit, SegmentedControl, Slider, State, Switch,
-};
+use rune_kit::{Button, ButtonVariant, ControlSize, Keybind, Kit, SegmentedControl, Slider};
 
 use crate::app::{AppState, Screen, SettingsTab};
+#[cfg(test)]
 use crate::audio::capture::ChannelMode;
 use crate::theme::{self, space, type_};
-use crate::ui::{chrome, dark};
+use crate::ui::chrome;
 
-/// The rail's width, and the content column's readable width (OpenCode uses 256 / 728).
 const RAIL_W: f32 = 224.0;
 const CONTENT_W: f32 = 720.0;
 /// Horizontal inset of the page inside the content column.
@@ -222,7 +211,7 @@ fn tab_icon(tab: SettingsTab) -> &'static Icon {
 /// The sticky page header: title and one-line description, on the page fill so the body scrolls
 /// under it. The screen is short today, but a page that grows (Shortcuts) keeps its heading.
 ///
-/// About has none: its centred block is the page, as OpenCode's About is.
+/// About uses its own centered header.
 fn header(s: &AppState, k: &Kit) -> Option<El> {
     if s.settings_tab == SettingsTab::About {
         return None;
@@ -333,7 +322,7 @@ fn appearance(s: &AppState, k: &Kit) -> El {
 /// The colour schemes as swatch cards, three to a row, each previewing the current appearance.
 ///
 /// The strip is the theme's own kit — workspace, card, control, text and accent — so a card
-/// shows what picking it does, not just its accent. OpenCode's picker uses the same five slots.
+/// previews the background, surface, text and accent colours.
 fn theme_grid(s: &AppState, k: &Kit) -> El {
     const COLUMNS: usize = 3;
     let count = crate::schemes::SCHEMES.len();
@@ -446,15 +435,7 @@ fn lyrics(s: &AppState, k: &Kit) -> El {
                     k,
                     "Monospace lyrics",
                     "Every letter takes the same width, so a chord sits exactly over its character.",
-                    Switch::new(s.mono_lyrics)
-                        .on_toggle(|s: &mut AppState| {
-                            s.mono_lyrics = !s.mono_lyrics;
-                            let mut prefs = crate::store::Prefs::open();
-                            let _ = prefs.set_mono_lyrics(s.mono_lyrics);
-                        })
-                        .build(k)
-                        .label("Monospace lyrics")
-                        .key("settings-mono"),
+                    chrome::monospace_lyrics_switch(s, k, "settings-mono"),
                     false,
                 ),
                 setting_row(
@@ -583,21 +564,6 @@ fn preview(s: &AppState, k: &Kit) -> El {
 }
 
 fn recording(s: &AppState, k: &Kit) -> El {
-    // The channel picker offers exactly what the installed capture backend can honour
-    // (#50): every mode is shown, the unavailable ones are disabled, and the same note
-    // the console's Input & Mix shows explains them. A stored-but-unavailable choice
-    // stays selected and disabled — visible and kept, never replaced behind the user.
-    let labels: Vec<&str> = ChannelMode::ALL.iter().map(|mode| mode.label()).collect();
-    let supported = crate::ui::console::supported_channel_modes(s);
-    let disabled: Vec<usize> = ChannelMode::ALL
-        .iter()
-        .enumerate()
-        .filter(|(_, mode)| !supported.contains(mode))
-        .map(|(index, _)| index)
-        .collect();
-    let selected = ChannelMode::ALL
-        .iter()
-        .position(|mode| mode == &s.console.channels);
     let channel_note = crate::ui::console::channel_mode_display_note(s);
     let click_error = s.console.metronome_error.clone();
 
@@ -605,18 +571,7 @@ fn recording(s: &AppState, k: &Kit) -> El {
         k,
         "Input channels",
         "Stereo keeps both sides; Mix folds them; Left or Right takes one side.",
-        segmented_with_disabled(
-            k,
-            &labels,
-            // Wide enough for the shipped "Mix to mono" label both pickers share.
-            96.0,
-            selected,
-            &disabled,
-            "settings-channels",
-            |s: &mut AppState, index, _tx| {
-                let _ = crate::ui::console::set_channel_mode(s, ChannelMode::ALL[index.min(3)]);
-            },
-        ),
+        super::recording_controls::channel_picker(s, k, "settings-channels-control", Some(96.0)),
         false,
     )];
     if let Some(note) = &channel_note {
@@ -644,14 +599,7 @@ fn recording(s: &AppState, k: &Kit) -> El {
         k,
         "Click on record",
         "Start the metronome with every take.",
-        Switch::new(s.console.click)
-            // The one click path (#46): the console's switch calls the same action over
-            // the same `console.click` state and the same prefs, so the two surfaces
-            // can never disagree or leave a running click sounding behind a switch
-            // that reads off.
-            .on_toggle(|s: &mut AppState| {
-                let _ = crate::ui::console::set_click(s, !s.console.click);
-            })
+        super::recording_controls::click_switch(s)
             .build(k)
             .label("Click on record")
             .key("settings-click"),
@@ -753,8 +701,6 @@ fn shortcut_row<S: AsRef<str>>(k: &Kit, label: &str, caps: &[S], last: bool) -> 
         .child(Keybind::new(caps).build(k))
 }
 
-/// About: the centred block OpenCode's About page uses — mark, name, version, one line of
-/// provenance — rather than a settings row.
 fn about(k: &Kit) -> El {
     col()
         .key("settings-about")
@@ -868,34 +814,12 @@ fn segmented(
     prefix: &'static str,
     pick: fn(&mut AppState, usize, &mut rune::Tx),
 ) -> El {
-    segmented_with_disabled(k, labels, segment_w, Some(selected), &[], prefix, pick)
-}
-
-/// [`segmented`] with some segments disabled (the channel picker's unavailable modes,
-/// #50) and an optional selection: a stored-but-unavailable choice is not among the
-/// enabled segments, but it is still shown — selected, disabled and explained — never
-/// hidden or replaced.
-fn segmented_with_disabled(
-    k: &Kit,
-    labels: &[&str],
-    segment_w: f32,
-    selected: Option<usize>,
-    disabled: &[usize],
-    prefix: &'static str,
-    pick: fn(&mut AppState, usize, &mut rune::Tx),
-) -> El {
-    let mut control = SegmentedControl::new(labels, selected)
+    let mut control = SegmentedControl::new(labels, Some(selected))
         .segment_size(segment_w, 28.0)
         .on_pick(pick);
     for (index, label) in labels.iter().enumerate() {
         control = control.help(index, *label);
-        if disabled.contains(&index) {
-            control = control.segment_state(index, State::Disabled);
-        }
     }
-    // Explicit per-segment widths, not `w_full`/`width`: those resolve to `Points`, where the
-    // kit sizes the indicator from the labels' natural widths, so the pill sits left of its
-    // label. `Segment` puts the indicator in the selected grid cell.
     control.build(k).key(format!("{prefix}-control"))
 }
 
@@ -928,12 +852,6 @@ pub fn appearance_from_pref(text: &str) -> rune::ColorScheme {
         "dark" => rune::ColorScheme::Dark,
         _ => rune::ColorScheme::System,
     }
-}
-
-/// The settings body as a plain view, for tests and scenes.
-pub fn standalone(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let k = crate::ui::shell::kit_scaled(crate::ui::scheme(s), dark(s, cx), s.text_scale);
-    body(s, cx, k)
 }
 
 #[cfg(test)]

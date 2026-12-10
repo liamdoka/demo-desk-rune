@@ -6,16 +6,13 @@
 //! (#50). A stored-but-unavailable choice stays selected and is explained, never
 //! silently rewritten.
 
-use rune::{El, Tx, col, el, icon, row, text};
-use rune_kit::{Kit, Popover, SegmentedControl, State, glyphs};
+use rune::{El, col, el, icon, row, text};
+use rune_kit::{Kit, Popover, glyphs};
 
 use crate::app::AppState;
-use crate::audio::capture::ChannelMode;
 use crate::theme::{space, type_};
 
-use super::super::{
-    channel_mode_display_note, set_channel_mode, set_device, supported_channel_modes,
-};
+use super::super::{channel_mode_display_note, set_device};
 
 // --- input & mix popover ----------------------------------------------------
 
@@ -40,7 +37,6 @@ pub(super) fn input_body(s: &AppState, k: &Kit) -> El {
         .gap(space::S2)
         .child(text("INPUT").font(type_::SECTION).color(k.c.text_faint))
         .child(device_row(
-            s,
             k,
             None,
             "System Default",
@@ -48,28 +44,11 @@ pub(super) fn input_body(s: &AppState, k: &Kit) -> El {
         ));
     for device in &s.console.devices {
         body = body.child(device_row(
-            s,
             k,
             Some(device.id.clone()),
             &device.name,
             s.console.device.as_deref() == Some(device.id.as_str()),
         ));
-    }
-    let labels: Vec<&str> = ChannelMode::ALL.iter().map(|mode| mode.label()).collect();
-    let supported = supported_channel_modes(s);
-    let selected = ChannelMode::ALL
-        .iter()
-        .position(|mode| mode == &s.console.channels);
-    let mut channels = SegmentedControl::new(&labels, selected)
-        .label("Channels")
-        .fit()
-        .on_pick(|s: &mut AppState, index: usize, _tx: &mut Tx| {
-            let _ = set_channel_mode(s, ChannelMode::ALL[index.min(3)]);
-        });
-    for (index, mode) in ChannelMode::ALL.iter().enumerate() {
-        if !supported.contains(mode) {
-            channels = channels.segment_state(index, State::Disabled);
-        }
     }
     body = body
         .child(
@@ -78,7 +57,12 @@ pub(super) fn input_body(s: &AppState, k: &Kit) -> El {
                 .color(k.c.text_faint)
                 .mt(space::S1),
         )
-        .child(channels.build(k).key("channel-modes"));
+        .child(crate::ui::recording_controls::channel_picker(
+            s,
+            k,
+            "channel-modes",
+            None,
+        ));
     if let Some(note) = channel_mode_display_note(s) {
         let refused = s.console.channel_mode_error.is_some();
         body = body.child(
@@ -101,7 +85,7 @@ pub(super) fn input_body(s: &AppState, k: &Kit) -> El {
     body
 }
 
-fn device_row(_s: &AppState, k: &Kit, id: Option<String>, name: &str, selected: bool) -> El {
+fn device_row(k: &Kit, id: Option<String>, name: &str, selected: bool) -> El {
     let key = match &id {
         Some(id) => format!("input-device-{id}"),
         None => "input-device-default".to_string(),

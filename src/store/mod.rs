@@ -1,21 +1,7 @@
-//! The only module that reads or writes document files.
+//! Document persistence, library scanning, housekeeping and SwiftData import.
 //!
-//! One `song.json` per song under `Songs/<SONG-UUID>/`, atomic writes, a tolerant launch scan,
-//! launch housekeeping, and the one-time import of the SwiftData library. Everything else — the
-//! UI, the audio modules — asks this module for paths and data; nothing outside it touches
-//! `std::fs` for documents (ADR-6).
-//!
-//! ```text
-//! let store = Store::open()?;
-//! for summary in store.scan()? {
-//!     let song = store.load(summary.id)?;
-//!     // … edit on the UI thread, save on a worker …
-//!     store.save(&song)?;
-//! }
-//! ```
-//!
-//! Threading: [`Store`] is a plain path handle and is `Send + Sync`; `save`, `scan`, `sweep` and
-//! [`Store::migrate`] are blocking and belong on a worker, never in `view`.
+//! Blocking filesystem work runs on workers. A [`Store`] holds the songs root and can be cloned
+//! into a worker job.
 
 pub mod paths;
 pub mod session;
@@ -39,9 +25,7 @@ use uuid::Uuid;
 use crate::domain::{SectionId, Song, SongId, Timestamp};
 
 pub use migrate::MigrationReport;
-#[allow(unused_imports)]
 pub use scan::{ScanProblem, ScanReport, SongSummary};
-#[allow(unused_imports)]
 pub use sweep::SweepReport;
 pub use write::{ExportWrite, write_export};
 
@@ -197,6 +181,7 @@ impl Store {
     }
 
     /// The app data folder that holds `Songs/`, the marker and `Backup/`.
+    #[cfg(test)]
     pub fn data_dir(&self) -> &Path {
         paths::data_dir(&self.root)
     }
@@ -209,6 +194,7 @@ impl Store {
         paths::song_file(&self.root, id)
     }
 
+    #[cfg(test)]
     pub fn takes_dir(&self, id: SongId) -> PathBuf {
         paths::takes_dir(&self.root, id)
     }
@@ -219,6 +205,7 @@ impl Store {
     }
 
     /// The fixed in-flight recording file (`Songs/<id>/.part/recording.part`).
+    #[cfg(test)]
     pub fn part_path(&self, id: SongId) -> PathBuf {
         paths::part_path(&self.root, id)
     }
@@ -253,6 +240,7 @@ impl Store {
     // --- read -------------------------------------------------------------
 
     /// Sidebar rows only: read-only, tolerant, newest first. Blocking; run it on a worker.
+    #[cfg(test)]
     pub fn scan(&self) -> Result<Vec<SongSummary>, StoreError> {
         scan::scan(&self.root)
     }
@@ -288,7 +276,7 @@ impl Store {
 
     /// Create a song folder with its `Takes/` folder and write the document.
     ///
-    /// Idempotent for an existing folder because the Swift library already has one per song and
+    /// Idempotent for an existing folder because imported songs may already have one and
     /// the import writes into it.
     pub fn create(&self, song: &Song) -> Result<(), StoreError> {
         write::ensure_dir(&paths::takes_dir(&self.root, song.id))?;
@@ -346,6 +334,7 @@ impl Store {
     /// The sweep calls nothing like this on disk: a missing file is usually an unmounted volume,
     /// so the document is left alone until the user edits and saves it. Returns how many rows
     /// were dropped.
+    #[cfg(test)]
     pub fn prune_missing_takes(&self, song: &mut Song) -> usize {
         let dir = self.song_dir(song.id);
         let before = song.takes.len();
@@ -426,14 +415,11 @@ impl Prefs {
     }
 
     /// Preferences that never touch the disk.
+    #[cfg(test)]
     pub fn memory() -> Self {
         Self {
             inner: rune::prefs::Prefs::memory(),
         }
-    }
-
-    pub fn path(&self) -> Option<&Path> {
-        self.inner.path()
     }
 
     /// The song selected at last quit, if it still parses as an id.
@@ -470,6 +456,7 @@ impl Prefs {
         self.inner.get(KEY_TEXT_SIZE)
     }
 
+    #[cfg(test)]
     pub fn set_text_size(&mut self, scale: f32) -> Result<(), StoreError> {
         self.set(KEY_TEXT_SIZE, &scale)
     }

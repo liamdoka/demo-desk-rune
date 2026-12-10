@@ -37,7 +37,10 @@ fn setup(queued: bool) -> (TempRoot, Store, SongId, SongId, Runtime<AppState>) {
                 ..AppState::default()
             };
             s.doc.store = Some(songs.clone());
-            s.library.songs = vec![summary_of(&first), summary_of(&second)];
+            s.library.songs = vec![
+                SongSummary::from_song(&first),
+                SongSummary::from_song(&second),
+            ];
             s.doc.open(first.clone());
             s
         })
@@ -223,7 +226,7 @@ fn rename_committed_during_create_is_visible_to_the_queued_load() {
         s.library.rename.text = "New draft".to_owned();
         commit_rename(s, tx);
     });
-    let id = selected_song(&rt.state).expect("created song selected");
+    let id = rt.state.selection.song_id().expect("created song selected");
     drop(release);
     wait_for(&mut rt, |s| s.doc.song_id() == Some(id));
 

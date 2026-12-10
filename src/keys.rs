@@ -1,24 +1,7 @@
-//! Keyboard map. U14 owns this.
+//! Window key bindings and focus precedence.
 //!
-//! Bare keys (Space, Esc, arrows, Return, Delete) are capture-guarded: typing always wins. Command
-//! combinations live in the native menu instead ([`crate::menus`]); the one exception is ⌘Z/⇧⌘Z,
-//! whose standard Edit items route through the window as keys.
-//!
-//! Wiring (owned by `main.rs`, not this file):
-//!
-//! ```ignore
-//! let spec = AppSpec { on_key: Some(keys::on_key), .. };
-//! App::new(spec).on_key_capture(keys::on_key_capture).run();
-//! ```
-//!
-//! Two orders matter and are the reason this module exists (Swift's `firstResponder is NSText`
-//! analogue):
-//!
-//! * **Capture first.** A current chord edit can be undone before the sheet handles ⌘Z.
-//!   A selected chip also owns its editing keys. Other bare bindings yield to focused fields.
-//! * **Esc: overlay, then the console.** The topmost surface closes before playback stops; the
-//!   shipped app's Esc only stopped an audition, and closing what is on top is what users reach
-//!   for first.
+//! Focused fields handle typing. An active chord edit can consume Undo before the lyric field.
+//! Escape dismisses the active surface before reaching playback.
 
 use rune::{Key, KeyEvent, Mods, Tx};
 
@@ -112,7 +95,7 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         // Finder-style rename. Counts only when the key would otherwise press nothing: with no
-        // focus at all, or focus in the sidebar's list (the shipped "Return renames the row").
+        // focus at all, or focus in the sidebar's list.
         Key::Enter if returns_to_list(tx) => rename_selection(s, tx),
         // Never while typing (guarded above); the confirm rules live in the owning modules.
         Key::Delete => delete_selection(s, tx),
@@ -148,7 +131,6 @@ fn escape(s: &mut AppState, tx: &mut Tx) {
         crate::ui::settings::done(s, tx);
         return;
     }
-    // U12's in-view console surfaces, when they are not on the overlay layer.
     if s.console.input_open {
         s.console.input_open = false;
         return;
@@ -156,7 +138,6 @@ fn escape(s: &mut AppState, tx: &mut Tx) {
     if s.console.menu_take.take().is_some() {
         return;
     }
-    // A selected chip: Esc deselects (U11 owns the lane's other keys).
     if s.chords.selected.take().is_some() {
         return;
     }
@@ -208,8 +189,6 @@ fn delete_selection(s: &mut AppState, _tx: &mut Tx) -> bool {
         return true;
     }
 
-    // TODO(U11): a selected chord chip's Delete (clear that chord) belongs to the lane's keymap;
-    // it is deliberately not bound here so this map cannot delete a chord's text behind AT.
     false
 }
 

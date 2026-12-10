@@ -1,8 +1,4 @@
-//! Domain rules, each test named after the behaviour it protects.
-//!
-//! These are pure tests: no filesystem, no clock, no Rune. Rebase has golden cases plus a
-//! deterministic randomized property check (the brief's `proptest` would be a new dependency,
-//! which U02 is not allowed to add).
+//! Domain and document format tests.
 
 use time::{Duration, OffsetDateTime};
 
@@ -143,14 +139,12 @@ fn take_number_never_reuses_a_gap() {
     song.takes[0].number = 1;
     song.takes[1].number = 5;
     assert_eq!(next_take_number(&song), 6);
-    assert_eq!(song.next_take_number(), 6);
 }
 
 #[test]
 fn take_display_name_uses_snapshot_and_number() {
     let song = small_song();
     assert_eq!(take_display_name(&song.takes[1]), "Verse 1 (take 2)");
-    assert_eq!(song.takes[1].display_name(), "Verse 1 (take 2)");
 }
 
 #[test]
@@ -457,7 +451,7 @@ fn delete_section_nulls_take_anchors_and_keeps_snapshots() {
     assert_eq!(song.sections().len(), 3);
     assert_eq!(song.takes[0].section, None);
     assert_eq!(song.takes[0].section_snapshot, "Chorus");
-    assert_eq!(song.takes[0].display_name(), "Chorus (take 1)");
+    assert_eq!(take_display_name(&song.takes[0]), "Chorus (take 1)");
 }
 
 // --- durations and dates ----------------------------------------------------

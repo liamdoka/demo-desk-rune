@@ -1,8 +1,4 @@
-//! Every user-facing string, copied verbatim from the shipped Swift app.
-//!
-//! One module so a copy audit is possible and so parity review can diff strings instead of views.
-
-pub const APP_NAME: &str = "Demo Desk";
+//! User-facing text shared across views and actions.
 
 pub const EMPTY_LIBRARY_TITLE: &str = "No songs yet";
 pub const EMPTY_LIBRARY_HINT: &str = "Start a draft and it will appear here.";
@@ -24,7 +20,6 @@ pub const RECORD_MIC_BLOCKED_HELP: &str =
 pub const RECORD_DISCARD_TRIM_HELP: &str =
     "Starts a new take and discards the unsaved trim changes.";
 pub const STOP_RECORDING: &str = "Stop recording";
-pub const SAVE_AS_TAKE: &str = "Save as Take";
 pub const REVERT: &str = "Revert";
 pub const BPM: &str = "BPM";
 
@@ -40,7 +35,6 @@ pub const SECTION_BOUNDARY_HINT: &str = "Sections meet here; add or remove a sec
 
 pub const UNTITLED_SONG: &str = "Untitled Song";
 pub const UNTITLED_SECTION: &str = "Untitled";
-pub const NOTES_HEADING: &str = "Notes";
 pub const EXPORT_TITLE: &str = "Export Lyrics";
 pub const EXPORT_SAVED: &str = "Lyrics exported";
 pub const EXPORT_FAILED: &str = "Couldn't export lyrics";
@@ -48,7 +42,7 @@ pub const EXPORT_NO_SONG: &str = "There is no song to export.";
 pub const EXPORT_START_FAILED: &str = "Couldn't start the export";
 pub const EXPORT_SYNC_WARNING: &str = "Lyrics exported, but the destination could not be synced";
 
-// Accessibility live-region announcements (U15). Short, present tense: VoiceOver reads them after
+// Accessibility live-region announcements. Short, present tense: VoiceOver reads them after
 // the control that caused them, so they repeat no visible label.
 pub const ANNOUNCE_RECORDING_STARTED: &str = "Recording started";
 pub const ANNOUNCE_RECORDING_STOPPED: &str = "Recording stopped";
@@ -61,6 +55,9 @@ pub const ARCHIVING_SONG: &str = "Archiving song…";
 pub const ANNOUNCE_LIBRARY_EMPTY: &str = "No songs yet. Start a draft and it will appear here.";
 pub const CAPTURE_ENCODE_FAILED: &str = "Could not encode the recording";
 pub const CAPTURE_OVERFLOW: &str = "Audio writer could not keep up";
+#[cfg(all(feature = "native-capture", target_os = "macos"))]
 pub const CAPTURE_OVERFLOW_DETAIL: &str = "Recording stopped because the audio buffer filled up.";
+#[cfg(all(feature = "native-capture", target_os = "macos"))]
 pub const CAPTURE_RECOVERY_DETAIL: &str = "Recording data kept at:";
+#[cfg(all(feature = "native-capture", target_os = "macos"))]
 pub const CAPTURE_RECOVERY_FAILED: &str = "Could not move the recording to recovery:";

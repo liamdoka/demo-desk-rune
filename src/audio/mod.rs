@@ -1,12 +1,6 @@
-//! Capture, playback, metering and waveform peaks.
-//!
-//! `AudioState` is the one audio value `AppState` owns. U04 fills the capture half (`capture`,
-//! `waveform`); U05 replaces the capture backend behind the same [`capture::Backend`]
-//! trait and U06 fills playback. The console drives capture through the trait and never learns
-//! which implementation wrote the file.
+//! Capture, playback and waveforms.
 
 pub mod capture;
-pub mod meter;
 pub mod native;
 pub mod playback;
 pub mod waveform;

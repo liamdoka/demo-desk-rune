@@ -1,4 +1,4 @@
-//! Autosave machine. U10 owns this.
+//! Debounced saves for the current song.
 //!
 //! Explicit states, a one-second debounce on the frame clock, and completions fenced by an
 //! attempt number. A dirty document is handed to a worker through the sheet's document queue
@@ -49,11 +49,13 @@ pub enum SaveMachine {
 
 impl SaveMachine {
     /// Whether a document change is waiting or in flight.
+    #[cfg(test)]
     pub fn is_busy(&self) -> bool {
         !matches!(self, SaveMachine::Idle)
     }
 
     /// The newest edit generation, for diagnostics and tests.
+    #[cfg(test)]
     pub fn attempt(&self) -> Option<u64> {
         match self {
             SaveMachine::Idle => None,

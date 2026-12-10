@@ -1,19 +1,6 @@
 //! Demo Desk — a music rough-draft assistant for singer-songwriters.
-//!
-//! Rune port of the macOS SwiftUI app. This crate is organized as one unit per surface; see
-//! `docs/plan/03-work-breakdown.md`. Phase 0 (U00) commits the module skeleton, `AppState`,
-//! `actions`, the scene registry and the scripts; later units fill the bodies.
-// `deny`, not `forbid`: U05's native capture bridge is the one module allowed to declare its
-// AudioToolbox/CoreAudio FFI, and it opts in with `#![allow(unsafe_code)]` at `src/audio/native`.
-// Everywhere else `deny` is identical to `forbid` (see also `[lints.rust]` in Cargo.toml).
 #![deny(unsafe_code)]
-// Tests may unwrap; production code may not (see `[lints.clippy]` in Cargo.toml).
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
-// The U00 scaffold stubs are gone as of U15. What remains under this allow is module API whose
-// only caller is that module's own tests (and a few verbs another unit's tests exercise), so the
-// binary target would otherwise flag it. Every entry was checked: none is unreachable product
-// code.
-#![allow(dead_code)]
 
 mod actions;
 mod app;
@@ -24,6 +11,7 @@ mod keys;
 mod menus;
 mod schemes;
 mod store;
+#[cfg(test)]
 mod testsupport;
 mod theme;
 mod ui;
@@ -40,9 +28,6 @@ use app::AppState;
 type Scene = (&'static str, fn(&mut AppState));
 
 /// Every visual state, addressable with `--scene NAME`.
-///
-/// Units add their own scenes by implementing the builder in their module; the registry itself is
-/// owned by Phase 0 so two units never edit this file.
 const SCENES: &[Scene] = &[
     ("empty", ui::library::scene_empty),
     ("library", ui::library::scene_library),
@@ -164,7 +149,7 @@ fn main() -> std::process::ExitCode {
     };
     let spec = AppSpec::<AppState> {
         scenes: SCENES,
-        min_size: Some((1140.0, 640.0)),
+        min_size: Some(theme::metrics::WINDOW_MIN),
         on_key: Some(keys::on_key),
         poll: Some(poll),
         ..AppSpec::new("Demo Desk", (1180.0, 760.0), AppState::default, ui::view)
@@ -175,7 +160,6 @@ fn main() -> std::process::ExitCode {
     let handle = app.handle();
     let app = menus::items().into_iter().fold(app, rune::App::menu_item);
     app.init(move || {
-        #[allow(unused_mut)] // mutating the capture backend is feature-gated below
         let mut state = AppState {
             handle: Some(handle.clone()),
             ..AppState::default()
@@ -195,18 +179,10 @@ fn main() -> std::process::ExitCode {
             .map(|id| crate::schemes::index(&id))
             .unwrap_or(crate::schemes::DEFAULT);
         state.mono_lyrics = prefs.mono_lyrics();
-        // #84: the legacy `text_size` pref seeds the lyrics size (see `Prefs::lyrics_text_size`);
-        // the chord size defaults to 1.0. Both snap onto the sliders' 5% grid.
+        // The legacy `text_size` pref seeds the lyrics size; both sizes snap onto their grid.
         state.text_scale = crate::theme::snap_text_scale(prefs.lyrics_text_size().unwrap_or(1.0));
         state.chord_scale = crate::theme::snap_text_scale(prefs.chord_text_size().unwrap_or(1.0));
-        state.console.click = prefs.click_enabled();
-        if let Some(mode) = prefs
-            .channel_mode()
-            .and_then(|m| crate::audio::capture::ChannelMode::from_pref(&m))
-        {
-            state.console.channels = mode;
-        }
-        // U05: per-device capture with channel selection and the ExtAudioFile AAC writer.
+        ui::console::restore_preferences(&mut state, &prefs);
         #[cfg(feature = "native-capture")]
         state
             .audio

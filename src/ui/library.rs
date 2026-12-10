@@ -1,17 +1,6 @@
-//! Song library and section outline. U09 owns this.
+//! Song library and section outline.
 //!
-//! The left column: search, songs (newest first, archived hidden) and the selected song's
-//! sections. The projection is [`SongSummary`], filled by the tolerant store scan (a worker, see
-//! [`ensure_loaded`]) and updated optimistically by create / rename / archive, whose disk work
-//! runs on a worker too. `view` itself reads state only: no filesystem, no clock arithmetic
-//! beyond the [`Library::now`] snapshot taken when the scan lands.
-//!
-//! ```
-//! // main.rs: once, from `poll`
-//! // let started = ui::library::ensure_loaded(s, tx);
-//! ```
-//!
-//! Shell wiring (U08): `library::view(s, cx, k)` replaces the sidebar body.
+//! Search filters the in-memory projection. Store workers load and update song documents.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -42,7 +31,6 @@ use archive::{ArchiveWrite, archive_song};
 
 mod launch;
 
-// Copy not yet promoted to `copy.rs` (that file is shared; the shell keeps the same TODO shape).
 const SEARCH_PLACEHOLDER: &str = "Search songs";
 const ARCHIVED: &str = "Archived";
 const ARCHIVE_SONG: &str = "Archive song";
@@ -52,8 +40,6 @@ const ARCHIVE_SONG: &str = "Archive song";
 const SONG_MENU: &str = "library-song-context";
 const SECTION_MENU: &str = "library-section-context";
 
-/// The song row's name type (12.5 medium as shipped). `theme.rs` is Phase 0; promote there when
-/// its owner next edits it.
 const SONG_NAME: rune::TextStyle = rune::TextStyle::new(12.5, 500.0).lh(16.0);
 
 /// Points between rows in the sidebar list (rows carry their own 44/40 pt height).
@@ -127,8 +113,7 @@ pub struct LaunchHealth {
 /// What the sidebar renders from.
 ///
 /// `songs` holds the **active** rows only, newest first (the store scan's order); `archived`
-/// counts the hidden ones for the footer. Rename state lives here rather than in `AppState`
-/// (which is Phase 0 and must not grow fields).
+/// counts the hidden ones for the footer.
 pub struct Library {
     pub songs: Vec<SongSummary>,
     pub archived: usize,
@@ -207,7 +192,7 @@ impl Library {
         }
 
         let visible = self.filtered();
-        let selected = selected_song(s);
+        let selected = s.selection.song_id();
 
         let mut sidebar = Sidebar::new()
             .label("Songs and sections")
@@ -234,7 +219,13 @@ impl Library {
             let sections = song.sections();
             sidebar = sidebar
                 .child(chrome::hairline(k, scale).key("library-songs-rule"))
-                .child(sections_header(k, sections.len()));
+                .child(list_header(
+                    k,
+                    "library-sections-header",
+                    copy::SECTIONS_HEADER,
+                    "library-section-count",
+                    sections.len(),
+                ));
             for section in &sections {
                 sidebar = sidebar.child(section_row(s, k, song.id, section));
             }
@@ -348,14 +339,6 @@ fn name_matches(name: &str, query_lower: &str) -> bool {
     query_lower.is_empty() || name.to_lowercase().contains(query_lower)
 }
 
-fn selected_song(s: &AppState) -> Option<SongId> {
-    match s.selection {
-        Selection::Song(id) => Some(id),
-        Selection::Section { song, .. } => Some(song),
-        Selection::None => None,
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // Loading
 // ---------------------------------------------------------------------------------------------
@@ -387,7 +370,7 @@ pub fn create_song(s: &mut AppState, tx: &mut Tx) {
     }
     let id = SongId::new_v4();
     let song = draft_song(id, format_timestamp(OffsetDateTime::now_utc()));
-    let summary = summary_of(&song);
+    let summary = SongSummary::from_song(&song);
 
     s.library.search.clear();
     s.library.songs.insert(0, summary);
@@ -452,7 +435,7 @@ pub fn cancel_rename(s: &mut AppState, _tx: &mut Tx) {
     s.library.rename.focused = false;
 }
 
-/// Records the row to archive and raises the shared confirmation dialog (U08's overlay layer).
+/// Records the row to archive and raises the shared confirmation dialog.
 pub fn request_archive(s: &mut AppState, id: SongId) {
     if s.library.archive_write.is_some() || !s.library.songs.iter().any(|row| row.id == id) {
         return;
@@ -461,7 +444,7 @@ pub fn request_archive(s: &mut AppState, id: SongId) {
     s.overlays.open(OverlayKey::ConfirmArchive);
 }
 
-/// The confirm dialog's accepted arm (U08 wires `Overlays::accept` to this).
+/// The confirm dialog's accepted arm.
 pub fn archive_pending(s: &mut AppState, tx: &mut Tx) {
     let Some(id) = s.library.pending_archive.take() else {
         return;
@@ -553,7 +536,7 @@ pub(crate) fn stage_section(s: &mut AppState, song: SongId, section: SectionId) 
     crate::ui::details::request_delete_section(s)
 }
 
-/// ⌘F's body (the menu item lives in U14's map): put the caret in the search field.
+/// Focus the library search field.
 pub fn focus_search(tx: &mut Tx) {
     tx.focus("song-search", true);
 }
@@ -572,17 +555,6 @@ fn draft_song(id: SongId, created_at: Timestamp) -> Song {
         first.id = LineId::new_v4();
     }
     song
-}
-
-fn summary_of(song: &Song) -> SongSummary {
-    SongSummary {
-        id: song.id,
-        name: song.name.clone(),
-        created_at: song.created_at.clone(),
-        archived_at: song.archived_at.clone(),
-        section_count: song.sections().len(),
-        take_count: song.takes.len(),
-    }
 }
 
 fn rename_on_disk(s: &mut AppState, id: SongId, name: String) {
@@ -694,49 +666,35 @@ fn search_field(library: &Library, k: &Kit) -> El {
 }
 
 fn songs_header(k: &Kit, count: usize) -> El {
-    row()
-        .key("library-songs-header")
-        .w_full()
-        .h(HEADER_H)
-        .px(space::S1)
-        .gap(space::S1)
-        .center_y()
-        .child(
-            text(copy::SONGS_HEADER)
-                .font(theme::type_::SECTION)
-                .color(k.c.text_faint)
-                .grow(1.0)
-                .a11y_hidden(),
-        )
-        .child(
-            text(count.to_string())
-                .key("library-song-count")
-                .font(theme::type_::META)
-                .color(k.c.text_faint)
-                .a11y_hidden(),
-        )
-        .child(
-            IconButton::new(&PLUS)
-                .variant(IconButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
-                .label(copy::NEW_SONG)
-                .help(copy::NEW_SONG)
-                .on_press_tx(create_song)
-                .build(k)
-                .key("library-new-song"),
-        )
+    list_header(
+        k,
+        "library-songs-header",
+        copy::SONGS_HEADER,
+        "library-song-count",
+        count,
+    )
+    .child(
+        IconButton::new(&PLUS)
+            .variant(IconButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .label(copy::NEW_SONG)
+            .help(copy::NEW_SONG)
+            .on_press_tx(create_song)
+            .build(k)
+            .key("library-new-song"),
+    )
 }
 
-fn sections_header(k: &Kit, count: usize) -> El {
+fn list_header(k: &Kit, key: &str, label: &str, count_key: &str, count: usize) -> El {
     row()
-        .key("library-sections-header")
+        .key(key.to_owned())
         .w_full()
         .h(HEADER_H)
         .px(space::S1)
         .gap(space::S1)
         .center_y()
         .child(
-            text(copy::SECTIONS_HEADER)
+            text(label)
                 .font(theme::type_::SECTION)
                 .color(k.c.text_faint)
                 .grow(1.0)
@@ -744,7 +702,7 @@ fn sections_header(k: &Kit, count: usize) -> El {
         )
         .child(
             text(count.to_string())
-                .key("library-section-count")
+                .key(count_key.to_owned())
                 .font(theme::type_::META)
                 .color(k.c.text_faint)
                 .a11y_hidden(),
@@ -981,7 +939,10 @@ fn fixture_songs() -> Vec<SongSummary> {
     })
     .collect();
     // "Half Light" (2026-11-30) sorts second, and its document is the scene's outline.
-    songs.insert(1, summary_of(&crate::domain::fixtures::small_song()));
+    songs.insert(
+        1,
+        SongSummary::from_song(&crate::domain::fixtures::small_song()),
+    );
     songs
 }
 
@@ -1175,10 +1136,7 @@ mod tests {
             (field.rect[3] - metrics::SEARCH_H).abs() < 0.01,
             "26 pt tall"
         );
-        assert!(
-            (field.radius - metrics::SEARCH_RADIUS).abs() < 0.01,
-            "6 pt corners"
-        );
+        assert!((field.radius - 6.0).abs() < 0.01, "6 pt corners");
     }
 
     #[test]
@@ -1186,7 +1144,7 @@ mod tests {
         let mut s = AppState::default();
         scene_library(&mut s);
         assert_eq!(s.library.songs.len(), 6);
-        assert_eq!(selected_song(&s), Some(s.library.songs[1].id));
+        assert_eq!(s.selection.song_id(), Some(s.library.songs[1].id));
         let doc = s
             .doc
             .song

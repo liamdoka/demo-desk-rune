@@ -1,22 +1,15 @@
-//! Colour schemes.
+//! Light and dark palette seeds for the theme picker.
 //!
-//! `default` is the app's own neutral kit. The rest are lifted from OpenCode Desktop
-//! (`packages/ui/src/theme/themes/*.json`): each theme's `neutral`, `ink` and `primary` seeds for
-//! its light and dark variants, which [`crate::theme`] turns into a full [`rune_kit::Kit`] with
-//! `Kit::from_palette_focus`. The OpenCode resolver derives more tokens (syntax, diffs, status
-//! scales) than this app has surfaces for; the seed triple carries the theme's character, and the
-//! app's content palette (sections, chip, record red) stays fixed so a song reads the same in
-//! every theme.
-//!
-//! Adding a theme is data: append a [`Scheme`] and keep [`DEFAULT`] first.
+//! Seeded themes derive their interface colours from neutral, ink and primary. Section, chord and
+//! recording colours use the same palette across themes.
 
 /// The three seeds a theme carries, as hex strings parsed when its kit is built.
 pub struct Seed {
-    /// The base surface (OpenCode's `neutral`): window, panels, settings cards.
+    /// The base surface: window, panels, settings cards.
     pub neutral: &'static str,
-    /// The text and icon colour (OpenCode's `ink`).
+    /// The text and icon colour.
     pub ink: &'static str,
-    /// The accent (OpenCode's `primary`): selection, focus, links, the chord rail.
+    /// The accent: selection, focus, links, the chord rail.
     pub primary: &'static str,
 }
 

@@ -1,7 +1,4 @@
-//! Test helpers: an isolated data root per test.
-//!
-//! Replaces the Swift app's global `FileStore.baseOverride` lock. Units pass the root explicitly
-//! (`Store::with_root(root.path())`); no global environment is mutated, so tests stay parallel.
+//! Isolated temporary directories for tests.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

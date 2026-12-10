@@ -31,8 +31,7 @@ const fn default_schema() -> u32 {
     SCHEMA
 }
 
-/// Section taxonomy. The Swift `SectionType` raw value is the display name, including the
-/// hyphenated `Pre-Chorus`.
+/// Section kinds written to song documents.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SectionKind {
     Intro,
@@ -62,7 +61,7 @@ impl SectionKind {
         SectionKind::Custom,
     ];
 
-    /// Display name, matching the Swift raw value.
+    /// Human-readable section type.
     pub fn display_name(self) -> &'static str {
         match self {
             SectionKind::Intro => "Intro",
@@ -87,6 +86,7 @@ pub struct SectionMark {
 }
 
 impl SectionMark {
+    #[cfg(test)]
     pub fn new(id: SectionId, kind: SectionKind, title: impl Into<String>) -> Self {
         Self {
             id,
@@ -123,6 +123,7 @@ impl Default for Line {
 impl Line {
     /// An unmarked line with the nil id: the domain owns no randomness, so callers that need a
     /// stable id assign `LineId::new_v4()` at the edit/store boundary.
+    #[cfg(test)]
     pub fn new(lyrics: impl Into<String>) -> Self {
         Self {
             id: LineId::nil(),
@@ -194,7 +195,7 @@ pub struct Song {
 }
 
 impl Song {
-    /// A new song with the shipped defaults (blank name aside) and one `Verse 1` section.
+    /// A new song with one `Verse 1` section.
     ///
     /// The id and timestamp are passed in: the domain never generates ids or reads the clock.
     pub fn new(id: SongId, name: impl Into<String>, created_at: Timestamp) -> Self {
@@ -295,6 +296,7 @@ impl Song {
     }
 
     /// The section owning `line` (a flat line index), if that line belongs to one.
+    #[cfg(test)]
     pub fn section_at(&self, line: usize) -> Option<SectionView<'_>> {
         let start = self
             .lines
@@ -327,16 +329,9 @@ impl Song {
     }
 
     /// The id of the section owning `line`, if any.
+    #[cfg(test)]
     pub fn section_of_line(&self, line: usize) -> Option<SectionId> {
         self.section_at(line).map(|view| view.id)
-    }
-
-    /// The mark with `id`, wherever its line currently sits.
-    pub fn section_mark(&self, id: SectionId) -> Option<&SectionMark> {
-        self.lines
-            .iter()
-            .filter_map(|line| line.section.as_ref())
-            .find(|mark| mark.id == id)
     }
 
     fn section_mark_mut(&mut self, id: SectionId) -> Option<&mut SectionMark> {
@@ -360,6 +355,7 @@ impl Song {
 
     /// Insert a new section at the end of section `after`: a marked empty line just before the
     /// next section (or at the end). Returns the new line's index.
+    #[cfg(test)]
     pub fn add_section_after(
         &mut self,
         after: SectionId,
@@ -381,6 +377,7 @@ impl Song {
     }
 
     /// True when no line has lyrics and the notes are blank after trimming.
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.lines.iter().all(|line| line.lyrics.is_empty()) && self.notes.trim().is_empty()
     }
