@@ -19,6 +19,7 @@ use crate::copy;
 use crate::domain::SectionKind;
 use crate::theme::{self, metrics, space, type_};
 use crate::ui::chrome;
+use crate::ui::keycap;
 
 use super::machine::Capture;
 use super::{
@@ -279,12 +280,9 @@ pub(super) fn record_key(s: &AppState, k: &Kit) -> El {
         .child(text(label).font(type_::TITLE).color(ink).a11y_hidden())
         .child(el().grow(1.0).a11y_hidden());
     if !busy {
-        key = key.child(
-            text("⌘R")
-                .font(type_::MONO_CAPTION)
-                .color(ink)
-                .a11y_hidden(),
-        );
+        // ⌘R as two physical caps in the button's own ink: near-black on Record take,
+        // the danger ink on Stop recording.
+        key = key.child(keycap::keycaps_on_ink(&["⌘", "R"], ink).key("record-key-shortcut"));
     }
     let key = skin.paint(
         k,

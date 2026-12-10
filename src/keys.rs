@@ -14,7 +14,7 @@ use crate::app::{AppState, Selection};
 /// never be menu equivalents. This table is the single source the page renders, so a new bare
 /// binding is listed as soon as it is added here.
 pub struct BareKey {
-    /// Keycaps as `Keybind` draws them.
+    /// Keycaps as the keycap component draws them.
     pub keys: &'static [&'static str],
     /// What the binding does, in the page's words.
     pub action: &'static str,

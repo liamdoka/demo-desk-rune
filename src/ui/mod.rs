@@ -7,6 +7,7 @@ pub mod chords;
 pub mod chrome;
 pub mod console;
 pub mod details;
+pub mod keycap;
 pub mod library;
 pub mod overlays;
 mod recording_controls;

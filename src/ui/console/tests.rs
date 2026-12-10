@@ -1812,6 +1812,57 @@ fn record_key_without_a_song_is_disabled_and_explains_why() {
     );
 }
 
+/// The record key's ⌘R hint is two physical keycaps in the button's ink — on Record take
+/// and on Stop recording (the danger button) alike — announced as one `⌘ R` group.
+#[test]
+fn record_key_shows_cmd_r_as_two_keycaps() {
+    let root = TempRoot::new("record-keycaps");
+
+    let assert_caps = |state: AppState| {
+        let rt = render(state);
+        assert!(
+            rt.find("record-key-shortcut").is_some(),
+            "the ⌘R keycaps mount on the record key"
+        );
+        let caps: Vec<[f32; 4]> = ["key0", "key1"]
+            .map(|key| {
+                rt.elements()
+                    .into_iter()
+                    .find(|e| {
+                        e.key.as_deref() == Some(key)
+                            && e.path.split('/').any(|s| s == "record-key-shortcut")
+                    })
+                    .unwrap_or_else(|| panic!("{key} is laid out"))
+                    .rect
+            })
+            .into_iter()
+            .collect();
+        for cap in &caps {
+            assert!((cap[3] - 20.0).abs() < 0.5, "cap height: {cap:?}");
+            assert!(cap[2] >= 19.5, "cap width: {cap:?}");
+        }
+        let gap = caps[1][0] - (caps[0][0] + caps[0][2]);
+        assert!((gap - 5.0).abs() < 1.0, "cap gap: {gap}");
+
+        let tree = rt.accessibility_json();
+        let mut nodes = Vec::new();
+        a11y_walk(&tree, &mut nodes);
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node["role"] == "group" && node["name"] == "⌘ R"),
+            "the caps are one ⌘ R group for assistive tech"
+        );
+    };
+
+    // Armed: the near-black Record take button.
+    assert_caps(app_with(song_in(&root), &root));
+    // Recording: the red Stop recording button carries the same caps.
+    let mut recording = app_with(song_in(&root), &root);
+    recording.console.capture = started(1);
+    assert_caps(recording);
+}
+
 #[test]
 fn mic_denied_record_key_is_the_single_retry_path() {
     let root = TempRoot::new("mic-retry");
