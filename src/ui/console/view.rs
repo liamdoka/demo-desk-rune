@@ -406,10 +406,10 @@ fn recording_sheet(s: &AppState, k: &Kit) -> El {
     col()
         .key("recording-sheet")
         .w_full()
-        // A half-point top rule (drawn inside the sheet's bounds, so it adds no height)
-        // separates the sheet from the takes list above it.
-        .border_sides([0.5, 0.0, 0.0, 0.0], k.c.border_muted)
-        .gap(space::S2)
+        // No top rule, as in the review sheet: whitespace (the pane's gap plus this top
+        // padding) separates the sheet from the takes list above it.
+        .pt(space::S3)
+        .gap(space::S3)
         .child(
             row()
                 .w_full()
