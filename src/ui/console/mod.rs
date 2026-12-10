@@ -83,6 +83,8 @@ pub struct Console {
     pub(super) auditioned_take: Option<TakeId>,
     /// The pinned take's waveform preview, decoded off the UI thread.
     pinned_waveform: Option<PinnedWaveform>,
+    /// Per-take mini waveforms for the non-pinned rows, decoded off the UI thread.
+    take_waveforms: std::collections::HashMap<TakeId, MiniWaveform>,
     /// The user's explicit pre-record destination: a section, or `None` for the entire song.
     /// This is only ever what the record-destination picker stored — never the sidebar
     /// selection, and never a fallback to the first section.
@@ -145,6 +147,7 @@ impl Default for Console {
             selected_take: None,
             auditioned_take: None,
             pinned_waveform: None,
+            take_waveforms: std::collections::HashMap::new(),
             record_target: None,
             record_target_open: false,
             click: false,
@@ -202,10 +205,38 @@ impl Console {
     pub fn reviewing(&self) -> Option<&Review> {
         self.capture.review()
     }
+
+    /// The cached mini-waveform bars for one take row, when they have landed.
+    pub(super) fn mini_waveform_bars(&self, take: TakeId) -> Option<Vec<f32>> {
+        self.take_waveforms
+            .get(&take)
+            .filter(|waveform| waveform.take == take)
+            .and_then(|waveform| waveform.bars.get())
+            .filter(|bars| !bars.is_empty())
+            .cloned()
+    }
+
+    /// Seed a mini waveform without a decode worker, so row tests are deterministic.
+    #[cfg(test)]
+    pub(super) fn seed_mini_waveform(&mut self, take: TakeId, bars: Vec<f32>) {
+        self.take_waveforms.insert(
+            take,
+            MiniWaveform {
+                take,
+                bars: std::sync::Arc::new(std::sync::OnceLock::from(bars)),
+            },
+        );
+    }
 }
 
 /// The pinned take's decoded waveform, shared with its background decode.
 struct PinnedWaveform {
+    take: TakeId,
+    bars: std::sync::Arc<std::sync::OnceLock<Vec<f32>>>,
+}
+
+/// One non-pinned take's decoded mini waveform, shared with its background decode.
+struct MiniWaveform {
     take: TakeId,
     bars: std::sync::Arc<std::sync::OnceLock<Vec<f32>>>,
 }

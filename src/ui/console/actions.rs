@@ -20,7 +20,7 @@ use crate::store::{Store, StoreError};
 
 use super::document::{take_file, trash_take};
 use super::machine::{Capture, Event, TakePlan};
-use super::{PinnedWaveform, handle, metronome};
+use super::{MiniWaveform, PinnedWaveform, handle, metronome};
 
 /// The wake that keeps `poll` running while a take plays. Keyed so stopping playback can
 /// cancel the last deadline instead of letting one stale tick fire.
@@ -97,6 +97,7 @@ pub fn poll(s: &mut AppState, _now: f64) -> bool {
 pub fn app_poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let changed = poll(s, now);
     refresh_pinned_waveform(s);
+    refresh_take_waveforms(s);
     if s.console.capture.is_recording() {
         // Writer faults may arrive when no input or animation is requesting frames.
         tx.wake_after_key(CAPTURE_WAKE, std::time::Duration::from_millis(50));
@@ -170,6 +171,74 @@ fn refresh_pinned_waveform(s: &mut AppState) {
     .is_err()
     {
         let _ = bars.set(Vec::new());
+    }
+}
+
+/// Load a mini waveform for every take still missing one, off the UI thread. Entries for
+/// takes that left the song are dropped; a superseded decode is fenced by `Arc::ptr_eq`,
+/// exactly like the pinned preview.
+fn refresh_take_waveforms(s: &mut AppState) {
+    if !s.overlays.console_pane.is_open() {
+        return;
+    }
+    let Some(song) = s.doc.song.as_ref() else {
+        return;
+    };
+    let song_id = song.id;
+    let live: Vec<TakeId> = song.takes.iter().map(|take| take.id).collect();
+    s.console
+        .take_waveforms
+        .retain(|take, _| live.contains(take));
+
+    let (Some(handle), Some(store)) = (s.handle.clone(), s.console.store()) else {
+        return;
+    };
+    let missing: Vec<(TakeId, std::path::PathBuf, f64, f64)> = song
+        .takes
+        .iter()
+        .filter(|take| !s.console.take_waveforms.contains_key(&take.id))
+        .map(|take| {
+            (
+                take.id,
+                store.take_path(song_id, &take.file),
+                take.trim_start,
+                take.playback_end(),
+            )
+        })
+        .collect();
+
+    for (take_id, path, start, end) in missing {
+        let bars = Arc::new(OnceLock::new());
+        s.console.take_waveforms.insert(
+            take_id,
+            MiniWaveform {
+                take: take_id,
+                bars: bars.clone(),
+            },
+        );
+        let pending = bars.clone();
+        let handle = handle.clone();
+        if rune::task::spawn("take-waveform", move || {
+            let values = PeaksFile::read_sidecar(&path)
+                .or_else(|| PeaksFile::from_file(&path).ok())
+                .map(|peaks| peaks.trimmed_bars(start, end, 28))
+                .unwrap_or_default();
+            handle.update_if(move |s, _| {
+                if !s
+                    .console
+                    .take_waveforms
+                    .get(&take_id)
+                    .is_some_and(|waveform| Arc::ptr_eq(&waveform.bars, &pending))
+                {
+                    return false;
+                }
+                pending.set(values).is_ok()
+            });
+        })
+        .is_err()
+        {
+            let _ = bars.set(Vec::new());
+        }
     }
 }
 
@@ -919,6 +988,7 @@ fn land_locate(
     match outcome {
         Ok(()) => {
             s.console.pinned_waveform = None;
+            s.console.take_waveforms.remove(&take_id);
             if s.error
                 .as_ref()
                 .is_some_and(|error| error.kind == ErrorKind::Store)
