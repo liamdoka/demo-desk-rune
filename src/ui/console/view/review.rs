@@ -1,21 +1,48 @@
 //! Review: the take name, the 160-bar trim card with its two drag handles, and Save/Revert.
+//!
+//! The sheet at the bottom of the console. A review opened by clicking a take row keeps the
+//! Save as Take / Revert / Done decisions (and the missing-file recovery); a take recorded a
+//! moment ago opens in fresh mode instead — Just recorded header, an in-sheet transport over
+//! the draft trim, and exactly Try again / Done.
 
-use rune::{El, Phase, Shape, Tx, canvas_with_live, col, el, row, text};
+use rune::{El, Icon, Phase, Shape, Tx, canvas_with_live, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
 
 use crate::app::AppState;
+use crate::audio::playback::PlaybackState;
 use crate::copy;
-use crate::domain::{SectionKind, format_duration, next_take_number, take_display_name};
+use crate::domain::{SectionKind, Take, format_duration, next_take_number, take_display_name};
 use crate::theme::{self, space, type_};
 use crate::ui::chrome;
 
 use super::super::machine::Review;
 use super::super::{
-    TrimHandle, change_trim, delete_take, locate_take, revert_review, save_review_version,
+    TrimHandle, change_trim, delete_take, finish_fresh_review, locate_take, pause_review,
+    play_review, revert_review, save_review_version, stop_review, try_again_recording,
 };
-use super::{REVIEW_NAME, TRASH, TRIM_READOUT};
+use super::{REVIEW_NAME, TRASH, TRIM_READOUT, live_label, section_tag_for};
+
+/// The review transport's Stop glyph: a filled square. No kit slot, so the sheet owns it like
+/// the console owns its click glyph.
+static STOP: Icon = Icon {
+    name: "console-review-stop",
+    view: 16.0,
+    body: r#"<rect x="4.5" y="4.5" width="7" height="7" rx="1" fill="currentColor"/>"#,
+};
 
 // --- review -----------------------------------------------------------------
+
+/// The bottom review sheet both review modes mount in. The sheet is the console's bottom
+/// surface here: no footer record key or chips render under it.
+pub(super) fn review_sheet(s: &AppState, k: &Kit, review: &Review) -> El {
+    col()
+        .key("review-sheet")
+        .w_full()
+        // The pane's bottom padding is 0 (the footer used to carry it), so the sheet carries
+        // its own clearance for the decision row.
+        .pb(space::S2)
+        .child(review_card(s, k, review))
+}
 
 pub(super) fn review_card(s: &AppState, k: &Kit, review: &Review) -> El {
     let take = s.doc.song.as_ref().and_then(|song| {
@@ -30,6 +57,9 @@ pub(super) fn review_card(s: &AppState, k: &Kit, review: &Review) -> El {
         .unwrap_or_else(|| "Take".to_string());
     if review.missing {
         return missing_card(k, review, &name);
+    }
+    if review.fresh {
+        return fresh_card(s, k, review, &name, take.as_ref());
     }
     let next = s.doc.song.as_ref().map(next_take_number).unwrap_or(1);
     let changed = review.changed();
@@ -98,6 +128,136 @@ pub(super) fn review_card(s: &AppState, k: &Kit, review: &Review) -> El {
                 )
                 .child(el().grow(1.0).a11y_hidden())
                 .child(done_button(k, changed)),
+        )
+}
+
+/// A just-recorded take's first review: Just recorded header with the duration, the take name
+/// and its section tag, the trim waveform, the in-sheet transport over the draft, and exactly
+/// the two decisions — Try again discards the take and records over, Done commits the draft
+/// trim to the row. No Save as Take, Revert or Trash here.
+fn fresh_card(s: &AppState, k: &Kit, review: &Review, name: &str, take: Option<&Take>) -> El {
+    col()
+        .key("console-review")
+        .w_full()
+        .gap(space::S2)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(live_label(k, "JUST RECORDED"))
+                .child(
+                    text(format_duration(review.duration))
+                        .font(type_::META)
+                        .color(k.c.text_muted),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .gap(space::S1)
+                .child(
+                    col().grow(1.0).min_w(0.0).child(
+                        text(name.to_owned())
+                            .font(REVIEW_NAME)
+                            .color(k.c.text_base)
+                            .truncate(),
+                    ),
+                )
+                .child(section_tag_for(
+                    s,
+                    k,
+                    take.and_then(|take| take.section),
+                    take.map(|take| take.section_snapshot.as_str())
+                        .unwrap_or_default(),
+                )),
+        )
+        .child(trim_card(s, k, review))
+        .child(review_transport(s, k, review))
+        .child(
+            row()
+                .w_full()
+                .gap(space::S2)
+                .center_y()
+                .child(
+                    Button::new("Try again")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Regular)
+                        .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
+                            if try_again_recording(s) {
+                                super::super::announce_capture(s, tx);
+                            }
+                        })
+                        .build(k)
+                        .key("review-try-again"),
+                )
+                .child(el().grow(1.0).a11y_hidden())
+                .child(
+                    Button::new("Done")
+                        .variant(ButtonVariant::Submit)
+                        .control_size(ControlSize::Regular)
+                        .on_press(|s: &mut AppState| {
+                            finish_fresh_review(s);
+                        })
+                        .build(k)
+                        .key("review-done"),
+                ),
+        )
+}
+
+/// The fresh transport: Play / Pause / Stop for the draft trim, with the trim readouts at the
+/// trailing edge. Play is disabled while already playing, Pause while not playing, Stop while
+/// nothing is loaded.
+fn review_transport(s: &AppState, k: &Kit, review: &Review) -> El {
+    let state = s.audio.playback.state();
+    let playing = state == PlaybackState::Playing;
+    row()
+        .key("review-transport")
+        .w_full()
+        .gap(space::S1)
+        .center_y()
+        .child(
+            Button::new("Play")
+                .variant(ButtonVariant::Submit)
+                .control_size(ControlSize::Small)
+                .icon(&chrome::icons::PLAY)
+                .disabled(playing)
+                .on_press(|s: &mut AppState| play_review(s))
+                .build(k)
+                .key("review-play"),
+        )
+        .child(
+            Button::new("Pause")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .icon(&chrome::icons::PAUSE)
+                .disabled(!playing)
+                .on_press(|s: &mut AppState| pause_review(s))
+                .build(k)
+                .key("review-pause"),
+        )
+        .child(
+            Button::new("Stop")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .icon(&STOP)
+                .disabled(!s.audio.playback.is_active())
+                .on_press(|s: &mut AppState| stop_review(s))
+                .build(k)
+                .key("review-stop"),
+        )
+        .child(el().grow(1.0).a11y_hidden())
+        .child(
+            text(format!(
+                "{} – {}",
+                trim_clock(review.draft_start),
+                trim_clock(review.draft_end)
+            ))
+            .key("review-trim-readout")
+            .font(TRIM_READOUT)
+            .color(k.c.text_muted),
         )
 }
 

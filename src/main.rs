@@ -46,6 +46,7 @@ const SCENES: &[Scene] = &[
     ("console-armed", ui::console::scene_armed),
     ("console-recording", ui::console::scene_recording),
     ("console-review", ui::console::scene_review),
+    ("console-review-fresh", ui::console::scene_review_fresh),
     ("console-missing", ui::console::scene_missing_review),
     ("details", ui::details::scene_details),
     ("focus", |s| {
@@ -215,6 +216,7 @@ mod tests {
         let names: HashSet<&str> = SCENES.iter().map(|(name, _)| *name).collect();
         assert_eq!(names.len(), SCENES.len(), "duplicate scene name");
         assert!(names.contains("console-review"));
+        assert!(names.contains("console-review-fresh"));
         assert!(names.contains("chords"));
     }
 

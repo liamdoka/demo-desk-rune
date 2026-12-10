@@ -246,7 +246,10 @@ fn every_transition_and_late_result_is_fenced() {
             captured: captured(4.0),
         },
     );
-    assert!(matches!(&capture, Capture::Review(review) if review.take_id == id));
+    assert!(
+        matches!(&capture, Capture::Review(review) if review.take_id == id && review.fresh),
+        "a stopped recording opens a fresh review, got {capture:?}"
+    );
     assert!(
         effects
             .iter()
@@ -432,7 +435,11 @@ fn trim_drag_snaps_and_enforces_the_minimum() {
         review.draft_end
     );
 
-    // Revert restores the row's trim, and an unchanged draft has no effects.
+    // Revert restores the row's trim, and an unchanged draft has no effects. Revert belongs to
+    // an existing-take review (a fresh one only gets Try again / Done), so clear the marker.
+    if let Capture::Review(review) = &mut capture {
+        review.fresh = false;
+    }
     let _ = machine::step(&mut capture, Event::Revert);
     let Capture::Review(review) = &capture else {
         panic!("review expected")
@@ -454,6 +461,11 @@ fn trim_drag_snaps_and_enforces_the_minimum() {
 #[test]
 fn save_version_moves_review_onto_the_copy() {
     let mut capture = review();
+    // Save as Take belongs to an existing-take review; a fresh recording's Done commits the
+    // draft to its own row instead (see `fresh_done_commits_the_draft_trim`).
+    if let Capture::Review(review) = &mut capture {
+        review.fresh = false;
+    }
     let original = match &capture {
         Capture::Review(review) => review.take_id,
         _ => panic!("review expected"),
@@ -1144,7 +1156,7 @@ fn pinned_take_sits_above_the_armed_record_controls() {
 }
 
 #[test]
-fn record_controls_live_in_the_console_footer() {
+fn record_controls_live_in_the_footer_sheets_or_nowhere_by_state() {
     let root = TempRoot::new("footer-record-controls");
 
     let mut armed = AppState::default();
@@ -1168,12 +1180,17 @@ fn record_controls_live_in_the_console_footer() {
     review.console.store = Some(Store::with_root(root.path()));
     scene_review(&mut review);
 
+    let mut fresh = AppState::default();
+    fresh.console.store = Some(Store::with_root(root.path()));
+    scene_review_fresh(&mut fresh);
+
     // (scene, state, the record destination is shown only while Armed/Failed)
     let cases = [
         ("armed", armed, true),
         ("failed", failed, true),
         ("recording", recording, false),
         ("review", review, false),
+        ("fresh-review", fresh, false),
     ];
     for (scene, state, expect_destination) in cases {
         let rt = render(state);
@@ -1188,8 +1205,22 @@ fn record_controls_live_in_the_console_footer() {
                         .any(|segment| segment == "console-footer")
                 })
         };
+        let in_recording_sheet = |key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .is_some_and(|element| {
+                    element
+                        .path
+                        .split('/')
+                        .any(|segment| segment == "recording-sheet")
+                })
+        };
 
-        // The footer owns the only record key in every scene.
+        // Exactly one record/stop key outside review, and none in it: the footer owns it while
+        // Armed/Failed, the recording sheet owns Stop while recording, and a review sheet is
+        // the bottom surface with no footer (no record key, no chips) under it.
+        let review_state = matches!(scene, "review" | "fresh-review");
         let record_keys: Vec<_> = rt
             .elements()
             .into_iter()
@@ -1197,55 +1228,95 @@ fn record_controls_live_in_the_console_footer() {
             .collect();
         assert_eq!(
             record_keys.len(),
-            1,
-            "{scene} mounts exactly one record key"
+            if review_state { 0 } else { 1 },
+            "{scene} mounts one record key outside review and none inside it"
         );
-        assert!(
-            in_footer("record-key"),
-            "{scene} record key is a console-footer descendant: {}",
-            record_keys[0].path
-        );
-        assert!(in_footer("console-footer"), "{scene} footer is mounted");
-
-        // The footer still carries the Input & Mix and Metronome chips.
-        for key in ["console-input", "console-metronome"] {
-            assert!(in_footer(key), "{scene} {key} is in the console footer");
+        if scene == "recording" {
+            assert!(
+                rt.find("recording-sheet").is_some(),
+                "{scene} mounts the recording sheet"
+            );
+            assert!(
+                in_recording_sheet("record-key"),
+                "{scene} Stop key is a recording-sheet descendant: {}",
+                record_keys[0].path
+            );
+            assert!(
+                !in_footer("record-key"),
+                "{scene} Stop key is not in the footer below the sheet"
+            );
+        } else if !review_state {
+            assert!(
+                in_footer("record-key"),
+                "{scene} record key is a console-footer descendant: {}",
+                record_keys[0].path
+            );
+        }
+        if review_state {
+            assert!(
+                rt.find("review-sheet").is_some(),
+                "{scene} mounts the review sheet"
+            );
+            assert!(
+                rt.find("console-footer").is_none(),
+                "{scene} mounts no footer under the review sheet"
+            );
+            for key in ["console-input", "console-metronome"] {
+                assert!(rt.find(key).is_none(), "{scene} shows no {key} in review");
+            }
+            assert!(
+                rt.find("pinned-take-card").is_some(),
+                "{scene} keeps the pinned take visible above the review sheet"
+            );
+        } else {
+            assert!(in_footer("console-footer"), "{scene} footer is mounted");
+            // The footer still carries the Input & Mix and Metronome chips.
+            for key in ["console-input", "console-metronome"] {
+                assert!(in_footer(key), "{scene} {key} is in the console footer");
+            }
+        }
+        if scene == "recording" {
+            assert!(
+                rt.find("pinned-take-card").is_some(),
+                "{scene} keeps the pinned take visible above the recording sheet"
+            );
         }
 
-        let ([_, record_y, _, record_h], _) = rt
-            .presented("record-key")
-            .unwrap_or_else(|| panic!("{scene} record key is mounted"));
-        let record_bottom = record_y + record_h;
-
-        // Below the take list (and the pinned card, when one is shown).
+        // Below the take list (and the pinned card, when one is shown), above the chip row.
         let ([_, list_y, _, list_h], _) = rt
             .presented("take-list")
             .unwrap_or_else(|| panic!("{scene} take list is mounted"));
-        assert!(
-            record_y > list_y + list_h,
-            "{scene} record key at {record_y} sits below the take list ending at {}",
-            list_y + list_h
-        );
-        if let Some(([_, pinned_y, _, pinned_h], _)) = rt.presented("pinned-take-card") {
+        if let Some(([_, record_y, _, record_h], _)) = rt.presented("record-key") {
+            let record_bottom = record_y + record_h;
             assert!(
-                record_y > pinned_y + pinned_h,
-                "{scene} record key sits below the pinned take card"
+                record_y > list_y + list_h,
+                "{scene} record key at {record_y} sits below the take list ending at {}",
+                list_y + list_h
             );
-        }
+            if let Some(([_, pinned_y, _, pinned_h], _)) = rt.presented("pinned-take-card") {
+                assert!(
+                    record_y > pinned_y + pinned_h,
+                    "{scene} record key sits below the pinned take card"
+                );
+            }
 
-        // Above the chip row.
-        for key in ["console-input", "console-metronome"] {
-            let ([_, chip_y, _, _], _) = rt
-                .presented(key)
-                .unwrap_or_else(|| panic!("{scene} {key} is mounted"));
-            assert!(
-                record_bottom <= chip_y + 1.0,
-                "{scene} record key ({record_y}..{record_bottom}) sits above {key} at {chip_y}"
-            );
+            // Above the chip row.
+            for key in ["console-input", "console-metronome"] {
+                let ([_, chip_y, _, _], _) = rt
+                    .presented(key)
+                    .unwrap_or_else(|| panic!("{scene} {key} is mounted"));
+                assert!(
+                    record_bottom <= chip_y + 1.0,
+                    "{scene} record key ({record_y}..{record_bottom}) sits above {key} at {chip_y}"
+                );
+            }
         }
 
         // The destination rides in the footer (Armed/Failed only), above the record key.
         if expect_destination {
+            let ([_, record_y, _, _], _) = rt
+                .presented("record-key")
+                .expect("the record key is presented where a destination shows");
             assert!(
                 in_footer("record-destination-trigger"),
                 "{scene} record destination is a console-footer descendant"
@@ -1963,17 +2034,18 @@ fn cancelling_the_discard_confirm_leaves_the_draft_untouched() {
     };
     let mut rt = shell_render(state);
 
-    // The key itself announces the cost before the press (#51).
-    let tree = rt.accessibility_json();
-    let key = a11y_node(&tree, "record-key").expect("the record key is in the tree");
-    assert_eq!(key["name"], crate::copy::RECORD_NEW_TAKE);
-    assert_eq!(key["description"], crate::copy::RECORD_DISCARD_TRIM_HELP);
+    // A review sheet is the bottom surface: no footer record key announces the cost any more,
+    // so the guard is exercised through the same verb ⌘R calls (`start_recording`).
     assert!(
-        !a11y_states(key).contains(&"disabled"),
-        "the guarded key is enabled — the guard is the confirm"
+        rt.find("record-key").is_none(),
+        "review mounts no record key"
     );
-
-    rt.click("record-key");
+    rt.update(|s, _| {
+        assert!(
+            !start_recording(s),
+            "a changed draft is never discarded silently"
+        );
+    });
     rt.frame(0.0);
     assert!(
         rt.find("confirm-record-over-draft-dialog").is_some(),
@@ -1994,7 +2066,9 @@ fn cancelling_the_discard_confirm_leaves_the_draft_untouched() {
     );
 
     // Asking again and accepting really does start the new take.
-    rt.click("record-key");
+    rt.update(|s, _| {
+        assert!(!start_recording(s));
+    });
     rt.frame(0.0);
     rt.click("confirm-record-over-draft-accept");
     rt.frame(0.0);
@@ -2014,6 +2088,202 @@ fn recording_from_an_unchanged_review_starts_immediately() {
     );
     assert!(state.console.capture.is_recording());
     assert_eq!(state.overlays.open, None, "no confirm is raised");
+}
+
+// --- fresh review -----------------------------------------------------------
+
+/// A song recorded through the fake backend and stopped into its fresh review, with the song
+/// created in the temp store so the delete worker's save has somewhere to land.
+fn recorded_fresh_state(root: &TempRoot) -> AppState {
+    let mut state = app_with(song_in(root), root);
+    let store = state.console.store().expect("temp store");
+    store
+        .create(state.doc.song.as_ref().expect("song"))
+        .expect("seed song");
+    let (backend, _shared) =
+        TestBackend::new(root.path().join("take.part"), root.path().join("take.m4a"));
+    state.audio.capture.set_backend(Box::new(backend));
+    assert!(start_recording(&mut state), "the fake take starts");
+    assert!(
+        stop_recording(&mut state),
+        "the fake take stops into review"
+    );
+    assert!(
+        state.console.reviewing().is_some_and(|review| review.fresh),
+        "stopping opens a fresh review, got {:?}",
+        state.console.capture
+    );
+    state
+}
+
+#[test]
+fn fresh_done_commits_the_draft_trim_and_reveals_the_row() {
+    let root = TempRoot::new("fresh-done");
+    let state = recorded_fresh_state(&root);
+    let fresh_id = state.console.reviewing().expect("fresh review").take_id;
+    let main_before = state
+        .doc
+        .song
+        .as_ref()
+        .and_then(Song::main_take)
+        .map(|take| (take.id, take.trim_start, take.trim_end));
+    let mut rt = render(state);
+
+    // While the sheet is open the fresh row is hidden, the pinned card stays, and the only
+    // decisions are Try again / Done — no Save as Take, Revert or Trash.
+    assert!(
+        rt.find(&format!("take-{fresh_id}")).is_none(),
+        "fresh row hidden"
+    );
+    assert!(rt.find("pinned-take-card").is_some(), "pinned card stays");
+    assert!(rt.find("review-try-again").is_some());
+    assert!(rt.find("review-done").is_some());
+    for key in ["review-save", "review-revert", "review-trash"] {
+        assert!(rt.find(key).is_none(), "fresh review shows no {key}");
+    }
+
+    // Done is enabled even when the trim changed, and commits the draft to the row itself.
+    rt.update(|s, _| change_trim(s, 0.5, 1.5));
+    rt.frame(0.0);
+    rt.click("review-done");
+    rt.frame(0.0);
+
+    assert_eq!(
+        rt.state.console.capture,
+        Capture::Armed,
+        "Done closes the sheet"
+    );
+    let song = rt.state.doc.song.as_ref().expect("song");
+    let take = song
+        .takes
+        .iter()
+        .find(|take| take.id == fresh_id)
+        .expect("the fresh row stays");
+    assert_eq!(take.trim_start, 0.5, "the draft start is committed");
+    assert_eq!(take.trim_end, 1.5, "the draft end is committed");
+    assert_eq!(
+        song.main_take()
+            .map(|take| (take.id, take.trim_start, take.trim_end)),
+        main_before,
+        "the main/pinned take is unchanged"
+    );
+    assert!(rt.state.console.pending_save, "the commit queues a save");
+    assert!(
+        rt.find(&format!("take-{fresh_id}")).is_some(),
+        "Done reveals the row in the takes list"
+    );
+}
+
+#[test]
+fn fresh_try_again_discards_the_take_and_records_again() {
+    let root = TempRoot::new("fresh-try-again");
+    let state = recorded_fresh_state(&root);
+    let fresh = state.console.reviewing().expect("fresh review").take_id;
+    let (song_id, file, section) = {
+        let song = state.doc.song.as_ref().expect("song");
+        let take = song
+            .takes
+            .iter()
+            .find(|take| take.id == fresh)
+            .expect("fresh row");
+        (song.id, take.file.clone(), take.section)
+    };
+    // The discarded take's audio sits at its planned path, ready to be trashed.
+    let store = state.console.store().expect("temp store");
+    let audio = store.take_path(song_id, &file);
+    std::fs::create_dir_all(audio.parent().expect("take folder")).expect("take folder");
+    std::fs::write(&audio, b"discarded audio").expect("seed audio");
+
+    let mut rt = render(state);
+    assert!(
+        rt.find(&format!("take-{fresh}")).is_none(),
+        "fresh row hidden"
+    );
+    rt.click("review-try-again");
+    rt.frame(0.0);
+
+    assert!(
+        rt.state.console.capture.is_recording(),
+        "Try again starts a new recording at once, got {:?}",
+        rt.state.console.capture
+    );
+    assert_eq!(
+        rt.state.console.reviewing(),
+        None,
+        "no stale review survives Try again"
+    );
+    let song = rt.state.doc.song.as_ref().expect("song");
+    assert!(
+        !song.takes.iter().any(|take| take.id == fresh),
+        "the discarded row leaves the list"
+    );
+    assert_eq!(song.takes.len(), 2, "only the fixture takes remain");
+    assert!(!audio.exists(), "the discarded audio is trashed");
+    if let Capture::Recording { plan, .. } = &rt.state.console.capture {
+        assert_eq!(plan.section, section, "the retry uses the same destination");
+    } else {
+        panic!("expected a recording plan");
+    }
+    assert!(rt.find("recording-sheet").is_some());
+    assert!(rt.find("pinned-take-card").is_some());
+
+    cancel_recording(&mut rt.state);
+}
+
+#[test]
+fn fresh_review_transport_plays_pauses_and_stops_the_draft() {
+    let root = TempRoot::new("fresh-transport");
+    let state = recorded_fresh_state(&root);
+    let fresh_id = state.console.reviewing().expect("fresh review").take_id;
+    // Decodable audio behind the fresh row's planned path (a WAV under the .m4a name decodes
+    // by content, as in the other playback fixtures).
+    let (song_id, file) = {
+        let song = state.doc.song.as_ref().expect("song");
+        let take = song
+            .takes
+            .iter()
+            .find(|take| take.id == fresh_id)
+            .expect("fresh row");
+        (song.id, take.file.clone())
+    };
+    let store = state.console.store().expect("temp store");
+    let path = store.take_path(song_id, &file);
+    std::fs::create_dir_all(path.parent().expect("take folder")).expect("take folder");
+    write_wav(&path, 4.0).expect("wav fixture");
+
+    let mut rt = render(state);
+    assert!(
+        rt.find("strip-play").is_none(),
+        "no shared strip while the fresh transport owns playback"
+    );
+    for key in ["review-play", "review-pause", "review-stop"] {
+        assert!(rt.find(key).is_some(), "fresh transport misses {key}");
+    }
+
+    rt.click("review-play");
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state.audio.playback.state(),
+        PlaybackState::Playing,
+        "Play auditions the draft"
+    );
+
+    rt.click("review-pause");
+    rt.frame(0.0);
+    assert_eq!(rt.state.audio.playback.state(), PlaybackState::Paused);
+
+    rt.click("review-play");
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state.audio.playback.state(),
+        PlaybackState::Playing,
+        "Play resumes the paused draft"
+    );
+
+    rt.click("review-stop");
+    rt.frame(0.0);
+    assert_eq!(rt.state.audio.playback.state(), PlaybackState::Idle);
+    assert_eq!(rt.state.console.auditioned_take, None);
 }
 
 // --- scenes -----------------------------------------------------------------
@@ -2101,12 +2371,18 @@ fn scenes_render() {
     let rt = render(state);
     for key in [
         "console-recording",
+        "recording-sheet",
         "record-key",
         "level-meter",
         "live-waveform",
+        "pinned-take-card",
     ] {
         assert!(rt.find(key).is_some(), "console-recording misses {key}");
     }
+    assert!(
+        rt.find("record-destination-trigger").is_none(),
+        "console-recording shows no record destination (the sheet's tag carries it)"
+    );
 
     let mut state = AppState::default();
     state.console.store = Some(Store::with_root(root.path()));
@@ -2114,14 +2390,59 @@ fn scenes_render() {
     let rt = render(state);
     for key in [
         "console-review",
+        "review-sheet",
         "trim-canvas",
         "review-save",
         "review-revert",
         "review-trash",
-        "record-key",
+        "pinned-take-card",
     ] {
         assert!(rt.find(key).is_some(), "console-review misses {key}");
     }
+    assert!(
+        rt.find("record-key").is_none(),
+        "console-review mounts no footer record key under its sheet"
+    );
+    assert!(
+        rt.find("review-try-again").is_none(),
+        "an existing-take review has no Try again"
+    );
+
+    // The fresh-review scene: the just-recorded row is hidden from the list, the sheet carries
+    // the transport and exactly Try again / Done, and the pinned take stays above it.
+    let mut state = AppState::default();
+    state.console.store = Some(Store::with_root(root.path()));
+    scene_review_fresh(&mut state);
+    let fresh_id = state
+        .console
+        .reviewing()
+        .map(|review| review.take_id)
+        .unwrap_or_default();
+    let rt = render(state);
+    for key in [
+        "console-review",
+        "review-sheet",
+        "trim-canvas",
+        "review-try-again",
+        "review-done",
+        "review-play",
+        "review-pause",
+        "review-stop",
+        "pinned-take-card",
+        "take-list",
+    ] {
+        assert!(rt.find(key).is_some(), "console-review-fresh misses {key}");
+    }
+    for key in ["review-save", "review-revert", "review-trash", "record-key"] {
+        assert!(
+            rt.find(key).is_none(),
+            "console-review-fresh shows no {key}"
+        );
+    }
+    assert!(
+        rt.find(&format!("take-{fresh_id}")).is_none(),
+        "the fresh take's row is hidden until Done"
+    );
 
     let mut state = AppState::default();
     scene_error_mic(&mut state);

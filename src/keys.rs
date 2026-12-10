@@ -505,9 +505,11 @@ mod tests {
             rt.state.error
         );
 
-        // The strip's own play key is disabled in the same state and the action refuses too.
-        rt.click("strip-play");
-        rt.frame(0.0);
+        // No strip competes with the recording sheet while a take is live.
+        assert!(
+            rt.find("strip-play").is_none(),
+            "no shared transport during a take"
+        );
         assert_eq!(rt.state.audio.playback.state(), PlaybackState::Idle);
         assert!(rt.state.console.capture.is_recording());
     }

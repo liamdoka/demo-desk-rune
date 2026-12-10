@@ -491,7 +491,6 @@ impl Playback {
     }
 
     /// The trim the loaded take was auditioned with, in seconds.
-    #[cfg(test)]
     pub fn trim(&self) -> (f64, f64) {
         self.trim
     }

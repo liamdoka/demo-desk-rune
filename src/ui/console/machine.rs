@@ -9,8 +9,10 @@
 //!
 //! * `Armed` can only reach `Review` through `Starting → Recording → Finishing`; there is no
 //!   shortcut and no event that jumps a state.
-//! * `Review` holds the take row's identity plus a *draft* trim. Nothing here touches the song or
-//!   the disk; the effects name the edit and [`super::apply`] performs it.
+//! * `Review` holds the take row's identity plus a *draft* trim. A review of a take that has
+//!   just been recorded is marked `fresh`: Done commits the draft to its own row (hidden from
+//!   the list until then) instead of versioning it. Nothing here touches the song or the disk;
+//!   the effects name the edit and [`super::apply`] performs it.
 
 use rune::MicPermission;
 
@@ -53,6 +55,10 @@ pub struct Review {
     /// The row's audio file is gone. Review shows recovery (Locate / Delete) instead of the trim
     /// card, and Save as Take is blocked: there is no file to version.
     pub missing: bool,
+    /// The take was just recorded and is being reviewed for the first time: Done commits the
+    /// draft trim to the row itself (no Save as Take version), Try again discards it, and the
+    /// row stays hidden from the takes list until Done reveals it.
+    pub fresh: bool,
 }
 
 impl Review {
@@ -68,7 +74,15 @@ impl Review {
             duration,
             peaks,
             missing: false,
+            fresh: false,
         }
+    }
+
+    /// A first review of a take that has just been recorded (see [`Review::fresh`]).
+    pub fn fresh(take_id: TakeId, start: f64, end: f64, duration: f64, peaks: Vec<f32>) -> Self {
+        let mut review = Self::new(take_id, start, end, duration, peaks);
+        review.fresh = true;
+        review
     }
 
     /// A review whose audio file is gone. The trim values are retained so the recovery surface can
@@ -127,10 +141,6 @@ pub enum Capture {
 }
 
 impl Capture {
-    pub(super) fn shows_quick_capture(&self) -> bool {
-        matches!(self, Self::Armed | Self::Failed { .. })
-    }
-
     pub fn is_recording(&self) -> bool {
         matches!(self, Self::Recording { .. })
     }
@@ -242,6 +252,12 @@ pub enum Effect {
     SaveVersion {
         from: TakeId,
         new_id: TakeId,
+        start: f64,
+        end: f64,
+    },
+    /// Commit a fresh review's draft trim to the just-recorded row itself (Done).
+    CommitTrim {
+        take_id: TakeId,
         start: f64,
         end: f64,
     },
@@ -367,7 +383,7 @@ pub fn step(state: &mut Capture, event: Event) -> Vec<Effect> {
             // A zero-length file still has to address a 0.1 s window, or the trim card has no
             // legal position for either handle.
             let duration = captured.duration.max(crate::domain::MIN_TRIM_DURATION);
-            let review = Review::new(take_id, 0.0, duration, duration, captured.peaks.clone());
+            let review = Review::fresh(take_id, 0.0, duration, duration, captured.peaks.clone());
             *state = Capture::Review(review);
             vec![Effect::InsertTake {
                 take_id,
@@ -421,7 +437,7 @@ pub fn step(state: &mut Capture, event: Event) -> Vec<Effect> {
         }
 
         (Capture::Review(review), Event::SaveVersion { new_id }) => {
-            if review.missing || !review.changed() {
+            if review.fresh || review.missing || !review.changed() {
                 return Vec::new();
             }
             let old_id = review.take_id;
@@ -449,6 +465,11 @@ pub fn step(state: &mut Capture, event: Event) -> Vec<Effect> {
         }
 
         (Capture::Review(review), Event::Revert) => {
+            if review.fresh {
+                // A fresh recording has no earlier version to revert to: Done keeps the draft,
+                // Try again throws the take away.
+                return Vec::new();
+            }
             let mut next = review;
             next.draft_start = next.original_start;
             next.draft_end = next.original_end;
@@ -457,12 +478,24 @@ pub fn step(state: &mut Capture, event: Event) -> Vec<Effect> {
             Vec::new()
         }
 
-        (Capture::Review(review), Event::CloseReview) if !review.changed() => {
+        (Capture::Review(review), Event::CloseReview) if review.fresh && !review.missing => {
+            // Fresh Done: enabled even with a changed draft, and it commits that draft to the
+            // just-recorded row (which the list has been hiding) instead of versioning it.
+            let take_id = review.take_id;
+            let start = review.draft_start;
+            let end = review.draft_end;
             *state = Capture::Armed;
-            vec![Effect::SelectTake(Some(review.take_id))]
+            vec![
+                Effect::CommitTrim {
+                    take_id,
+                    start,
+                    end,
+                },
+                Effect::SelectTake(Some(take_id)),
+            ]
         }
 
-        (Capture::Review(review), Event::CloseReview) if !review.changed() => {
+        (Capture::Review(review), Event::CloseReview) if !review.fresh && !review.changed() => {
             *state = Capture::Armed;
             vec![Effect::SelectTake(Some(review.take_id))]
         }

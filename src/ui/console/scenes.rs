@@ -175,6 +175,17 @@ fn review_peaks() -> Vec<f32> {
         .collect()
 }
 
+/// Seed the pinned card's waveform preview, as the armed scene does, so every console scene
+/// shows the pinned take's trace without a decode worker.
+fn seed_pinned_waveform(s: &mut AppState, song: &Song) {
+    if let Some(take) = song.main_take() {
+        s.console.pinned_waveform = Some(super::PinnedWaveform {
+            take: take.id,
+            bars: std::sync::Arc::new(std::sync::OnceLock::from(review_peaks())),
+        });
+    }
+}
+
 /// Scene `console-armed`: record destination and the pinned take in Quick Capture.
 pub fn scene_armed(s: &mut AppState) {
     let song = scene_song(s);
@@ -188,12 +199,7 @@ pub fn scene_armed(s: &mut AppState) {
             section: section.id,
         };
     }
-    if let Some(take) = song.main_take() {
-        s.console.pinned_waveform = Some(super::PinnedWaveform {
-            take: take.id,
-            bars: std::sync::Arc::new(std::sync::OnceLock::from(review_peaks())),
-        });
-    }
+    seed_pinned_waveform(s, &song);
     // The scene selects the Chorus in the sidebar, yet recording still defaults to the entire
     // song: only an explicit picker choice in `record_target` anchors a take to a section.
     s.console.record_target = None;
@@ -220,6 +226,7 @@ pub fn scene_recording(s: &mut AppState) {
         target: None,
         plan,
     };
+    seed_pinned_waveform(s, &song);
     s.console.elapsed_text.set("0:42");
     s.console.click = true;
     s.audio
@@ -245,6 +252,45 @@ pub fn scene_review(s: &mut AppState) {
     if let Capture::Review(review) = &mut s.console.capture {
         review.draft_start = 8.0;
         review.draft_end = 40.0;
+    }
+    seed_pinned_waveform(s, &song);
+    s.audio.capture.set_backend(Box::new(SceneBackend::idle()));
+}
+
+/// Scene `console-review-fresh`: a take that has just been recorded, open in fresh review.
+/// The fresh row is hidden from the takes list until Done; the pinned main take stays above.
+pub fn scene_review_fresh(s: &mut AppState) {
+    let song = scene_song(s);
+    seed_pinned_waveform(s, &song);
+    // A third take stands in for the recording that just stopped: a Chorus take with its own
+    // scene file, appended after the fixture rows so the list still shows the other takes.
+    let Some(mut fresh) = song.takes.first().cloned() else {
+        return;
+    };
+    fresh.id = uuid::Uuid::from_u128(0xf12e5);
+    fresh.number = next_take_number(&song);
+    fresh.section_snapshot = "Chorus".to_string();
+    fresh.file = take_file(fresh.number, "2026-12-08T16-30-00");
+    fresh.duration = 48.0;
+    fresh.trim_start = 0.0;
+    fresh.trim_end = 0.0;
+    if let Some(store) = s.console.store() {
+        let path = store.take_path(song.id, &fresh.file);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&path, b"scene audio");
+    }
+    let fresh_id = fresh.id;
+    if let Some(doc) = s.doc.song.as_mut() {
+        doc.takes.push(fresh);
+    }
+    s.console.selected_take = Some(fresh_id);
+    s.console.capture = Capture::Review(Review::fresh(fresh_id, 0.0, 48.0, 48.0, review_peaks()));
+    // Nudge one handle so the scene shows the trim handles off their ends.
+    if let Capture::Review(review) = &mut s.console.capture {
+        review.draft_start = 6.0;
+        review.draft_end = 42.0;
     }
     s.audio.capture.set_backend(Box::new(SceneBackend::idle()));
 }
@@ -290,6 +336,9 @@ pub fn scene_missing_review(s: &mut AppState) {
     else {
         return;
     };
+    if let Some(song) = s.doc.song.as_ref().cloned() {
+        seed_pinned_waveform(s, &song);
+    }
     s.console.selected_take = Some(take.id);
     s.console.capture = Capture::Review(Review::missing(
         take.id,
