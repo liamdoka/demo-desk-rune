@@ -21,8 +21,6 @@ pub const BPM_MAX: u16 = 240;
 pub const CAPO_MIN: u8 = 0;
 pub const CAPO_MAX: u8 = 12;
 
-/// The note editor's type: plain 11 pt, line height 15.
-const NOTES_TYPE: TextStyle = TextStyle::new(11.0, 400.0).lh(15.0);
 /// `NotesTextEditor` frame height.
 const NOTES_H: f32 = 96.0;
 /// Fixed popover dimensions.
@@ -373,7 +371,7 @@ pub fn delete_pending_section(s: &mut AppState) -> bool {
 /// A tracked 8.5 pt field label (`SongDetailsEditor.label`).
 fn field_label(k: &Kit, value: &str) -> El {
     text(value.to_owned())
-        .font(type_::SECTION)
+        .font(type_::section(k))
         .color(k.c.text_faint)
 }
 
@@ -409,7 +407,10 @@ fn tiny_choice(
         cell = cell.border(1.0, tint);
     }
     let face = text(label.to_owned())
-        .font(TextStyle::new(11.0, if selected { 600.0 } else { 400.0 }).lh(15.0))
+        .font(TextStyle {
+            weight: if selected { 600.0 } else { 400.0 },
+            ..type_::caption(k)
+        })
         .color(if selected { tint } else { k.c.text_muted })
         .a11y_hidden();
     headless::Button::new(cell.child(face))
@@ -505,7 +506,10 @@ fn type_cell(s: &AppState, k: &Kit, kind: SectionKind) -> El {
         .child(el().size(8.0, 8.0).radius(4.0).fill(tint).a11y_hidden())
         .child(
             text(kind.display_name())
-                .font(TextStyle::new(11.0, if selected { 600.0 } else { 400.0 }))
+                .font(TextStyle {
+                    weight: if selected { 600.0 } else { 400.0 },
+                    ..type_::caption(k)
+                })
                 .color(if selected { tint } else { k.c.text_base })
                 .a11y_hidden(),
         );
@@ -541,7 +545,7 @@ pub fn details_body(s: &AppState, k: &Kit) -> El {
     if song(s).is_none() {
         return body.child(
             text("No song is loaded.")
-                .font(k.ty.ui)
+                .font(type_::label(k))
                 .color(k.c.text_muted),
         );
     }
@@ -591,7 +595,7 @@ pub fn details_body(s: &AppState, k: &Kit) -> El {
                 .build(k)
                 .key("details-bpm"),
         )
-        .child(text("BPM").font(type_::LABEL).color(k.c.text_muted));
+        .child(text("BPM").font(type_::label(k)).color(k.c.text_muted));
 
     let meter_grid = choice_rows(s, k, &METERS, 3, Choice::Meter);
     let capo = row()
@@ -616,7 +620,7 @@ pub fn details_body(s: &AppState, k: &Kit) -> El {
                 .build(k)
                 .key("details-capo"),
         )
-        .child(text("fret").font(type_::LABEL).color(k.c.text_muted));
+        .child(text("fret").font(type_::label(k)).color(k.c.text_muted));
 
     body = body
         .child(
@@ -654,7 +658,7 @@ pub fn details_body(s: &AppState, k: &Kit) -> El {
 
 /// The notes scratchpad: 96 pt, plain, 11 pt, no spellcheck or corrections.
 fn notes_editor(s: &AppState, k: &Kit) -> El {
-    let edit = rune::text_input(&s.details.notes, NOTES_TYPE)
+    let edit = rune::text_input(&s.details.notes, type_::caption(k))
         .key("details-notes-input")
         .label("Notes")
         .w_full()

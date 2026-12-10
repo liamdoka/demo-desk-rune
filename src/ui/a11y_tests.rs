@@ -593,7 +593,7 @@ mod tests {
 
         let tree = rt.accessibility_json();
         for (key, label) in [
-            ("settings-size-lyrics", "Lyrics size"),
+            ("settings-size-lyrics", "Text size"),
             ("settings-size-chords", "Chord size"),
         ] {
             let slider =

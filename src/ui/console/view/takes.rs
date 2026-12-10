@@ -14,8 +14,6 @@ use super::super::actions::{is_auditioning, toggle_take_playback};
 use super::super::{
     delete_take, open_review, open_take_info, play_take, reveal_take, set_main_take,
 };
-use super::{CAPTION, FLAG};
-
 // --- take list --------------------------------------------------------------
 
 pub(super) fn list(s: &AppState, k: &Kit, pinned: Option<TakeId>, layer: &mut Vec<El>) -> El {
@@ -28,7 +26,7 @@ pub(super) fn list(s: &AppState, k: &Kit, pinned: Option<TakeId>, layer: &mut Ve
     let Some(song) = s.doc.song.as_ref() else {
         return list.child(
             text("No song loaded")
-                .font(type_::META)
+                .font(type_::meta(k))
                 .color(k.c.text_faint),
         );
     };
@@ -58,19 +56,19 @@ pub(super) fn list(s: &AppState, k: &Kit, pinned: Option<TakeId>, layer: &mut Ve
                 } else {
                     "All takes"
                 })
-                .font(type_::TITLE)
+                .font(type_::title(k))
                 .color(k.c.text_base),
             )
             .child(
                 text(count.to_string())
-                    .font(type_::META)
+                    .font(type_::meta(k))
                     .color(k.c.text_faint),
             ),
     );
     if song.takes.is_empty() {
         return list.child(
             text("Press record to capture the first take.")
-                .font(type_::META)
+                .font(type_::meta(k))
                 .color(k.c.text_faint)
                 .wrap()
                 .py(space::S1),
@@ -214,16 +212,20 @@ pub(super) fn take_row(
 
     let mut flags = row().gap(4.0).center_y();
     if is_main && !pinned {
-        flags = flags.child(text("MAIN").font(FLAG).color(theme::record_red(dark)));
+        flags = flags.child(
+            text("MAIN")
+                .font(type_::MICRO)
+                .color(theme::record_red(dark)),
+        );
     }
     if shared {
-        flags = flags.child(text("EDIT").font(FLAG).color(k.c.text_accent));
+        flags = flags.child(text("EDIT").font(type_::MICRO).color(k.c.text_accent));
     }
     if missing {
         flags = flags.child(
             text(copy::MISSING_FILE)
                 .key(format!("take-missing-{id}"))
-                .font(FLAG)
+                .font(type_::MICRO)
                 .color(k.c.danger.fg),
         );
     }
@@ -231,7 +233,7 @@ pub(super) fn take_row(
         flags = flags.child(
             text(format!("#{tag}"))
                 .key(format!("take-tag-{id}-{tag}"))
-                .font(FLAG)
+                .font(type_::MICRO)
                 .color(k.c.text_accent),
         );
     }
@@ -239,7 +241,7 @@ pub(super) fn take_row(
         flags = flags.child(
             text(format!("+{}", take.tags.len() - 4))
                 .key(format!("take-tag-{id}-more"))
-                .font(FLAG)
+                .font(type_::MICRO)
                 .color(k.c.text_faint),
         );
     }
@@ -329,16 +331,16 @@ pub(super) fn take_row(
             .child(
                 text(format!("Take {}", take.number))
                     .font(if pinned {
-                        rune::TextStyle::new(25.0, 680.0).lh(30.0)
+                        type_::display(k)
                     } else {
-                        type_::TAKE_NAME
+                        type_::row_title(k)
                     })
                     .color(k.c.text_base)
                     .truncate(),
             )
             .child(
                 text(section)
-                    .font(type_::META)
+                    .font(type_::meta(k))
                     .color(k.c.text_muted)
                     .truncate(),
             )
@@ -347,7 +349,7 @@ pub(super) fn take_row(
     if !pinned {
         body = body.child(mini_waveform(s, k, take, missing)).child(
             text(format_duration(take.effective_duration()))
-                .font(CAPTION)
+                .font(type_::mono_caption(k))
                 .color(k.c.text_faint),
         );
     }

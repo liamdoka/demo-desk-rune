@@ -40,8 +40,6 @@ const ARCHIVE_SONG: &str = "Archive song";
 const SONG_MENU: &str = "library-song-context";
 const SECTION_MENU: &str = "library-section-context";
 
-const SONG_NAME: rune::TextStyle = rune::TextStyle::new(12.5, 500.0).lh(16.0);
-
 /// Points between rows in the sidebar list (rows carry their own 44/40 pt height).
 const ROW_GAP: f32 = 2.0;
 /// The tracked section header row's height.
@@ -695,7 +693,7 @@ fn list_header(k: &Kit, key: &str, label: &str, count_key: &str, count: usize) -
         .center_y()
         .child(
             text(label)
-                .font(theme::type_::SECTION)
+                .font(theme::type_::section(k))
                 .color(k.c.text_faint)
                 .grow(1.0)
                 .a11y_hidden(),
@@ -703,7 +701,7 @@ fn list_header(k: &Kit, key: &str, label: &str, count_key: &str, count: usize) -
         .child(
             text(count.to_string())
                 .key(count_key.to_owned())
-                .font(theme::type_::META)
+                .font(theme::type_::meta(k))
                 .color(k.c.text_faint)
                 .a11y_hidden(),
         )
@@ -713,7 +711,7 @@ fn song_row(library: &Library, k: &Kit, summary: &SongSummary, selected: Option<
     let id = summary.id;
     let mut builder = SidebarRow::new(summary.name.clone())
         .height(metrics::ROW_H_SONG)
-        .title_style(SONG_NAME)
+        .title_style(theme::type_::row_title(k))
         .selected(selected == Some(id))
         .on_select(move |s: &mut AppState, tx: &mut Tx| {
             select_song(s, tx, id);
@@ -752,7 +750,7 @@ fn section_row(s: &AppState, k: &Kit, song: SongId, section: &SectionView<'_>) -
                 .a11y_hidden(),
         )
         .height(metrics::ROW_H_SECTION)
-        .title_style(theme::type_::LABEL)
+        .title_style(theme::type_::label(k))
         .detail(section.kind.display_name())
         .selected(section_selected(s, song, id))
         .on_select(move |s: &mut AppState, _tx: &mut Tx| select_section(s, song, id))
@@ -834,7 +832,7 @@ fn archived_footer(k: &Kit, count: usize) -> El {
         .child(
             text(format!("{ARCHIVED} {count}"))
                 .key("library-archived-count")
-                .font(theme::type_::META)
+                .font(theme::type_::meta(k))
                 .color(k.c.text_faint),
         )
 }
@@ -842,7 +840,7 @@ fn archived_footer(k: &Kit, count: usize) -> El {
 fn no_results(k: &Kit, query: &str) -> El {
     text(format!("No songs match “{}”", query.trim()))
         .key("library-no-results")
-        .font(theme::type_::LABEL)
+        .font(theme::type_::label(k))
         .color(k.c.text_faint)
         .px(space::S1)
         .py(space::S2)

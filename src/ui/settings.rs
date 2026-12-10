@@ -80,7 +80,7 @@ fn toolbar(k: &Kit) -> Toolbar {
         .center(
             text("Settings")
                 .key("settings-title")
-                .font(type_::TITLE)
+                .font(type_::title(k))
                 .color(k.c.text_base),
         )
         .trailing(
@@ -131,7 +131,7 @@ fn body(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
 fn rail(s: &AppState, k: &Kit) -> El {
     let mut preferences = col().w_full().gap(2.0).child(
         text("Preferences")
-            .font(type_::SECTION)
+            .font(type_::section(k))
             .color(k.c.text_faint)
             .px(space::S2)
             .h(20.0)
@@ -192,7 +192,7 @@ fn rail_item(s: &AppState, k: &Kit, tab: SettingsTab) -> El {
                 })
                 .a11y_hidden(),
         )
-        .child(text(tab.title()).font(type_::LABEL).color(if selected {
+        .child(text(tab.title()).font(type_::label(k)).color(if selected {
             k.c.text_base
         } else {
             k.c.text_muted
@@ -235,12 +235,12 @@ fn page_header(s: &AppState, k: &Kit) -> El {
         .child(
             text(s.settings_tab.title())
                 .key("settings-page-title")
-                .font(type_::HEADING)
+                .font(type_::heading(k))
                 .color(k.c.text_base),
         )
         .child(
             text(description(s.settings_tab))
-                .font(type_::LABEL)
+                .font(type_::label(k))
                 .color(k.c.text_muted)
                 .wrap()
                 .w_full(),
@@ -414,7 +414,7 @@ fn theme_card(s: &AppState, k: &Kit, index: usize) -> El {
                 .center_y()
                 .child(
                     text(scheme.name)
-                        .font(type_::LABEL)
+                        .font(type_::label(k))
                         .color(k.c.text_base)
                         .truncate(),
                 )
@@ -443,12 +443,12 @@ fn lyrics(s: &AppState, k: &Kit) -> El {
                 ),
                 setting_row(
                     k,
-                    "Lyrics size",
+                    "Text size",
                     "Scales the lyric sheet and the window chrome.",
                     size_slider(
                         k,
                         "settings-size-lyrics",
-                        "Lyrics size",
+                        "Text size",
                         s.text_scale,
                         set_lyrics_scale,
                     ),
@@ -499,7 +499,7 @@ fn size_slider(
         .child(
             text(percent_text(value))
                 .key(format!("{key}-value"))
-                .font(type_::MONO_CAPTION)
+                .font(type_::mono_caption(k))
                 .color(k.c.text_muted)
                 .w(36.0),
         )
@@ -587,7 +587,7 @@ fn recording(s: &AppState, k: &Kit) -> El {
                 .border_sides([0.0, 0.0, 0.5, 0.0], k.c.border_base)
                 .child(
                     text(note.clone())
-                        .font(type_::LABEL)
+                        .font(type_::label(k))
                         .color(if refused {
                             k.c.danger.fg
                         } else {
@@ -612,7 +612,7 @@ fn recording(s: &AppState, k: &Kit) -> El {
         rows.push(
             row().key("metronome-error").w_full().py(space::S2).child(
                 text(error.clone())
-                    .font(type_::LABEL)
+                    .font(type_::label(k))
                     .color(k.c.danger.fg)
                     .wrap()
                     .w_full(),
@@ -700,7 +700,7 @@ fn shortcut_row<S: AsRef<str>>(k: &Kit, label: &str, caps: &[S], last: bool) -> 
             [0.0, 0.0, if last { 0.0 } else { 0.5 }, 0.0],
             k.c.border_base,
         )
-        .child(text(label).font(type_::ROW_TITLE).color(k.c.text_base))
+        .child(text(label).font(type_::row_title(k)).color(k.c.text_base))
         .child(keycap::keycaps(k, caps))
 }
 
@@ -720,18 +720,18 @@ fn about(k: &Kit) -> El {
         .child(
             text("Demo Desk")
                 .key("settings-about-name")
-                .font(type_::HEADING)
+                .font(type_::heading(k))
                 .color(k.c.text_base),
         )
         .child(
             text("Version 1.0.0")
                 .key("settings-version")
-                .font(type_::LABEL)
+                .font(type_::label(k))
                 .color(k.c.text_muted),
         )
         .child(
             text("Lyrics, chords and takes stay on this Mac.")
-                .font(type_::LABEL)
+                .font(type_::label(k))
                 .color(k.c.text_faint)
                 .align(Align::Center)
                 .wrap()
@@ -766,7 +766,7 @@ fn section_with(k: &Kit, heading: &'static str, body: El) -> El {
     col()
         .w_full()
         .gap(10.0)
-        .child(text(heading).font(type_::TITLE).color(k.c.text_base))
+        .child(text(heading).font(type_::title(k)).color(k.c.text_base))
         .child(
             col()
                 .w_full()
@@ -797,10 +797,10 @@ fn setting_row(k: &Kit, title: &'static str, help: &'static str, control: El, la
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(4.0)
-                .child(text(title).font(type_::ROW_TITLE).color(k.c.text_base))
+                .child(text(title).font(type_::row_title(k)).color(k.c.text_base))
                 .child(
                     text(help)
-                        .font(type_::LABEL)
+                        .font(type_::label(k))
                         .color(k.c.text_muted)
                         .wrap()
                         .w_full(),

@@ -269,7 +269,7 @@ fn add_chord_popover(
         .child(
             text("Add a chord")
                 .key("add-chord-title")
-                .font(theme::type_::TITLE)
+                .font(theme::type_::title(kit))
                 .color(kit.c.text_base),
         );
 
@@ -329,7 +329,7 @@ fn add_chord_popover(
     let mut section = col().key("add-chord-chips").w_full().gap(6.0).child(
         text("CHIPS IN THIS SONG")
             .key("add-chord-chips-title")
-            .font(theme::type_::SECTION)
+            .font(theme::type_::section(kit))
             .color(kit.c.text_muted),
     );
     let names = super::chord_names(s);
@@ -337,7 +337,7 @@ fn add_chord_popover(
         section = section.child(
             text("No chords yet")
                 .key("add-chord-empty")
-                .font(theme::type_::LABEL)
+                .font(theme::type_::label(kit))
                 .color(kit.c.text_faint),
         );
     } else {
