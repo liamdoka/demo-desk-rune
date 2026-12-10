@@ -359,8 +359,11 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
     let style = lyric_style(s);
 
     // A press in the text clears the chip selection. Selection changes cover clicks and caret
-    // moves without overriding the field's own press handling.
+    // moves without overriding the field's own press handling. A single-paragraph selection
+    // that swallowed its trailing newline is first shrunk to the visible lyric text, so
+    // typing over a whole line replaces it in place instead of merging the line below (#80).
     field = field.on_input_selection(|s: &mut AppState, _tx| {
+        crate::ui::sheet::normalize_line_selection(s);
         s.chords.selected = None;
         s.chords.hover_line = None;
     });

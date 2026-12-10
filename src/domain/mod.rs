@@ -25,8 +25,8 @@ mod tests;
 // The domain API is consumed by U03 and U08–U13; until those land the re-exports are unused.
 #[allow(unused_imports)]
 pub use chords::{
-    byte_to_utf16_offset, normalize_chords, rebase_chords, utf16_to_byte_offset,
-    utf16_to_byte_offsets,
+    byte_to_utf16_offset, common_prefix_bytes, common_suffix_bytes, normalize_chords,
+    rebase_chords, utf16_to_byte_offset, utf16_to_byte_offsets,
 };
 #[allow(unused_imports)]
 pub use document::{
