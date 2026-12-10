@@ -80,6 +80,10 @@ pub struct EditState {
     pub at: u32,
     pub edit: TextEdit,
     pub valid: bool,
+    /// Opened by typing a character over the selected chip (not by Enter/double-click):
+    /// clicking away cancels such a draft instead of committing it, so a stray keystroke
+    /// aimed at the lyrics cannot silently rename the chord. Enter still commits.
+    pub from_typing: bool,
     /// The editor's window point `[x, y]`, read from the line's own byte anchor
     /// (`Tx::text_line` + [`lane::chip_x`]) rather than from a chip's keyed highlight.
     pub anchor: Option<[f32; 2]>,
@@ -941,6 +945,7 @@ pub fn begin_edit(s: &mut AppState, line: usize, index: usize, initial: Option<&
         index,
         at: chord.at,
         valid: true,
+        from_typing: initial.is_some(),
         edit,
         anchor: None,
     });
@@ -985,6 +990,7 @@ pub(super) fn begin_add(s: &mut AppState, line: usize, abs: usize, tx: &mut Tx) 
         index: NEW_CHIP,
         at,
         valid: true,
+        from_typing: false,
         edit: TextEdit::new(""),
         anchor: None,
     });
@@ -1092,15 +1098,18 @@ pub(super) fn cancel_edit(s: &mut AppState, tx: &mut Tx) {
 /// Dismiss the inline editor because the user left it (a press outside the field, or the field
 /// losing focus). A valid, non-empty draft commits; an empty or invalid draft is cancelled, so
 /// an empty slot adds no chip and an invalid name is discarded rather than left open. Unlike
-/// Enter, which keeps an invalid draft open for fixing. Idempotent: the focus change that
-/// `commit_edit`/`cancel_edit` cause re-enters here with `editing` already `None` and no-ops.
+/// Enter, which keeps an invalid draft open for fixing. A draft opened by typing over the
+/// selected chip also cancels here (see [`EditState::from_typing`]) — Enter is the commit.
+/// Idempotent: the focus change that `commit_edit`/`cancel_edit` cause re-enters here with
+/// `editing` already `None` and no-ops.
 pub(super) fn dismiss_edit(s: &mut AppState, tx: &mut Tx) {
     let Some(edit) = s.chords.editing.as_ref() else {
         return;
     };
+    let from_typing = edit.from_typing;
     let name = edit.edit.text.trim().to_string();
     let valid = !name.is_empty() && validate_edit(s);
-    let committed = valid && commit_edit(s, tx);
+    let committed = !from_typing && valid && commit_edit(s, tx);
     if !committed {
         cancel_edit(s, tx);
     }
@@ -1204,9 +1213,23 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.chords.editing.is_some() || s.chords.popover.is_some() {
         return false;
     }
+    // An IME composition in the lyrics owns its keystrokes until it commits.
+    if s.doc.edit.is_composing() {
+        return false;
+    }
     // The chip menu is an overlay; Escape closes it before deselecting the chip.
     if ev.mods == Mods::default() && matches!(&ev.key, Key::Escape) && close_context(s) {
         return true;
+    }
+    // While the lyrics field is focused, typing and caret keys belong to the field:
+    // arrows move the caret, typing types, Enter breaks the line — a chip selection left
+    // over from a click must not hijack them into nudge/rename. Delete/Backspace still
+    // clear the selected chip while the field is focused (the post-rename flow returns
+    // focus to the lyrics with the chip selected).
+    if tx.focused() == Some("lyrics")
+        && matches!(ev.key, Key::Left | Key::Right | Key::Enter | Key::Text(_))
+    {
+        return false;
     }
     let Some((line, index)) = s.chords.selected else {
         return false;
@@ -1237,7 +1260,9 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             tx.focus("lyrics", false);
             true
         }
-        Key::Text(text) if !text.is_empty() && text.chars().all(|ch| !ch.is_control()) => {
+        // Whitespace never opens the rename editor (a Space typed at a selected chip is
+        // just a space; Enter on that draft would have cleared the chord).
+        Key::Text(text) if !text.trim().is_empty() && text.chars().all(|ch| !ch.is_control()) => {
             begin_edit(s, line, index, Some(text), tx);
             true
         }
@@ -1317,6 +1342,7 @@ pub fn scene_chords_inline(s: &mut AppState) {
         at,
         edit,
         valid: true,
+        from_typing: false,
         anchor: None,
     });
 }

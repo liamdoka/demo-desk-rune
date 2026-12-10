@@ -284,6 +284,86 @@ fn click_on_empty_line_lane_inserts() {
 }
 
 #[test]
+fn space_with_a_chip_selected_opens_no_editor() {
+    // Space used to open the rename editor with a blank draft, and Enter on it deleted
+    // the chip. Whitespace never opens the editor now.
+    let mut rt = runtime(fixture());
+    rt.click("chord-pill-0-0");
+    key(&mut rt, Key::Text(" ".to_string()));
+    assert!(
+        rt.state.chords.editing.is_none(),
+        "Space does not open the rename editor over a selected chip"
+    );
+    assert!(
+        chord_offsets(&rt.state, 0)
+            .iter()
+            .any(|(_, chord)| chord.name == "E/B" && chord.at == 0),
+        "the chip is untouched: {:?}",
+        chord_offsets(&rt.state, 0)
+    );
+}
+
+#[test]
+fn typing_over_a_selected_chip_cancels_on_click_away_but_commits_on_enter() {
+    // A stray lyric keystroke after clicking a chip opens a rename draft; clicking away
+    // cancels it instead of silently renaming the chord. Enter still commits.
+    let mut rt = runtime(fixture());
+    rt.click("chord-pill-0-0");
+    key(&mut rt, Key::Text("x".to_string()));
+    assert!(rt.state.chords.editing.is_some(), "typing opens the draft");
+    click(&mut rt, 100.0, 200.0);
+    assert!(
+        rt.state.chords.editing.is_none(),
+        "clicking away dismisses the draft"
+    );
+    assert!(
+        chord_offsets(&rt.state, 0)
+            .iter()
+            .any(|(_, chord)| chord.name == "E/B" && chord.at == 0),
+        "the typed draft did not rename the chip: {:?}",
+        chord_offsets(&rt.state, 0)
+    );
+
+    let mut rt = runtime(fixture());
+    rt.click("chord-pill-0-0");
+    key(&mut rt, Key::Text("x".to_string()));
+    key(&mut rt, Key::Enter);
+    assert!(
+        chord_offsets(&rt.state, 0)
+            .iter()
+            .any(|(_, chord)| chord.name == "x" && chord.at == 0),
+        "Enter commits the typed draft: {:?}",
+        chord_offsets(&rt.state, 0)
+    );
+}
+
+#[test]
+fn lyrics_focused_keys_belong_to_the_field() {
+    // With the lyrics field focused, arrows/typing are the caret's, even if a chip
+    // selection is still recorded: the chip shortcuts act from the pill's own focus.
+    let mut rt = runtime(fixture());
+    rt.click("chord-pill-0-0");
+    rt.update(|_s, tx| tx.focus("lyrics", false));
+    let before = rt.state.doc.edit.text.clone();
+
+    key(&mut rt, Key::Text("z".to_string()));
+    assert!(
+        rt.state.chords.editing.is_none(),
+        "no rename editor hijacks the keystroke"
+    );
+    assert_ne!(
+        rt.state.doc.edit.text, before,
+        "the character lands in the lyrics"
+    );
+    assert!(
+        chord_offsets(&rt.state, 0)
+            .iter()
+            .any(|(_, chord)| chord.name == "E/B"),
+        "the chip is not renamed by lyric typing"
+    );
+}
+
+#[test]
 fn right_click_chip_opens_the_menu() {
     let mut rt = runtime(fixture());
     let (x, y) = match rt.find("chord-pill-0-0") {
