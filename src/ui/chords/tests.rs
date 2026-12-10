@@ -1170,18 +1170,19 @@ fn nudge_moves_only_the_addressed_chip_next_to_a_cluster() {
     s.doc.open(song);
     let mut tx = rune::Tx::default();
 
-    // One character from the cluster is still under its siblings' painted extent, so the
-    // nudge is refused whole — no chip in the cluster changes.
+    // One character from the cluster is under its siblings' painted extent, but a
+    // departing member is judged canonically: the nudge lands it on the next glyph and
+    // only that chip changes.
     assert!(
-        !chords::nudge(&mut s, 0, 1, 1, &mut tx),
-        "a cluster member cannot nudge into its siblings' painted extent"
+        chords::nudge(&mut s, 0, 1, 1, &mut tx),
+        "a cluster member nudges off its anchor to the next glyph"
     );
     assert_eq!(
         offsets_of(&s, 0),
         vec![
             ("C".to_string(), 0),
-            ("G".to_string(), 0),
             ("Am".to_string(), 0),
+            ("G".to_string(), 1),
             ("D".to_string(), 14)
         ]
     );
@@ -1192,8 +1193,8 @@ fn nudge_moves_only_the_addressed_chip_next_to_a_cluster() {
         offsets_of(&s, 0),
         vec![
             ("C".to_string(), 0),
-            ("G".to_string(), 0),
             ("Am".to_string(), 0),
+            ("G".to_string(), 1),
             ("D".to_string(), 15)
         ]
     );
@@ -1215,8 +1216,14 @@ fn drag_moves_only_the_addressed_cluster_chip() {
         Some(point) => point,
         None => panic!("the middle cluster pill is mounted"),
     };
-
-    drag(&mut rt, from, char_centre(&lyrics, rect, 14, -8.0));
+    // Cluster drags resolve anchor-relative: aim the pointer past the target glyph by
+    // the grabbed pill's fan offset so its canonical anchor lands on character 14.
+    let chords = rt.state.doc.song.as_ref().expect("open").lines[0]
+        .chords
+        .clone();
+    let fan = lane::cluster_offset(&lyrics, &chords, 1, lane::chord_style(&rt.state));
+    let centre = char_centre(&lyrics, rect, 14, -8.0);
+    drag(&mut rt, from, (centre.0 + fan, centre.1));
 
     assert_eq!(
         offsets_of(&rt.state, 0),
@@ -1226,6 +1233,88 @@ fn drag_moves_only_the_addressed_cluster_chip() {
             ("G".to_string(), 14)
         ],
         "only the dragged middle chip moved; its siblings kept offset 0 and order"
+    );
+}
+
+/// Six chords bunched at offset 0 on a retyped line, as clearing a line and retyping it
+/// leaves them (the reported screenshot shape).
+fn bunched_state() -> AppState {
+    let mut s = AppState::default();
+    let mut song = fixtures::empty_song();
+    song.lines[0].lyrics = "try to gently ever on the lee".to_string();
+    song.lines[0].chords = ["A", "C#m", "E", "G#m7", "F#m", "Fm7"]
+        .iter()
+        .map(|name| Chord::new(0, *name))
+        .collect();
+    song.lines.push(Line::new("second line"));
+    s.doc.open(song);
+    s
+}
+
+#[test]
+fn dragging_a_bunched_chip_aims_from_its_canonical_glyph() {
+    // A bunched chip's pill paints fanned right of its glyph, but its canonical home is
+    // still offset 0: a drag resolves from that glyph, so aiming the anchor-relative
+    // pointer at character 8 lands the addressed chip there — not at the far column
+    // under the fanned pill, and not teleported past the cluster's painted extent.
+    let mut rt = runtime(bunched_state());
+    let (lyrics, rect) = line_at(&rt, 0);
+    let chords = rt.state.doc.song.as_ref().expect("open").lines[0]
+        .chords
+        .clone();
+    let fan = lane::cluster_offset(&lyrics, &chords, 2, lane::chord_style(&rt.state));
+    let from = match rt.find("chord-pill-0-2") {
+        Some(point) => point,
+        None => panic!("the third bunched pill is mounted"),
+    };
+    let centre = char_centre(&lyrics, rect, 8, -8.0);
+    drag(&mut rt, from, (centre.0 + fan, centre.1));
+
+    assert_eq!(
+        offsets_of(&rt.state, 0),
+        vec![
+            ("A".to_string(), 0),
+            ("C#m".to_string(), 0),
+            ("G#m7".to_string(), 0),
+            ("F#m".to_string(), 0),
+            ("Fm7".to_string(), 0),
+            ("E".to_string(), 8),
+        ],
+        "only the dragged chip moved, to the glyph its canonical anchor aimed at"
+    );
+}
+
+#[test]
+fn a_bunched_chip_can_leave_the_cluster_to_a_nearby_glyph() {
+    // Placement for a *departing* cluster member is canonical: a glyph under the fan is
+    // free for it (its siblings repack), even though a brand-new chord may not land there.
+    let s = bunched_state();
+    assert!(
+        !lane::is_placement_free(&s, 0, 8, "New", -1),
+        "a new occupant still may not land under the fan"
+    );
+    assert!(
+        lane::is_placement_free(&s, 0, 8, "E", 2),
+        "the addressed bunched chip may depart to a nearby free glyph"
+    );
+
+    let mut s = bunched_state();
+    let mut tx = rune::Tx::default();
+    assert!(
+        chords::nudge(&mut s, 0, 2, 1, &mut tx),
+        "a bunched chip nudges off its anchor once text occupies it"
+    );
+    assert_eq!(
+        offsets_of(&s, 0),
+        vec![
+            ("A".to_string(), 0),
+            ("C#m".to_string(), 0),
+            ("G#m7".to_string(), 0),
+            ("F#m".to_string(), 0),
+            ("Fm7".to_string(), 0),
+            ("E".to_string(), 1),
+        ],
+        "only the nudged chip moved, one glyph right"
     );
 }
 
