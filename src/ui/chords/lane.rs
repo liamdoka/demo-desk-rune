@@ -265,6 +265,12 @@ fn chip_run(
 /// anchor. A brand-new occupant (`exclude` naming no chip at this offset) may not join an
 /// anchor that already carries a chord: clusters arise from data edits (clamping, paste, whole-
 /// line replacement), and renames of a member stay free because the member remains in place.
+///
+/// One exemption: a cluster member *departing* to a nearby free glyph (the bunched chords a
+/// cleared-and-retyped line leaves at offset 0) is judged canonically against its siblings —
+/// the fan they still paint is presentation, not occupancy, and refusing every glyph under
+/// it snaps the drop to just past the fan instead of where the user aimed. Collision with
+/// non-sibling chips is still tested at their painted rects.
 pub(super) fn is_placement_free(
     s: &AppState,
     line: usize,
@@ -298,10 +304,22 @@ pub(super) fn is_placement_free(
         return false;
     };
     let chords = &target.chords;
-    let is_rename = exclude >= 0
-        && chords
+    let source_rel = if exclude >= 0 {
+        chords
             .get(exclude as usize)
-            .is_some_and(|chord| bounded_rel(lyrics, chord.at as usize) == rel);
+            .map(|chord| bounded_rel(lyrics, chord.at as usize))
+    } else {
+        None
+    };
+    // A departing cluster member: the excluded chip shares its anchor with siblings.
+    let departing_cluster = source_rel.is_some_and(|source| {
+        chords
+            .iter()
+            .filter(|chord| bounded_rel(lyrics, chord.at as usize) == source)
+            .count()
+            > 1
+    });
+    let is_rename = source_rel == Some(rel);
     if !is_rename
         && chords
             .iter()
@@ -342,6 +360,11 @@ pub(super) fn is_placement_free(
     }
     for (index, other) in hypo.iter().enumerate() {
         if bounded_rel(lyrics, other.at as usize) == rel {
+            continue;
+        }
+        // A departing member may land under its siblings' fan: against them the test is
+        // canonical occupancy (already passed above), not painted extent.
+        if departing_cluster && Some(bounded_rel(lyrics, other.at as usize)) == source_rel {
             continue;
         }
         let other_left = rects[index].0 - COLLISION_PAD;
