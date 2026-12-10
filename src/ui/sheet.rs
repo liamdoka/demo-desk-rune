@@ -928,8 +928,8 @@ fn on_copy(s: &mut AppState, cut: bool, _tx: &mut Tx) -> Option<ClipboardContent
 /// Build the shadow for the current selection, or `None` for an empty selection / no open song.
 ///
 /// For each paragraph intersecting the selection, only chords inside the selected segment ride
-/// along: a chord at or after the segment start and before its end, plus a chord exactly at the
-/// line length when the whole line is selected (its segment reaches the line end). Offsets in
+/// along: a chord at or after the segment start and before its end, plus the chord exactly at
+/// the line length whenever the segment reaches the line end. Offsets in
 /// the snapshot are relative to the segment start within `Line::lyrics` — the editor's leading
 /// anchor, when present, never counts. The result has one entry per `\n`-delimited segment of
 /// the clean text, so snapshot line `i` is the text a paste lands as segment `i`.
@@ -976,10 +976,11 @@ fn lyric_clipboard_snapshot(s: &AppState) -> Option<(LyricClipboard, Vec<(usize,
         let seg_start = seg_start_editor - lyrics_start;
         let seg_end = seg_end_editor - lyrics_start;
         segments[segment] = (index, seg_start);
-        let whole_line = seg_start == 0 && seg_end == line.lyrics.len();
         for chord in &line.chords {
             let at = chord.at as usize;
-            if (seg_start..seg_end).contains(&at) || (whole_line && at == line.lyrics.len()) {
+            if (seg_start..seg_end).contains(&at)
+                || (seg_end == line.lyrics.len() && at == line.lyrics.len())
+            {
                 target.push(Chord::new((at - seg_start) as u32, chord.name.clone()));
             }
         }
@@ -2421,6 +2422,33 @@ mod tests {
         assert!(
             song.lines[0].chords.is_empty(),
             "the emptied first line does not keep ghost chords after the paste"
+        );
+    }
+
+    #[test]
+    fn copy_reaching_line_end_carries_the_append_slot_chord() {
+        // Selecting only the second half of a line still reaches its end, so the chord
+        // in the append slot (offset == line length) rides along to the paste.
+        let root = TempRoot::new("sheet-clip-append-chord");
+        let mut song = two_chord_song();
+        song.lines[0].chords.push(Chord::new(10, "Em"));
+        let (mut rt, _board) = clipboard_rt(&root, song);
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+
+        caret_at(&mut rt, starts[0] + 5);
+        select(&mut rt, starts[0] + 5, starts[0] + 10);
+        cmd(&mut rt, 'c');
+
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+        caret_at(&mut rt, starts[2]);
+        paste_now(&mut rt);
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines[2].lyrics, " betaomega");
+        assert_eq!(
+            song.lines[2].chords,
+            vec![Chord::new(1, "G"), Chord::new(5, "Em")],
+            "the in-range chord and the append-slot chord both land at the paste"
         );
     }
 

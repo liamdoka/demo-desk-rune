@@ -1415,6 +1415,47 @@ fn a_bunched_chip_can_leave_the_cluster_to_a_nearby_glyph() {
 }
 
 #[test]
+fn set_near_on_an_empty_line_adds_instead_of_renaming() {
+    // ⌘K with no target on an empty line that already carries a bunched chord adds the
+    // new chord beside it; it must not rename the first chord at offset 0.
+    let mut s = AppState::default();
+    let mut song = fixtures::empty_song();
+    song.lines[0].chords = vec![Chord::new(0, "C")];
+    s.doc.open(song);
+
+    assert!(chords::set_near(&mut s, 0, "G").is_some());
+    assert_eq!(
+        offsets_of(&s, 0),
+        vec![("C".to_string(), 0), ("G".to_string(), 0)]
+    );
+}
+
+#[test]
+fn pressing_another_pill_commits_the_open_editor() {
+    // Clicking a far pill while the inline editor is open dismisses it the usual
+    // click-away way (a valid draft commits) instead of silently dropping the draft.
+    let mut rt = runtime(cluster_state(WIDE_LINE));
+    rt.click("chord-pill-0-0");
+    key(&mut rt, Key::Enter);
+    rt.frame(0.0);
+    key(&mut rt, Key::Text("Z".to_string()));
+    assert!(rt.state.chords.editing.is_some(), "the draft is open");
+
+    rt.click("chord-pill-0-2");
+    assert!(rt.state.chords.editing.is_none(), "the editor dismissed");
+    assert_eq!(rt.state.chords.selected, Some((0, 2)));
+    assert_eq!(
+        offsets_of(&rt.state, 0),
+        vec![
+            ("Z".to_string(), 0),
+            ("G".to_string(), 0),
+            ("Am".to_string(), 0)
+        ],
+        "the draft committed before the press selected the other pill"
+    );
+}
+
+#[test]
 fn cluster_undo_restores_only_the_addressed_chip() {
     let mut s = cluster_state(WIDE_LINE);
     let mut tx = rune::Tx::default();

@@ -619,8 +619,9 @@ pub fn set_near(s: &mut AppState, caret: usize, name: &str) -> Option<usize> {
     let lyrics = lane::line_text(&text, &slot).to_string();
     if lyrics.is_empty() {
         // A fresh section has no text yet; a chord at offset 0 is still meaningful and keeps
-        // ⌘K / Add Chord working right after "Add section".
-        return set_chord(s, line, 0, name).then_some(slot.lyrics_start);
+        // ⌘K / Add Chord working right after "Add section". Add (joining any bunch already
+        // there) rather than renaming the first chord at 0.
+        return add_new_chord(s, line, 0, name).then_some(line);
     }
     let mut rel = caret
         .saturating_sub(slot.lyrics_start)
