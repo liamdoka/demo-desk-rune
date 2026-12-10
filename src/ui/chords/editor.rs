@@ -169,7 +169,10 @@ fn inline_editor(s: &AppState, cx: &mut Cx<AppState>, scheme: usize, dark: bool)
     } else {
         edit.edit.text.trim()
     };
-    let width = (lane::chip_width(label) + 16.0).max(78.0);
+    // Content-sized from the current draft (the `C` placeholder while empty), recomputed every
+    // frame: the left anchor stays put and only the right edge moves. The floor is caret room
+    // only — `chip_width("C") + 16` already clears it, so the empty field stays minimal.
+    let width = (lane::chip_width(label) + 16.0).max(24.0);
     let kit = theme::kit(scheme, dark);
     let ink = if edit.valid {
         kit.c.text_base
