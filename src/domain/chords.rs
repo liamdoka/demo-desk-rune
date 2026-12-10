@@ -2,8 +2,10 @@
 //! conversion used by the SwiftData migration.
 //!
 //! A chord normally decorates one character. The plain rebase drops chords inside replaced text,
-//! but a deletion with no replacement text clamps them to the deletion point instead of dropping
-//! them, so clearing a line char by char keeps its chords bunched at the front of the empty line;
+//! but a deletion with no replacement text clamps them toward the deletion point instead of
+//! dropping them — spreading to the nearest available spots when the point itself is taken, and
+//! bunching at the front only once the line is empty — so clearing a line char by char keeps
+//! every chord;
 //! the sheet layer adds two survival rules (#80): replacing a line's entire
 //! lyrics keeps that line's chord names clamped to the new text, and a deliberate two-line join
 //! shifts the lower line's chords onto the merged line. The migration source stores chord offsets as a
@@ -96,7 +98,10 @@ pub fn common_suffix_bytes(a: &str, b: &str, prefix: usize) -> usize {
 ///   dropped,
 /// - chords inside a pure deletion — no replacement text in the span — clamp to the deletion
 ///   point instead of dropping, so backspacing or forward-deleting a line empty leaves its
-///   chords bunched at offset 0 rather than destroying them one character at a time,
+///   chords bunched at offset 0 rather than destroying them one character at a time; a clamped
+///   chord whose spot is already occupied appends to the nearest available spot instead
+///   (forward first, then backward), so displaced chords never stack on one position while
+///   the line still has a free one,
 /// - chords after the change shift by the byte delta,
 /// - a chord sitting exactly on a pure insertion point stays at that offset, so typing at the
 ///   chord's character keeps the chord there,
@@ -113,41 +118,113 @@ pub fn rebase_chords(prev: &str, next: &str, chords: &[Chord]) -> Vec<Chord> {
     let next_end = next.len() - suffix;
     let delta = next.len() as i64 - prev.len() as i64;
 
-    let mut rebased: Vec<Chord> = Vec::with_capacity(chords.len());
-    for chord in chords {
+    let pure_deletion = next_end == prefix;
+    // Chords clamped out of a pure-deletion span are placed second, after every chord that
+    // kept or shifted its anchor, so a clamped chord can tell which spots are taken and
+    // append to the nearest available one instead of stacking on an occupied position.
+    let clamped = |at: usize| pure_deletion && at >= prefix && at < prev_end;
+
+    fn place(
+        rebased: &mut Vec<(usize, Chord)>,
+        occupied: &mut std::collections::BTreeSet<usize>,
+        next: &str,
+        mapped: usize,
+        name: &str,
+        index: usize,
+    ) -> bool {
+        let mapped = floor_char_boundary(next, mapped) as u32;
+        let duplicate = rebased
+            .iter()
+            .any(|(_, kept)| kept.at == mapped && kept.name.eq_ignore_ascii_case(name));
+        if duplicate {
+            return false;
+        }
+        occupied.insert(mapped as usize);
+        rebased.push((
+            index,
+            Chord {
+                at: mapped,
+                name: name.to_string(),
+            },
+        ));
+        true
+    }
+
+    // Placed chords carry their input index so the final order is stable against the
+    // input, not against the two placement passes (#83 fan order).
+    let mut rebased: Vec<(usize, Chord)> = Vec::with_capacity(chords.len());
+    let mut occupied: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+
+    for (index, chord) in chords.iter().enumerate() {
         let at = chord.at as usize;
+        if clamped(at) {
+            continue;
+        }
         let mapped = if at < prefix {
             at
         } else if at == prefix && prev_end == prefix {
             // Pure insertion exactly at the chord: the typed text inherits the anchor.
             at
         } else if at < prev_end {
-            if next_end == prefix {
-                // Pure deletion: nothing replaces the span, so its chords slide to the
-                // deletion point (and bunch there) instead of dying with their characters.
-                // Clearing a line char by char therefore keeps every chord at offset 0.
-                prefix
-            } else {
-                continue;
-            }
+            // Inside a replaced span: the chord dies with the text it sat on.
+            continue;
         } else {
             (at as i64 + delta).clamp(0, next.len() as i64) as usize
         };
-        let mapped = floor_char_boundary(next, mapped) as u32;
-        let duplicate = rebased
+        place(
+            &mut rebased,
+            &mut occupied,
+            next,
+            mapped,
+            &chord.name,
+            index,
+        );
+    }
+
+    if pure_deletion {
+        let boundaries: Vec<usize> = next
+            .char_indices()
+            .map(|(at, _)| at)
+            .chain(std::iter::once(next.len()))
+            .collect();
+        for (index, chord) in chords
             .iter()
-            .any(|kept| kept.at == mapped && kept.name.eq_ignore_ascii_case(&chord.name));
-        if duplicate {
-            continue;
+            .enumerate()
+            .filter(|(_, chord)| clamped(chord.at as usize))
+        {
+            let intended = floor_char_boundary(next, prefix);
+            // Nearest available spot: forward from the intended spot first (appended
+            // after the occupant), then backward. No spot at all (an empty line, or every
+            // boundary taken) keeps the intended spot, stacked as before.
+            let spot = if !occupied.contains(&intended) {
+                Some(intended)
+            } else {
+                boundaries
+                    .iter()
+                    .copied()
+                    .filter(|at| *at > intended && !occupied.contains(at))
+                    .min()
+                    .or_else(|| {
+                        boundaries
+                            .iter()
+                            .copied()
+                            .filter(|at| *at < intended && !occupied.contains(at))
+                            .max()
+                    })
+            };
+            place(
+                &mut rebased,
+                &mut occupied,
+                next,
+                spot.unwrap_or(intended),
+                &chord.name,
+                index,
+            );
         }
-        rebased.push(Chord {
-            at: mapped,
-            name: chord.name.clone(),
-        });
     }
     // Stable: distinct chords that land on one offset keep their input order (#83).
-    rebased.sort_by_key(|chord| chord.at);
-    rebased
+    rebased.sort_by_key(|(index, chord)| (chord.at, *index));
+    rebased.into_iter().map(|(_, chord)| chord).collect()
 }
 
 /// Convert one UTF-16 code-unit offset (TextKit) into a UTF-8 byte offset.
