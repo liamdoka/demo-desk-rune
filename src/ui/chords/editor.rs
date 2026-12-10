@@ -78,28 +78,14 @@ pub(super) fn drag_chip(
                 return;
             }
             // `drag.target` is stored the way `Chord::at` addresses a line — a byte relative to
-            // its lyrics — so it goes straight to `move_chord`; `from_at` is read the same way.
+            // its lyrics — so it goes straight to the move; the source chip is addressed by its
+            // dragged index (#83), never by the first chord at its offset.
             let Some((to_line, to_at)) = drag.target else {
                 return;
             };
-            let Some(from_at) = source_at(s, drag.line, drag.index) else {
-                return;
-            };
-            super::move_chord(s, drag.line, from_at, to_line, to_at, tx);
+            super::move_chord_at_index(s, drag.line, drag.index, to_line, to_at, tx);
         }
     }
-}
-
-fn source_at(s: &AppState, line: usize, index: usize) -> Option<u32> {
-    let slot = lane::slot_for(s, line)?;
-    s.doc
-        .song
-        .as_ref()?
-        .lines
-        .get(slot.line)?
-        .chords
-        .get(index)
-        .map(|chord| chord.at)
 }
 
 /// Snap the drag to the nearest free column on the paragraph under the pointer. `x` is the pointer
@@ -397,16 +383,16 @@ fn context_menu(s: &AppState, scheme: usize, dark: bool, layer: &mut Vec<El>) {
         return;
     };
     let kit = crate::ui::shell::kit(scheme, dark);
-    let Some(at) = s
+    let exists = s
         .doc
         .song
         .as_ref()
         .and_then(|song| song.lines.get(context.line))
         .and_then(|line| line.chords.get(context.index))
-        .map(|chord| chord.at)
-    else {
+        .is_some();
+    if !exists {
         return;
-    };
+    }
     let line = context.line;
     let index = context.index;
     let trigger = el()
@@ -429,7 +415,8 @@ fn context_menu(s: &AppState, scheme: usize, dark: bool, layer: &mut Vec<El>) {
                 .danger(true)
                 .on_select_tx(move |s: &mut AppState, tx| {
                     s.chords.context = None;
-                    if super::clear_chord(s, line, at) {
+                    // Clear the right-clicked chip by index (#83), not the first at its offset.
+                    if super::clear_chord_at_index(s, line, index) {
                         crate::ui::save::mark_dirty(s, tx);
                     }
                 }),

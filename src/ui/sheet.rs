@@ -684,8 +684,8 @@ fn fresh_line(text: &str) -> Line {
 /// and moving the chords at or after it onto the tail, rebased into the tail's lyrics.
 ///
 /// The caret is the head's length in *lyrics* bytes: the display-only anchor counts for the
-/// editor but never for a chord offset. Both halves are re-normalised, so the one-chord-per-
-/// character rule (and its last-wins tie-break) holds across the move.
+/// editor but never for a chord offset. Both halves are re-normalised, so distinct chords
+/// sharing one offset survive the move in order (#83); only exact duplicates dedupe.
 fn split_line(line: &Line, head: &str, tail: &str) -> (Line, Line) {
     let caret = head.len().saturating_sub(anchor_width(head, 0));
     let mut first = line.clone();
@@ -2212,6 +2212,15 @@ mod tests {
         song
     }
 
+    /// Three distinct chords sharing offset 0 on the first line (#83).
+    fn three_chords_at_zero_song() -> Song {
+        let mut song = fixtures::empty_song();
+        song.lines[0].lyrics = "alpha beta".to_string();
+        song.lines[0].chords = vec![Chord::new(0, "C"), Chord::new(0, "G"), Chord::new(0, "Am")];
+        song.lines.push(Line::new("omega"));
+        song
+    }
+
     #[test]
     fn copy_then_paste_carries_chords() {
         let root = TempRoot::new("sheet-clip-copy-paste");
@@ -2829,6 +2838,115 @@ mod tests {
         assert_eq!(
             song.lines[1].chords,
             vec![Chord::new(0, "D"), Chord::new(6, "A")]
+        );
+    }
+
+    // --- #83: multiple distinct chords at one offset ---------------------------
+
+    #[test]
+    fn whole_line_replacement_with_empty_text_preserves_three_chords_at_zero() {
+        // The #83 repro: empty a chorded line's lyrics through the #80 whole-line
+        // replacement. Every offset clamps to 0, and all three distinct chords survive
+        // in their original order instead of collapsing to the last one.
+        let mut song = three_chords_at_zero_song();
+        let (old, _) = build_text(&song);
+        apply_text(&mut song, &old, "\nomega");
+
+        assert_eq!(song.lines.len(), 2);
+        assert_eq!(song.lines[0].lyrics, "");
+        assert_eq!(
+            song.lines[0].chords,
+            vec![Chord::new(0, "C"), Chord::new(0, "G"), Chord::new(0, "Am")],
+            "all three distinct chords clamp to offset 0 and survive"
+        );
+        assert_eq!(song.lines[1].lyrics, "omega");
+        assert!(song.lines[1].chords.is_empty());
+    }
+
+    #[test]
+    fn three_chords_at_one_offset_survive_save_and_load_as_schema_v2() {
+        let root = TempRoot::new("sheet-83-save-load");
+        let store = songs_root(&root);
+        let song = three_chords_at_zero_song();
+        let id = song.id;
+        ok(store.create(&song));
+
+        let mut rt = headless(&root, None);
+        load_and_wait(&mut rt, id);
+        let (schema, loaded_chords) = {
+            let loaded = rt.state.doc.song.as_ref().expect("open");
+            (loaded.schema, loaded.lines[0].chords.clone())
+        };
+        assert_eq!(schema, 2, "the schema stays v2");
+        assert_eq!(
+            loaded_chords,
+            vec![Chord::new(0, "C"), Chord::new(0, "G"), Chord::new(0, "Am")],
+            "loading preserves the same-offset cluster"
+        );
+
+        // A clean loaded document is not dirty, so flush alone writes nothing: use the
+        // blocking lifecycle flush, which always writes the open song.
+        let handle = match rt.state.handle.clone() {
+            Some(handle) => handle,
+            None => panic!("the headless app has a handle"),
+        };
+        handle.update(|s, _tx| save::flush_blocking(s));
+        rt.frame(0.0);
+        assert_eq!(rt.state.doc.writes, 1, "the blocking flush wrote once");
+        let saved = read_song(&store, id);
+        assert_eq!(saved.lines[0].chords, loaded_chords);
+
+        // The on-disk shape is still plain `chords: [{at, name}, …]` under schema 2.
+        let path = store.song_file(id);
+        let raw = std::fs::read_to_string(&path).expect("the saved song is readable");
+        assert!(raw.contains("\"schema\":2"), "schema v2 on disk: {raw}");
+        assert_eq!(
+            raw.matches("\"at\":0").count(),
+            3,
+            "three chord entries at offset 0 on disk: {raw}"
+        );
+    }
+
+    #[test]
+    fn copy_then_paste_carries_three_chords_at_one_offset() {
+        let root = TempRoot::new("sheet-clip-83-cluster");
+        let (mut rt, board) = clipboard_rt(&root, three_chords_at_zero_song());
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+
+        caret_at(&mut rt, starts[0]);
+        select(&mut rt, starts[0], starts[0] + "alpha beta".len());
+        cmd(&mut rt, 'c');
+
+        assert_eq!(board_text(&board), "alpha beta");
+        assert_eq!(
+            rt.state.doc.clipboard,
+            Some(LyricClipboard {
+                text: "alpha beta".to_string(),
+                lines: vec![vec![
+                    Chord::new(0, "C"),
+                    Chord::new(0, "G"),
+                    Chord::new(0, "Am")
+                ]],
+            }),
+            "the shadow carries all three same-offset chords"
+        );
+
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+        caret_at(&mut rt, starts[1]);
+        paste_now(&mut rt);
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines.len(), 2);
+        assert_eq!(
+            song.lines[0].chords,
+            vec![Chord::new(0, "C"), Chord::new(0, "G"), Chord::new(0, "Am")],
+            "the source line is untouched by the copy"
+        );
+        assert_eq!(song.lines[1].lyrics, "alpha betaomega");
+        assert_eq!(
+            song.lines[1].chords,
+            vec![Chord::new(0, "C"), Chord::new(0, "G"), Chord::new(0, "Am")],
+            "the paste reattaches all three chords at offset 0"
         );
     }
 

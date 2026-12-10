@@ -346,24 +346,52 @@ fn export_ignores_chord_names() {
 // --- chord normalization ----------------------------------------------------
 
 #[test]
-fn normalize_chords_trims_clamps_sorts_and_dedupes_last_wins() {
+fn normalize_chords_trims_clamps_sorts_and_preserves_distinct_at_one_offset() {
     let mut line = Line {
         lyrics: "Hello".to_string(),
         chords: chords(&[(99, " G "), (0, "Am"), (1, "C"), (1, "D"), (2, "   ")]),
         ..Line::default()
     };
     normalize_chords(&mut line);
+    // `C` and `D` are distinct chords at offset 1: both survive (#83), in input order.
     assert_eq!(
         line.chords.iter().map(|c| c.at).collect::<Vec<_>>(),
-        [0, 1, 5]
+        [0, 1, 1, 5]
     );
     assert_eq!(
         line.chords
             .iter()
             .map(|c| c.name.as_str())
             .collect::<Vec<_>>(),
-        ["Am", "D", "G"]
+        ["Am", "C", "D", "G"]
     );
+}
+
+#[test]
+fn normalize_chords_preserves_three_chords_at_zero_in_insertion_order() {
+    let mut line = Line {
+        lyrics: "abc".to_string(),
+        chords: chords(&[(2, "D"), (0, "Am"), (0, "C"), (2, "E"), (0, "G")]),
+        ..Line::default()
+    };
+    normalize_chords(&mut line);
+    // Stable sort by offset: each offset group keeps its original relative order.
+    assert_eq!(
+        line.chords,
+        chords(&[(0, "Am"), (0, "C"), (0, "G"), (2, "D"), (2, "E")])
+    );
+}
+
+#[test]
+fn normalize_chords_dedupes_only_exact_duplicates_case_insensitively() {
+    let mut line = Line {
+        lyrics: "abc".to_string(),
+        chords: chords(&[(0, "C"), (0, "c"), (0, " C "), (1, "C"), (0, "G")]),
+        ..Line::default()
+    };
+    normalize_chords(&mut line);
+    // The first `C` at 0 wins over `c` / ` C `; the same name at a different offset is kept.
+    assert_eq!(line.chords, chords(&[(0, "C"), (0, "G"), (1, "C")]));
 }
 
 #[test]
@@ -597,7 +625,37 @@ fn rebase_is_idempotent() {
 }
 
 #[test]
-fn rebase_property_offsets_stay_sorted_clamped_and_unique() {
+fn rebase_preserves_three_distinct_chords_at_zero() {
+    let marks = chords(&[(0, "C"), (0, "G"), (0, "Am")]);
+    assert_eq!(rebase_chords("abc", "abc", &marks), marks);
+    // An insertion before the cluster shifts all three together.
+    assert_eq!(
+        rebase_chords("abcde", "abXcde", &chords(&[(4, "C"), (4, "G"), (4, "Am")])),
+        chords(&[(5, "C"), (5, "G"), (5, "Am")])
+    );
+    // Typing exactly at the cluster keeps all three anchored there.
+    assert_eq!(
+        rebase_chords("abcd", "abXcd", &chords(&[(2, "C"), (2, "G"), (2, "Am")])),
+        chords(&[(2, "C"), (2, "G"), (2, "Am")])
+    );
+}
+
+#[test]
+fn rebase_is_stable_and_dedupes_only_exact_duplicates() {
+    let rebased = rebase_chords(
+        "abc",
+        "abc",
+        &chords(&[(2, "D"), (0, "C"), (0, "c"), (0, "G"), (2, "Em")]),
+    );
+    assert_eq!(
+        rebased,
+        chords(&[(0, "C"), (0, "G"), (2, "D"), (2, "Em")]),
+        "stable sort keeps insertion order within an offset; `c` is an exact duplicate of `C`"
+    );
+}
+
+#[test]
+fn rebase_property_offsets_stay_sorted_clamped_and_only_exact_duplicates_dedupe() {
     const ALPHABET: [&str; 8] = ["a", "b", "c", " ", "é", "👋", "\u{301}", "x"];
     let mut state = 0x5eed_1234_abcd_0001u64;
     let mut rand = |bound: usize| -> usize {
@@ -647,7 +705,10 @@ fn rebase_property_offsets_stay_sorted_clamped_and_unique() {
                 chord.at
             );
             if let Some(previous) = previous {
-                assert!(chord.at > previous, "offsets are sorted and unique");
+                assert!(
+                    chord.at >= previous,
+                    "offsets are sorted; distinct names may share one offset (#83)"
+                );
             }
             previous = Some(chord.at);
             assert!(!chord.name.is_empty());
