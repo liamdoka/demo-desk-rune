@@ -1,8 +1,10 @@
 //! Chord anchors: normalization, the text-edit rebase, and the one-time UTF-16 → UTF-8
 //! conversion used by the SwiftData migration.
 //!
-//! A chord normally decorates one character. The plain rebase drops chords whose characters are
-//! genuinely deleted; the sheet layer adds two survival rules (#80): replacing a line's entire
+//! A chord normally decorates one character. The plain rebase drops chords inside replaced text,
+//! but a deletion with no replacement text clamps them to the deletion point instead of dropping
+//! them, so clearing a line char by char keeps its chords bunched at the front of the empty line;
+//! the sheet layer adds two survival rules (#80): replacing a line's entire
 //! lyrics keeps that line's chord names clamped to the new text, and a deliberate two-line join
 //! shifts the lower line's chords onto the merged line. The migration source stores chord offsets as a
 //! UTF-16 code unit because TextKit ranges are UTF-16; Rust stores a UTF-8 byte offset. Every
@@ -90,8 +92,11 @@ pub fn common_suffix_bytes(a: &str, b: &str, prefix: usize) -> usize {
 /// The edit is the minimal byte-level prefix/suffix diff of the two texts:
 ///
 /// - chords entirely before the change are unchanged,
-/// - chords inside the replaced span are dropped (deleting the chorded character deletes the
-///   chord),
+/// - chords inside a replaced span (deleted text that other text takes the place of) are
+///   dropped,
+/// - chords inside a pure deletion — no replacement text in the span — clamp to the deletion
+///   point instead of dropping, so backspacing or forward-deleting a line empty leaves its
+///   chords bunched at offset 0 rather than destroying them one character at a time,
 /// - chords after the change shift by the byte delta,
 /// - a chord sitting exactly on a pure insertion point stays at that offset, so typing at the
 ///   chord's character keeps the chord there,
@@ -105,6 +110,7 @@ pub fn rebase_chords(prev: &str, next: &str, chords: &[Chord]) -> Vec<Chord> {
     let prefix = common_prefix_bytes(prev, next);
     let suffix = common_suffix_bytes(prev, next, prefix);
     let prev_end = prev.len() - suffix;
+    let next_end = next.len() - suffix;
     let delta = next.len() as i64 - prev.len() as i64;
 
     let mut rebased: Vec<Chord> = Vec::with_capacity(chords.len());
@@ -116,7 +122,14 @@ pub fn rebase_chords(prev: &str, next: &str, chords: &[Chord]) -> Vec<Chord> {
             // Pure insertion exactly at the chord: the typed text inherits the anchor.
             at
         } else if at < prev_end {
-            continue;
+            if next_end == prefix {
+                // Pure deletion: nothing replaces the span, so its chords slide to the
+                // deletion point (and bunch there) instead of dying with their characters.
+                // Clearing a line char by char therefore keeps every chord at offset 0.
+                prefix
+            } else {
+                continue;
+            }
         } else {
             (at as i64 + delta).clamp(0, next.len() as i64) as usize
         };

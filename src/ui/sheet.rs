@@ -517,7 +517,7 @@ fn common_prefix(old: &[&str], next: &[&str]) -> usize {
 }
 
 /// Whether `text` replaces the whole of `previous` within one line: no common prefix
-/// and no common suffix at all, so the ordinary rebase would drop every chord on the
+/// and no common suffix at all, so a replacement rebase would drop every chord on the
 /// line. A full-line replace keeps the chord names instead (#80); any shared edge
 /// keeps the partial-edit semantics.
 fn is_whole_line_replacement(previous: &str, text: &str) -> bool {
@@ -2554,10 +2554,12 @@ mod tests {
 
     #[test]
     fn paste_is_one_undo_step_for_text_plus_chords() {
-        // The paste is a single `TextEdit::paste`, so one Cmd+Z reverts the pasted text; the
-        // model rebase that follows drops the pasted chords inside the undone span. (Chords the
-        // paste overwrote by replacing a selection are not resurrected — the same lossy rebase
-        // plain typing has always had; this test covers the collapsed-caret insertion.)
+        // The paste is a single `TextEdit::paste`, so one Cmd+Z reverts the pasted text. The
+        // model rebase that follows is a pure deletion, which now clamps rather than drops:
+        // the pasted chords stay bunched at the paste point instead of reverting with the
+        // text. (Chords the paste overwrote by replacing a selection are not resurrected —
+        // the same lossy rebase plain typing has always had; this test covers the
+        // collapsed-caret insertion.)
         let root = TempRoot::new("sheet-clip-undo");
         let (mut rt, _board) = clipboard_rt(&root, two_chord_song());
         let starts = paragraph_starts(&rt.state.doc.edit.text);
@@ -2584,9 +2586,10 @@ mod tests {
         let song = rt.state.doc.song.as_ref().expect("open");
         assert_eq!(song.lines.len(), 3);
         assert_eq!(song.lines[2].lyrics, "omega");
-        assert!(
-            song.lines[2].chords.is_empty(),
-            "the same undo drops the pasted chords: {:?}",
+        assert_eq!(
+            song.lines[2].chords,
+            vec![Chord::new(0, "C"), Chord::new(0, "G")],
+            "the pure-deletion rebase bunches the pasted chords at the undo point: {:?}",
             song.lines[2].chords
         );
         assert_eq!(
@@ -2691,6 +2694,62 @@ mod tests {
             song.lines[0].chords,
             vec![Chord::new(0, "C"), Chord::new(1, "G")],
             "whole-line replacement keeps the chord names, clamped to the new length"
+        );
+    }
+
+    #[test]
+    fn backspacing_a_line_empty_keeps_its_chords_bunched_at_zero() {
+        // Clearing a line char by char (Backspace held at its end) is a sequence of pure
+        // deletions: each chord slides to the deletion point instead of dying with its
+        // character, so the emptied line keeps every chord bunched at offset 0.
+        let root = TempRoot::new("sheet-clear-line-backspace");
+        let mut rt = headless(&root, Some(two_chord_song()));
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+
+        caret_at(&mut rt, starts[0] + "alpha beta".len());
+        for _ in 0.."alpha beta".len() {
+            press(&mut rt, Key::Backspace, Mods::default());
+        }
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines[0].lyrics, "");
+        assert_eq!(
+            song.lines[0].chords,
+            vec![Chord::new(0, "C"), Chord::new(0, "G")],
+            "backspacing the line empty keeps its chords, bunched at the front"
+        );
+        assert_eq!(
+            song.lines[1].chords,
+            vec![Chord::new(0, "D"), Chord::new(6, "A")]
+        );
+        assert!(
+            rt.find("chord-pill-0-1").is_some(),
+            "the bunched chords still paint on the empty line"
+        );
+    }
+
+    #[test]
+    fn forward_deleting_a_line_empty_keeps_its_chords_bunched_at_zero() {
+        // The mirror gesture: Delete (forward) held at the line's start.
+        let root = TempRoot::new("sheet-clear-line-delete");
+        let mut rt = headless(&root, Some(two_chord_song()));
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+
+        caret_at(&mut rt, starts[1]);
+        for _ in 0.."gamma delta".len() {
+            press(&mut rt, Key::Delete, Mods::default());
+        }
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines[1].lyrics, "");
+        assert_eq!(
+            song.lines[1].chords,
+            vec![Chord::new(0, "D"), Chord::new(0, "A")],
+            "forward-deleting the line empty keeps its chords, bunched at the front"
+        );
+        assert_eq!(
+            song.lines[0].chords,
+            vec![Chord::new(0, "C"), Chord::new(6, "G")]
         );
     }
 
