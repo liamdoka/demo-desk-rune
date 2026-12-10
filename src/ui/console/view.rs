@@ -5,7 +5,7 @@
 //! `Copy` values), never indices. Audio work — capture, peaks, decode, device enumeration — stays
 //! behind the audio module; this file binds `Live` handles and draws `Shape`s.
 
-use rune::{El, Icon, Phase, Shape, TextStyle, Tx, canvas_with_live, col, el, icon, row, text};
+use rune::{El, Icon, Phase, Shape, Tx, canvas_with_live, col, el, icon, row, text};
 use rune_kit::glyphs;
 use rune_kit::{
     Button, ButtonSkin, ButtonVariant, Callout, ControlSize, IconButton, IconButtonVariant, Kit,
@@ -48,19 +48,6 @@ pub(super) static TRASH: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M2.8 4.2H13.2M6.2 4.2V2.6H9.8V4.2M4 4.2L4.7 13.4H11.3L12 4.2M6.5 6.4V11.4M9.5 6.4V11.4" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
-
-/// Review's take name (16 pt semibold) and the tiny MAIN/EDIT flags (6.5 pt tracked).
-pub(super) const REVIEW_NAME: TextStyle = TextStyle::new(16.0, 600.0).lh(20.0);
-pub(super) const FLAG: TextStyle = TextStyle::new(6.5, 700.0).lh(8.0).tracking(0.8);
-pub(super) const TRIM_READOUT: TextStyle = mono(9.0, 400.0);
-pub(super) const ELAPSED: TextStyle = mono(34.0, 300.0);
-pub(super) const CAPTION: TextStyle = mono(9.0, 400.0);
-
-const fn mono(size: f32, weight: f32) -> TextStyle {
-    TextStyle::new(size, weight)
-        .lh(size * 1.35)
-        .family(rune::tok::Family::SystemMono)
-}
 
 mod input;
 mod metronome;
@@ -128,7 +115,7 @@ pub fn view(s: &AppState, k: &Kit) -> El {
         pane = pane.child(
             text(note.clone())
                 .key("metronome-error")
-                .font(type_::META)
+                .font(type_::meta(k))
                 .color(k.c.danger.fg)
                 .wrap(),
         );
@@ -179,11 +166,11 @@ fn shows_strip(s: &AppState, pinned_id: Option<crate::domain::TakeId>) -> bool {
 }
 
 fn header(k: &Kit) -> El {
-    row().key("console-header").w_full().center_y().child(
-        text("Takes")
-            .font(TextStyle::new(25.0, 680.0).lh(32.0))
-            .color(k.c.text_base),
-    )
+    row()
+        .key("console-header")
+        .w_full()
+        .center_y()
+        .child(text("Takes").font(type_::display(k)).color(k.c.text_base))
 }
 
 fn input_chip(s: &AppState, k: &Kit) -> El {
@@ -241,7 +228,7 @@ fn busy(s: &AppState, k: &Kit) -> El {
                     } else {
                         "Starting…"
                     })
-                    .font(type_::META)
+                    .font(type_::meta(k))
                     .color(k.c.text_muted),
                 ),
         )
@@ -308,7 +295,7 @@ pub(super) fn record_key(s: &AppState, k: &Kit) -> El {
         key = key.child(el().size(8.0, 8.0).radius(4.0).fill(ink).a11y_hidden());
     }
     key = key
-        .child(text(label).font(type_::TITLE).color(ink).a11y_hidden())
+        .child(text(label).font(type_::title(k)).color(ink).a11y_hidden())
         .child(el().grow(1.0).a11y_hidden());
     if !busy {
         // ⌘R as two physical caps in the button's own ink: near-black on Record take,
@@ -360,7 +347,7 @@ pub(super) fn live_label(k: &Kit, label: &str) -> El {
         )
         .child(
             text(label.to_owned())
-                .font(TextStyle::new(11.0, 700.0).lh(14.0).tracking(0.8))
+                .font(type_::tracked_label(k))
                 .color(theme::record_red(k.dark)),
         )
 }
@@ -444,7 +431,7 @@ fn recording_sheet(s: &AppState, k: &Kit) -> El {
                         .center_y()
                         .child(
                             text(clock(elapsed))
-                                .font(ELAPSED)
+                                .font(type_::elapsed(k))
                                 .color(k.c.text_base)
                                 .live_text(&s.console.elapsed_text),
                         )
@@ -632,14 +619,14 @@ fn transport(s: &AppState, k: &Kit) -> El {
         .child(
             text(clock(elapsed))
                 .key("strip-elapsed")
-                .font(type_::MONO_CAPTION)
+                .font(type_::mono_caption(k))
                 .color(k.c.text_muted)
                 .live_text(&s.console.elapsed_text),
         )
         .child(
             text(format!("/ {}", clock(duration)))
                 .key("strip-duration")
-                .font(type_::MONO_CAPTION)
+                .font(type_::mono_caption(k))
                 .color(k.c.text_faint),
         );
 
@@ -647,7 +634,7 @@ fn transport(s: &AppState, k: &Kit) -> El {
         Some(message) => body.child(
             text(message)
                 .key("strip-failure")
-                .font(type_::META)
+                .font(type_::meta(k))
                 .color(k.c.danger.fg)
                 .grow(1.0)
                 .min_w(0.0)

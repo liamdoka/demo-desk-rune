@@ -252,7 +252,7 @@ impl Overlays {
     pub fn confirm(&self, k: &Kit, layer: &mut Vec<El>, key: OverlayKey) {
         let body = col().key(format!("{}-body", key.key())).gap(6.0).child(
             text(key.message())
-                .font(k.ty.ui)
+                .font(theme::type_::label(k))
                 .color(k.c.text_muted)
                 .wrap()
                 .w_full(),

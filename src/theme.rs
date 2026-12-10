@@ -41,7 +41,7 @@ pub mod metrics {
     pub const PARA_GAP_SECTION: f32 = 28.0;
     /// The text container's inset: `(horizontal, vertical)`.
     pub const TEXT_INSET: (f32, f32) = (36.0, 44.0);
-    /// Chip height; the mono chip type is [`super::type_::MONO_CHIP`].
+    /// Chip height; the mono chip type is [`super::chord_style`].
     pub const CHIP_H: f32 = 16.0;
     pub const CHIP_RADIUS: f32 = 3.0;
     /// Horizontal padding inside a chip.
@@ -68,27 +68,120 @@ pub mod metrics {
 }
 
 /// Typography for the workspace and Settings.
+///
+/// Every token is a `fn(&Kit) -> TextStyle` accessor, not a const: the shell kit carries the
+/// user's Text Size scale (see [`crate::ui::shell::kit_scaled`]), and views derive their type
+/// from it, so the lyrics-size pref scales the window chrome with the sheet — the same semantic-
+/// token model as iOS Dynamic Type / Android `sp`, with per-token caps where layout is fixed.
+/// The two size-forced exceptions stay plain consts and never scale: [`MICRO`] (MAIN/EDIT pills)
+/// and [`KEYCAP`] (fixed-height caps).
+///
+/// Chrome mono is `Family::SystemMono` (below, via [`mono`]); the lyric sheet's monospace
+/// setting keeps `Family::Mono` (see [`super::body_style`]) — a content-font choice, not chrome.
+///
+/// Bases are the scale-1.0 values; the accessors scale size, line height and tracking by the
+/// kit's factor (clamped to the app's 0.8–1.3 grid at the cache). Line heights run ≈1.3× size —
+/// deliberately tighter than `rune_kit`'s ≈1.5×`Type` lh, whose component metrics assume the
+/// looser rhythm; never mix the two in one hand-built row.
 pub mod type_ {
     pub use rune::tok::{Family, TextStyle};
 
-    /// Section titles, toolbar principal title: 13 semibold.
-    pub const TITLE: TextStyle = TextStyle::new(13.0, 600.0).lh(18.0);
+    use super::Kit;
+
+    /// The kit's text-scale factor applied to a base style (size, lh, tracking alike).
+    fn scaled(base: TextStyle, k: &Kit) -> TextStyle {
+        scaled_by(base, k.text_scale())
+    }
+
+    /// Like [`scaled`], but the factor never exceeds `cap` (display sizes with fixed containers).
+    fn capped(base: TextStyle, k: &Kit, cap: f32) -> TextStyle {
+        scaled_by(base, k.text_scale().min(cap))
+    }
+
+    fn scaled_by(base: TextStyle, factor: f32) -> TextStyle {
+        TextStyle {
+            size: base.size * factor,
+            line_height: base.line_height * factor,
+            tracking: base.tracking * factor,
+            ..base
+        }
+    }
+
+    /// Hero display (the Takes header, the pinned take): 25 bold, scale capped at 1.15× because
+    /// its containers are height-fixed.
+    pub fn display(k: &Kit) -> TextStyle {
+        capped(TextStyle::new(25.0, 700.0).lh(30.0), k, 1.15)
+    }
+
     /// A screen's own title (Settings): 20 semibold.
-    pub const HEADING: TextStyle = TextStyle::new(20.0, 600.0).lh(26.0);
-    /// A settings row's title: 13 medium.
-    pub const ROW_TITLE: TextStyle = TextStyle::new(13.0, 500.0).lh(18.0);
+    pub fn heading(k: &Kit) -> TextStyle {
+        scaled(TextStyle::new(20.0, 600.0).lh(26.0), k)
+    }
+
+    /// A pane's focal title (the review take name): 16 semibold.
+    pub fn title_lg(k: &Kit) -> TextStyle {
+        scaled(TextStyle::new(16.0, 600.0).lh(20.0), k)
+    }
+
+    /// Section titles, toolbar principal title: 13 semibold.
+    pub fn title(k: &Kit) -> TextStyle {
+        scaled(TextStyle::new(13.0, 600.0).lh(18.0), k)
+    }
+
+    /// Row titles at medium weight (Settings rows, song rows, take names): 13 medium.
+    pub fn row_title(k: &Kit) -> TextStyle {
+        scaled(TextStyle::new(13.0, 500.0).lh(18.0), k)
+    }
+
     /// Form labels and control text: 12.
-    pub const LABEL: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0);
-    /// The sidebar's tracked uppercase header: 9 semibold, tracking 1.2.
-    pub const SECTION: TextStyle = TextStyle::new(9.0, 600.0).lh(11.0).tracking(1.2);
-    /// Secondary metadata (counts, durations): 9.5.
-    pub const META: TextStyle = TextStyle::new(9.5, 400.0).lh(13.0);
-    /// A take's name in the console list: 12 medium.
-    pub const TAKE_NAME: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0);
-    /// Timecodes and hairline captions: 10 mono.
-    pub const MONO_CAPTION: TextStyle = mono(10.0, 400.0);
-    /// Chord chips: 10 mono bold.
-    pub const MONO_CHIP: TextStyle = mono(10.0, 700.0);
+    pub fn label(k: &Kit) -> TextStyle {
+        scaled(TextStyle::new(12.0, 400.0).lh(16.0), k)
+    }
+
+    /// Small body copy (the notes editor, choice cells): 11 on a 15 line.
+    pub fn caption(k: &Kit) -> TextStyle {
+        scaled(TextStyle::new(11.0, 400.0).lh(15.0), k)
+    }
+
+    /// The record button's tracked label: 11 bold, tracking 0.8.
+    pub fn tracked_label(k: &Kit) -> TextStyle {
+        scaled(TextStyle::new(11.0, 700.0).lh(14.0).tracking(0.8), k)
+    }
+
+    /// Secondary metadata (counts, durations): 9.5. Fractional on purpose — one step above
+    /// [`section`], and it is the corpus's densest style.
+    pub fn meta(k: &Kit) -> TextStyle {
+        scaled(TextStyle::new(9.5, 400.0).lh(13.0), k)
+    }
+
+    /// The tracked uppercase header: 9 semibold, tracking 1.2.
+    pub fn section(k: &Kit) -> TextStyle {
+        scaled(TextStyle::new(9.0, 600.0).lh(11.0).tracking(1.2), k)
+    }
+
+    /// Timecodes, trim readouts and hairline captions: 10 mono.
+    pub fn mono_caption(k: &Kit) -> TextStyle {
+        scaled(mono(10.0, 400.0), k)
+    }
+
+    /// Mono field text (the BPM input): 12 mono.
+    pub fn mono_body(k: &Kit) -> TextStyle {
+        scaled(mono(12.0, 400.0), k)
+    }
+
+    /// The recording timer: 34 light mono, scale capped at 1.15× (its sheet region is fixed).
+    pub fn elapsed(k: &Kit) -> TextStyle {
+        capped(mono(34.0, 300.0), k, 1.15)
+    }
+
+    /// MAIN/EDIT flags in take pills: 6.5 bold, tracking 0.8. **Exempt from text scaling** —
+    /// the pills are height-fixed in the take rows; the same tracking/size ratio as [`section`]
+    /// keeps the family consistent.
+    pub const MICRO: TextStyle = TextStyle::new(6.5, 700.0).lh(8.0).tracking(0.8);
+
+    /// Keycap glyphs: 11 medium. **Exempt from text scaling** — caps are a fixed 20pt (see
+    /// `ui::keycap`), so the glyph size is bound to the cap, not the pref.
+    pub const KEYCAP: TextStyle = TextStyle::new(11.0, 500.0).lh(15.0);
 
     /// A mono style at `size`/`weight`, line height 1.4 × size.
     pub const fn mono(size: f32, weight: f32) -> TextStyle {
@@ -445,7 +538,7 @@ mod tests {
         let base = chord_style(1.0);
         assert_eq!(base.size, 10.0);
         assert_eq!(base.weight, 700.0);
-        assert_eq!(base.family, type_::MONO_CHIP.family);
+        assert_eq!(base.family, type_::Family::SystemMono);
 
         let max = chord_style(1.3);
         assert!(
@@ -487,6 +580,26 @@ mod tests {
         }
         assert_eq!(snap_text_scale(4.0), TEXT_SCALE_MAX);
         assert_eq!(snap_text_scale(f32::NAN), 1.0);
+    }
+
+    #[test]
+    fn type_tokens_follow_the_kit_scale_with_display_caps() {
+        let base = kit(crate::schemes::DEFAULT, true);
+        let big = with_text_scale(base, 1.3);
+        // Ordinary tokens scale fully (size, line height and tracking alike).
+        assert!((type_::label(&big).size - 15.6).abs() < 0.01);
+        assert!((type_::label(&big).line_height - 20.8).abs() < 0.01);
+        assert!((type_::section(&big).tracking - 1.56).abs() < 0.01);
+        assert!((type_::meta(&big).size - 12.35).abs() < 0.01);
+        // Display tokens stop at the 1.15× cap; their containers are height-fixed.
+        assert!((type_::display(&big).size - 28.75).abs() < 0.01);
+        assert!((type_::elapsed(&big).size - 39.1).abs() < 0.01);
+        // At scale 1.0 the accessors return the base values exactly.
+        assert_eq!(type_::label(base).size, 12.0);
+        assert_eq!(type_::display(base).size, 25.0);
+        // The exempt consts never move.
+        assert_eq!(type_::MICRO.size, 6.5);
+        assert_eq!(type_::KEYCAP.size, 11.0);
     }
 
     #[test]

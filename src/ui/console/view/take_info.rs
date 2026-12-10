@@ -18,8 +18,6 @@ use super::super::{
     close_take_info, save_take_info, select_take_info_section, take_info_section_title,
     toggle_take_info_section,
 };
-use super::FLAG;
-
 const SECTION_MENU: &str = "take-info-section-menu";
 
 pub(super) fn overlay(s: &AppState, k: &Kit, layer: &mut Vec<El>) {
@@ -74,7 +72,7 @@ fn body(s: &AppState, k: &Kit, take: crate::domain::TakeId) -> El {
         tags_preview = tags_preview.child(
             text(format!("#{tag}"))
                 .key(format!("take-info-tag-{tag}"))
-                .font(FLAG)
+                .font(type_::MICRO)
                 .color(k.c.text_accent),
         );
     }
@@ -83,11 +81,15 @@ fn body(s: &AppState, k: &Kit, take: crate::domain::TakeId) -> El {
         .key("take-info-body")
         .w_full()
         .gap(space::S2)
-        .child(text("SECTION").font(type_::SECTION).color(k.c.text_faint))
+        .child(
+            text("SECTION")
+                .font(type_::section(k))
+                .color(k.c.text_faint),
+        )
         .child(section_trigger(s, k))
         .child(
             text("TAGS")
-                .font(type_::SECTION)
+                .font(type_::section(k))
                 .color(k.c.text_faint)
                 .mt(space::S1),
         )
@@ -100,7 +102,7 @@ fn body(s: &AppState, k: &Kit, take: crate::domain::TakeId) -> El {
                 .px(8.0)
                 .center_y()
                 .child(
-                    text_input(&info.tags, type_::LABEL)
+                    text_input(&info.tags, type_::label(k))
                         .key("take-info-tags")
                         .w_full()
                         .single_line()
@@ -121,7 +123,7 @@ fn body(s: &AppState, k: &Kit, take: crate::domain::TakeId) -> El {
         .child(
             text("Separate tags with spaces or commas. The # is optional.")
                 .key("take-info-tags-help")
-                .font(type_::META)
+                .font(type_::meta(k))
                 .color(k.c.text_faint)
                 .wrap(),
         )
@@ -176,7 +178,7 @@ fn section_trigger(s: &AppState, k: &Kit) -> El {
         .label(format!("Section: {title}"))
         .child(
             text(title)
-                .font(type_::LABEL)
+                .font(type_::label(k))
                 .color(k.c.text_base)
                 .min_w(0.0)
                 .shrink()

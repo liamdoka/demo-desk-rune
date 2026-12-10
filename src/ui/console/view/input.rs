@@ -35,7 +35,7 @@ pub(super) fn input_body(s: &AppState, k: &Kit) -> El {
         .key("input-mix-body")
         .w_full()
         .gap(space::S2)
-        .child(text("INPUT").font(type_::SECTION).color(k.c.text_faint))
+        .child(text("INPUT").font(type_::section(k)).color(k.c.text_faint))
         .child(device_row(
             k,
             None,
@@ -53,7 +53,7 @@ pub(super) fn input_body(s: &AppState, k: &Kit) -> El {
     body = body
         .child(
             text("CHANNELS")
-                .font(type_::SECTION)
+                .font(type_::section(k))
                 .color(k.c.text_faint)
                 .mt(space::S1),
         )
@@ -68,7 +68,7 @@ pub(super) fn input_body(s: &AppState, k: &Kit) -> El {
         body = body.child(
             text(note)
                 .key("channel-mode-note")
-                .font(type_::META)
+                .font(type_::meta(k))
                 .color(if refused {
                     k.c.danger.fg
                 } else {
@@ -79,7 +79,7 @@ pub(super) fn input_body(s: &AppState, k: &Kit) -> El {
     }
     body = body.child(
         text("Channel mode applies to the next take.")
-            .font(type_::META)
+            .font(type_::meta(k))
             .color(k.c.text_faint),
     );
     body
@@ -109,7 +109,7 @@ fn device_row(k: &Kit, id: Option<String>, name: &str, selected: bool) -> El {
         .on_press(move |s: &mut AppState| set_device(s, id.clone()))
         .child(
             text(name.to_string())
-                .font(type_::LABEL)
+                .font(type_::label(k))
                 .color(k.c.text_base)
                 .truncate(),
         )

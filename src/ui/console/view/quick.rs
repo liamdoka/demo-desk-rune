@@ -31,11 +31,15 @@ pub(super) fn destination(s: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
         .center_y()
         .radius(k.radius.md)
         .label(format!("Record into {title}"))
-        .child(text("Record into").font(type_::META).color(k.c.text_muted))
+        .child(
+            text("Record into")
+                .font(type_::meta(k))
+                .color(k.c.text_muted),
+        )
         .child(el().grow(1.0).a11y_hidden())
         .child(
             text(title)
-                .font(type_::TITLE)
+                .font(type_::title(k))
                 .color(k.c.text_base)
                 .min_w(0.0)
                 .shrink()
@@ -121,7 +125,7 @@ pub(super) fn pinned_card(
         .store()
         .is_some_and(|store| Playback::missing(&store.take_path(song.id, &take.file)));
     let time = text(clock(elapsed))
-        .font(type_::MONO_CAPTION)
+        .font(type_::mono_caption(k))
         .color(k.c.text_muted);
     let time = if loaded {
         time.live_text(&s.console.elapsed_text)
@@ -149,7 +153,7 @@ pub(super) fn pinned_card(
                 .child(time)
                 .child(
                     text(format!("/ {}", clock(duration)))
-                        .font(type_::MONO_CAPTION)
+                        .font(type_::mono_caption(k))
                         .color(k.c.text_muted),
                 ),
         )
@@ -231,7 +235,7 @@ fn waveform(
         };
         col()
             .justify_center()
-            .child(text(hint).font(type_::META).color(k.c.text_muted))
+            .child(text(hint).font(type_::meta(k)).color(k.c.text_muted))
     }
     .key("pinned-take-waveform")
     .w_full()

@@ -21,7 +21,7 @@ use super::super::{
     TrimHandle, change_trim, delete_take, finish_fresh_review, locate_take, pause_review,
     play_review, revert_review, save_review_version, stop_review, try_again_recording,
 };
-use super::{REVIEW_NAME, TRASH, TRIM_READOUT, live_label, section_tag_for};
+use super::{TRASH, live_label, section_tag_for};
 
 /// The review transport's Stop glyph: a filled square. No kit slot, so the sheet owns it like
 /// the console owns its click glyph.
@@ -84,13 +84,13 @@ pub(super) fn review_card(s: &AppState, k: &Kit, review: &Review) -> El {
                         .min_w(0.0)
                         .child(
                             text(name.clone())
-                                .font(REVIEW_NAME)
+                                .font(type_::title_lg(k))
                                 .color(k.c.text_base)
                                 .truncate(),
                         )
                         .child(
                             text(format_duration(review.draft_duration()))
-                                .font(type_::META)
+                                .font(type_::meta(k))
                                 .color(k.c.text_muted),
                         ),
                 )
@@ -155,7 +155,7 @@ fn fresh_card(s: &AppState, k: &Kit, review: &Review, name: &str, take: Option<&
                 .child(live_label(k, "JUST RECORDED"))
                 .child(
                     text(format_duration(review.duration))
-                        .font(type_::META)
+                        .font(type_::meta(k))
                         .color(k.c.text_muted),
                 ),
         )
@@ -168,7 +168,7 @@ fn fresh_card(s: &AppState, k: &Kit, review: &Review, name: &str, take: Option<&
                 .child(
                     col().grow(1.0).min_w(0.0).child(
                         text(title)
-                            .font(REVIEW_NAME)
+                            .font(type_::title_lg(k))
                             .color(k.c.text_base)
                             .truncate(),
                     ),
@@ -270,7 +270,7 @@ fn review_transport(s: &AppState, k: &Kit, review: &Review) -> El {
                 trim_clock(review.draft_end)
             ))
             .key("review-trim-readout")
-            .font(TRIM_READOUT)
+            .font(type_::mono_caption(k))
             .color(k.c.text_muted),
         )
 }
@@ -305,12 +305,12 @@ fn missing_card(k: &Kit, review: &Review, name: &str) -> El {
                         .gap(2.0)
                         .child(
                             text(name.to_string())
-                                .font(REVIEW_NAME)
+                                .font(type_::title_lg(k))
                                 .color(k.c.text_base),
                         )
                         .child(
                             text(copy::MISSING_FILE)
-                                .font(type_::META)
+                                .font(type_::meta(k))
                                 .color(k.c.danger.fg),
                         ),
                 )
@@ -331,7 +331,7 @@ fn missing_card(k: &Kit, review: &Review, name: &str) -> El {
                 .gap(space::S2)
                 .child(
                     text(copy::MISSING_AUDIO_HINT)
-                        .font(type_::META)
+                        .font(type_::meta(k))
                         .color(k.c.text_muted)
                         .wrap(),
                 )
@@ -436,7 +436,7 @@ fn trim_card(s: &AppState, k: &Kit, review: &Review) -> El {
                 ))
                 .child(
                     text("–")
-                        .font(TRIM_READOUT)
+                        .font(type_::mono_caption(k))
                         .color(k.c.text_muted)
                         .a11y_hidden(),
                 )
@@ -445,7 +445,7 @@ fn trim_card(s: &AppState, k: &Kit, review: &Review) -> El {
                 ))
                 .child(
                     text(format!("  ·  {}", format_duration(review.draft_duration())))
-                        .font(TRIM_READOUT)
+                        .font(type_::mono_caption(k))
                         .color(k.c.text_muted),
                 ),
         ),
@@ -508,7 +508,7 @@ fn trim_slider(
         })
         .child(
             text(trim_clock(seconds))
-                .font(TRIM_READOUT)
+                .font(type_::mono_caption(k))
                 .color(k.c.text_muted),
         )
 }

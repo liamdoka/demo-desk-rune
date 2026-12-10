@@ -34,11 +34,11 @@ fn body(s: &AppState, k: &Kit) -> El {
         .key("metronome-body")
         .w_full()
         .gap(space::S2)
-        .child(text("TEMPO").font(type_::SECTION).color(k.c.text_faint))
+        .child(text("TEMPO").font(type_::section(k)).color(k.c.text_faint))
         .child(tempo_row(s, k))
         .child(
             text("CLICK")
-                .font(type_::SECTION)
+                .font(type_::section(k))
                 .color(k.c.text_faint)
                 .mt(space::S1),
         )
@@ -66,7 +66,7 @@ fn tempo_row(s: &AppState, k: &Kit) -> El {
                 .px(4.0)
                 .center_y()
                 .child(
-                    text_input(&s.console.bpm_edit, super::mono(12.0, 400.0))
+                    text_input(&s.console.bpm_edit, type_::mono_body(k))
                         .key("bpm-input")
                         .w_full()
                         .single_line()
@@ -81,7 +81,7 @@ fn tempo_row(s: &AppState, k: &Kit) -> El {
                         }),
                 ),
         )
-        .child(text(copy::BPM).font(type_::META).color(k.c.text_faint))
+        .child(text(copy::BPM).font(type_::meta(k)).color(k.c.text_faint))
         .child(
             IconButton::new(&glyphs::MINUS)
                 .variant(IconButtonVariant::GhostMuted)
@@ -116,7 +116,7 @@ fn click_row(s: &AppState, k: &Kit) -> El {
                 .gap(2.0)
                 .child(
                     text(if on { "Metronome on" } else { "Metronome off" })
-                        .font(type_::LABEL)
+                        .font(type_::label(k))
                         .color(k.c.text_base),
                 )
                 .child(
@@ -125,7 +125,7 @@ fn click_row(s: &AppState, k: &Kit) -> El {
                     } else {
                         "No click will sound with the next take."
                     })
-                    .font(type_::META)
+                    .font(type_::meta(k))
                     .color(k.c.text_muted)
                     .wrap(),
                 ),

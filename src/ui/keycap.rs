@@ -14,8 +14,10 @@
 //! `⌘ R`); the individual caps are hidden. Cap children keep the stable `key0`, `key1`, …
 //! keys the kit's `Keybind` used, so scene trees and tests address them the same way.
 
-use rune::{Color, Direction, El, TextStyle, row, text};
+use rune::{Color, Direction, El, row, text};
 use rune_kit::Kit;
+
+use crate::theme;
 
 /// Cap height and minimum width, in points.
 const CAP_H: f32 = 20.0;
@@ -28,8 +30,6 @@ const CAP_RADIUS: f32 = 6.0;
 const CAP_GAP: f32 = 5.0;
 /// The raised key's bottom base edge.
 const BASE_H: f32 = 2.0;
-/// The label set on a cap: 10.5 pt medium.
-const LABEL: TextStyle = TextStyle::new(10.5, 500.0).lh(14.0);
 /// On-ink face and base alpha levels, as fractions of the button ink.
 const ON_FACE_ALPHA: f32 = 0.18;
 const ON_BASE_ALPHA: f32 = 0.38;
@@ -102,7 +102,11 @@ fn cap_el(index: usize, cap: &str, tone: Tone) -> El {
         // The 2 pt bottom edge is the key's base: drawn inside the cap, it reads as the
         // darker plinth a raised key stands on without adding layout height.
         .border_sides([0.0, 0.0, BASE_H, 0.0], tone.base)
-        .child(text(cap.to_owned()).font(LABEL).color(tone.ink))
+        .child(
+            text(cap.to_owned())
+                .font(theme::type_::KEYCAP)
+                .color(tone.ink),
+        )
         .a11y_hidden()
 }
 

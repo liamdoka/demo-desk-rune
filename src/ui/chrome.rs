@@ -32,12 +32,12 @@ pub fn swatch_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 "Theme tokens — {}",
                 if dark { "dark" } else { "light" }
             ))
-            .font(type_::TITLE)
+            .font(type_::title(k))
             .color(k.c.text_base),
         )
         .child(
             text("Section colours, surfaces, chip, record red, focus ring, hairline.")
-                .font(type_::LABEL)
+                .font(type_::label(k))
                 .color(k.c.text_muted),
         );
 
@@ -98,7 +98,7 @@ pub fn swatch_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
 fn group_title(k: &Kit, title: &'static str) -> El {
     text(title)
-        .font(type_::SECTION)
+        .font(type_::section(k))
         .color(k.c.text_faint)
         .mt(space::S3)
 }
@@ -119,14 +119,14 @@ fn swatch_row(k: &Kit, key: String, label: &str, color: rune::Color, outlined: b
         .center_y()
         .child(
             text(label.to_owned())
-                .font(type_::LABEL)
+                .font(type_::label(k))
                 .w(metrics::SWATCH_LABEL_W)
                 .color(k.c.text_muted),
         )
         .child(chip)
         .child(
             text(color.hex())
-                .font(type_::MONO_CAPTION)
+                .font(type_::mono_caption(k))
                 .color(k.c.text_faint),
         )
 }
@@ -143,7 +143,7 @@ fn chip_preview(k: &Kit, dark: bool) -> El {
         .center_y()
         .child(
             text("Chip, 16 pt")
-                .font(type_::LABEL)
+                .font(type_::label(k))
                 .w(metrics::SWATCH_LABEL_W)
                 .color(k.c.text_muted),
         )
@@ -154,7 +154,11 @@ fn chip_preview(k: &Kit, dark: bool) -> El {
                 .radius(metrics::CHIP_RADIUS)
                 .fill(theme::chip_bg(dark))
                 .center_y()
-                .child(text("Am7").font(type_::MONO_CHIP).color(k.c.text_base)),
+                .child(
+                    text("Am7")
+                        .font(theme::chord_style(1.0))
+                        .color(k.c.text_base),
+                ),
         )
 }
 
@@ -166,7 +170,7 @@ fn hairline_row(k: &Kit) -> El {
         .center_y()
         .child(
             text("Separator")
-                .font(type_::LABEL)
+                .font(type_::label(k))
                 .w(metrics::SWATCH_LABEL_W)
                 .color(k.c.text_muted),
         )
@@ -177,7 +181,7 @@ fn hairline_row(k: &Kit) -> El {
         )
         .child(
             text(k.c.border_muted.hex())
-                .font(type_::MONO_CAPTION)
+                .font(type_::mono_caption(k))
                 .color(k.c.text_faint),
         )
 }
@@ -327,7 +331,7 @@ pub fn section_tag(k: &Kit, dark: bool, kind: SectionKind, title: &str) -> El {
         )
         .child(
             text(title.to_owned())
-                .font(type_::LABEL)
+                .font(type_::label(k))
                 .color(k.c.text_base),
         )
 }
@@ -362,13 +366,13 @@ pub fn empty_state(k: &Kit, s: EmptyState<'_>) -> El {
     state = state
         .child(
             text(s.title.to_owned())
-                .font(k.ty.body_medium)
+                .font(type_::title(k))
                 .color(k.c.text_base)
                 .align(rune::Align::Center),
         )
         .child(
             text(s.hint.to_owned())
-                .font(k.ty.text_small)
+                .font(type_::label(k))
                 .color(k.c.text_muted)
                 .align(rune::Align::Center)
                 .wrap()

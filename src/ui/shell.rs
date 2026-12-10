@@ -138,9 +138,11 @@ pub fn kit(scheme: usize, dark: bool) -> &'static Kit {
     kit_scaled(scheme, dark, 1.0)
 }
 
-/// The shell kit at one of the Settings lyrics sizes (0.8–1.3 in 5% stops, #84), cached per
+/// The shell kit at one of the Settings text sizes (0.8–1.3 in 5% stops, #84), cached per
 /// scheme, appearance and step. `theme::kit` is cached per scheme and appearance only;
 /// scaling a cached kit per frame would allocate. The chord scale never reaches the chrome.
+/// Hand-built chrome type derives its scale from this kit (`theme::type_` accessors), so this
+/// one factor scales kit components and app tokens together.
 pub fn kit_scaled(scheme: usize, dark: bool, scale: f32) -> &'static Kit {
     static CACHE: OnceLock<Vec<Kit>> = OnceLock::new();
     const STEPS: usize = 11;
@@ -269,6 +271,8 @@ fn toolbar(s: &AppState, k: &Kit) -> Toolbar {
 /// The principal toolbar item: the song title, as a button that opens Song Details.
 fn song_title_button(s: &AppState, k: &Kit) -> El {
     let title = chrome::song_title(s);
+    // The label closure is `'static`, so resolve the (scaled) title style before moving in.
+    let title_style = theme::type_::title(k);
     Button::new(title.clone())
         .variant(ButtonVariant::Ghost)
         .control_size(ControlSize::Small)
@@ -281,7 +285,7 @@ fn song_title_button(s: &AppState, k: &Kit) -> El {
                 .child(
                     text(title.clone())
                         .key("toolbar-title")
-                        .font(theme::type_::TITLE)
+                        .font(title_style)
                         .color(ink)
                         .truncate_middle()
                         .max_w(TITLE_MAX_W),
@@ -623,6 +627,54 @@ mod tests {
             (footer_y + footer_h - (cy + ch)).abs() < 1.0,
             "the footer sits at the bottom"
         );
+    }
+
+    /// Policy C audit: the Text Size pref scales the chrome type tokens with the sheet, so at
+    /// both grid extremes the workspace and Settings must still mount with everything painted
+    /// inside the window (fixed-height rows included). Scrollable content may be taller than
+    /// its viewport — its *visible* rect is what must stay in the window.
+    #[test]
+    fn chrome_type_scales_to_both_grid_extremes_without_leaving_the_window() {
+        for scale in [0.8, 1.3] {
+            for settings in [false, true] {
+                let state = AppState {
+                    text_scale: scale,
+                    screen: if settings {
+                        crate::app::Screen::Settings
+                    } else {
+                        crate::app::Screen::Workspace
+                    },
+                    ..AppState::default()
+                };
+                let rt = runtime(state);
+                for element in rt.elements() {
+                    let [x, y, w, h] = element.visible;
+                    assert!(
+                        x >= -1.0 && y >= -1.0 && x + w <= 1181.0 && y + h <= 761.0,
+                        "scale {scale} settings={settings}: {:?} paints outside the window: {element:?}",
+                        element.key,
+                    );
+                    if !element.path.contains("scroll") {
+                        let [x, y, w, h] = element.rect;
+                        assert!(
+                            x >= -1.0 && y >= -1.0 && x + w <= 1181.0 && y + h <= 761.0,
+                            "scale {scale} settings={settings}: {:?} lays out outside the window: {element:?}",
+                            element.key,
+                        );
+                    }
+                }
+                if !settings {
+                    let (_, strip_h) = rt
+                        .presented("strip")
+                        .map(|(rect, _)| (rect[0], rect[3]))
+                        .expect("the strip is mounted");
+                    assert!(
+                        (strip_h - crate::theme::metrics::STRIP_H).abs() < 0.5,
+                        "scale {scale}: the strip keeps its fixed height: {strip_h}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
