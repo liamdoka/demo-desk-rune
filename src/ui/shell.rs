@@ -8,6 +8,7 @@ use rune_kit::shell::{PaneMotion, SplitView, Toolbar};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
 
 use crate::app::{AppState, Screen};
+use crate::store::Prefs;
 use crate::theme;
 use crate::ui::{chrome, console, dark, library, overlays, settings, sheet};
 
@@ -53,6 +54,53 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         layer.extend(console::popover_layer(s, k));
     }
     rune_kit::root(body, layer)
+}
+
+/// Restore the pane widths saved at last quit, clamped by each pane's range. The saved values
+/// are remembered locally too, so the next frame does not write them straight back.
+pub fn restore_pane_widths(s: &mut AppState, prefs: &Prefs) {
+    if let Some(width) = prefs.sidebar_width() {
+        s.overlays.sidebar_pane = s.overlays.sidebar_pane.with_width(width);
+    }
+    if let Some(width) = prefs.console_width() {
+        s.overlays.console_pane = s.overlays.console_pane.with_width(width);
+    }
+    s.overlays.sidebar_width_saved = s.overlays.sidebar_pane.width();
+    s.overlays.console_width_saved = s.overlays.console_pane.width();
+}
+
+/// Save pane widths once a resize settles. A live grip drag is skipped so a drag does not write
+/// preferences every frame; the release lands as `is_resizing() == false` and saves the final
+/// width. Keyboard resizes and double-click resets save immediately.
+pub fn persist_pane_widths(s: &mut AppState) {
+    if s.overlays.sidebar_pane.is_resizing() || s.overlays.console_pane.is_resizing() {
+        return;
+    }
+    let sidebar = s.overlays.sidebar_pane.width();
+    let console = s.overlays.console_pane.width();
+    if (sidebar - s.overlays.sidebar_width_saved).abs() < 0.5
+        && (console - s.overlays.console_width_saved).abs() < 0.5
+    {
+        return;
+    }
+    let mut prefs = Prefs::open();
+    persist_pane_widths_with(s, &mut prefs);
+}
+
+/// The write half of [`persist_pane_widths`], with the store injected for tests.
+fn persist_pane_widths_with(s: &mut AppState, prefs: &mut Prefs) {
+    let sidebar = s.overlays.sidebar_pane.width();
+    if (sidebar - s.overlays.sidebar_width_saved).abs() >= 0.5 {
+        // A preference write failure must not make the window unusable; remember the value
+        // anyway so the next frame does not retry the same failed write forever.
+        let _ = prefs.set_sidebar_width(sidebar);
+        s.overlays.sidebar_width_saved = sidebar;
+    }
+    let console = s.overlays.console_pane.width();
+    if (console - s.overlays.console_width_saved).abs() >= 0.5 {
+        let _ = prefs.set_console_width(console);
+        s.overlays.console_width_saved = console;
+    }
 }
 
 fn workspace(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
@@ -266,11 +314,10 @@ mod tests {
 
     use crate::app::Selection;
     use crate::audio::playback::PlaybackState;
-    use crate::store::Store;
+    use crate::store::{Prefs, Store};
     use crate::testsupport::TempRoot;
 
     const PLAY_LABEL: &str = "Play";
-    const PAUSE_LABEL: &str = "Pause";
 
     /// A song whose two fixture takes both point at decodable WAVs under the temp store.
     #[allow(clippy::field_reassign_with_default)] // `Console`'s metronome field is private.
@@ -374,10 +421,11 @@ mod tests {
             .expect("the strip mounts a scrub track")
     }
 
-    /// The whole defect in one flow: a decodable take, a row click that selects it, the strip's
-    /// play key starting the silent player, live progress after one cadence, and the pause glyph.
+    /// The whole flow in one go: a decodable take, a row click that opens its review, the
+    /// in-sheet transport playing the draft (no shared strip above a review), live progress
+    /// on the row tile after one cadence, and pause from the same transport.
     #[test]
-    fn strip_plays_the_selected_row_and_shows_pause_and_progress() {
+    fn review_transport_plays_the_reviewed_take_and_shows_progress() {
         let root = TempRoot::new("shell-strip-play");
         let state = state_with_wavs(&root);
         let id = state.doc.song.as_ref().expect("song").takes[0].id;
@@ -390,15 +438,23 @@ mod tests {
             Some(id),
             "the row click leaves a selection"
         );
+        assert!(
+            rt.find("strip-play").is_none(),
+            "no shared strip above a review: the sheet's transport owns playback"
+        );
+        assert!(
+            rt.find("review-play").is_some(),
+            "the review transport mounts"
+        );
 
-        rt.click("strip-play");
+        rt.click("review-play");
         rt.frame(0.0);
         assert_eq!(
             rt.state.audio.playback.state(),
             PlaybackState::Playing,
-            "the strip's play key starts the take"
+            "the review transport's play key starts the take"
         );
-        assert_eq!(label_of(&rt, "strip-play").as_deref(), Some(PAUSE_LABEL));
+        assert_eq!(label_of(&rt, "review-play").as_deref(), Some("Play"));
 
         std::thread::sleep(std::time::Duration::from_millis(320));
         rt.update(|s, tx| {
@@ -410,31 +466,20 @@ mod tests {
             "the playhead advanced"
         );
         let fill = rt
-            .presented("strip-progress-fill")
-            .map(|([x, _, width, _], _)| (x, width))
-            .unwrap_or((0.0, 0.0));
+            .presented(&format!("take-progress-fill-{id}"))
+            .map(|([_, _, width, _], _)| width)
+            .unwrap_or(0.0);
         assert!(
-            fill.1 > 1.0,
-            "the strip progress fill is {} pt wide",
-            fill.1
-        );
-        let track_x = rt
-            .presented("strip-progress")
-            .map(|([x, _, _, _], _)| x)
-            .unwrap_or(-1.0);
-        assert!(
-            (fill.0 - track_x).abs() < 1.0,
-            "the fill grows from the track's left edge (fill x {}, track x {track_x})",
-            fill.0
+            fill > 1.0,
+            "the auditioning row's progress fill is {fill} pt wide"
         );
 
-        // Pausing swaps the glyph back without losing the strip.
-        rt.click("strip-play");
+        rt.click("review-pause");
         rt.frame(0.0);
         assert_eq!(
-            label_of(&rt, "strip-play").as_deref(),
-            Some(PLAY_LABEL),
-            "pause is an audible-state toggle"
+            rt.state.audio.playback.state(),
+            PlaybackState::Paused,
+            "the review transport pauses"
         );
     }
 
@@ -775,6 +820,43 @@ mod tests {
         assert_eq!(rt.state.overlays.sidebar_pane.max_width(), 320.0);
         assert_eq!(rt.state.overlays.console_pane.min_width(), 300.0);
         assert_eq!(rt.state.overlays.console_pane.max_width(), 460.0);
+    }
+
+    #[test]
+    fn pane_widths_restore_clamped_and_persist_after_a_resize() {
+        let root = TempRoot::new("pane-widths");
+        let path = root.path().join("prefs.json");
+        {
+            let mut prefs = Prefs::at(&path);
+            prefs.set_sidebar_width(268.0).expect("seed sidebar");
+            prefs.set_console_width(404.0).expect("seed console");
+        }
+
+        let mut state = AppState::default();
+        restore_pane_widths(&mut state, &Prefs::at(&path));
+        assert_eq!(state.overlays.sidebar_pane.width(), 268.0);
+        assert_eq!(state.overlays.console_pane.width(), 404.0);
+        assert_eq!(state.overlays.sidebar_width_saved, 268.0);
+        assert_eq!(state.overlays.console_width_saved, 404.0);
+
+        // A saved width from another window size or an older range is clamped by PaneState.
+        let mut out_of_range = Prefs::at(&path);
+        out_of_range.set_sidebar_width(999.0).expect("wide sidebar");
+        out_of_range.set_console_width(1.0).expect("narrow console");
+        restore_pane_widths(&mut state, &out_of_range);
+        assert_eq!(state.overlays.sidebar_pane.width(), 320.0);
+        assert_eq!(state.overlays.console_pane.width(), 300.0);
+
+        // A settled resize writes both the current pane widths and the local saved values.
+        state.overlays.sidebar_pane.set_width(301.0);
+        state.overlays.console_pane.set_width(333.0);
+        let mut prefs = Prefs::at(&path);
+        persist_pane_widths_with(&mut state, &mut prefs);
+        let saved = Prefs::at(&path);
+        assert_eq!(saved.sidebar_width(), Some(301.0));
+        assert_eq!(saved.console_width(), Some(333.0));
+        assert_eq!(state.overlays.sidebar_width_saved, 301.0);
+        assert_eq!(state.overlays.console_width_saved, 333.0);
     }
 
     #[test]

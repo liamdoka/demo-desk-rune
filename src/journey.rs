@@ -137,8 +137,12 @@ mod tests {
                 .is_ok()
         );
         rt.click(&format!("song-{other}"));
-        // The UI thread has requested the next song, but its load has not yet landed.
-        rt.click("record-key");
+        // The UI thread has requested the next song, but its load has not yet landed. The
+        // fresh review sheet mounts no record key; the record verb itself stays refused.
+        assert!(rt.find("record-key").is_none());
+        rt.update(|s, _| {
+            assert!(!crate::ui::console::start_recording(s));
+        });
         assert!(matches!(rt.state.console.capture, Capture::Review(_)));
         drop(release_read);
         wait_for(&mut rt, "switch to the other song", |s| {
@@ -370,7 +374,8 @@ mod tests {
             Some(1)
         );
 
-        // 6. Trim the start by a second and save the version.
+        // 6. Trim the start by a second in the fresh review; Done commits the draft to the
+        // just-recorded take itself (no Save as Take in fresh mode).
         rt.update(|_, tx| tx.focus("trim-start", true));
         rt.frame(0.0);
         for _ in 0..2 {
@@ -380,6 +385,54 @@ mod tests {
             });
             rt.frame(0.0);
         }
+        assert!(
+            rt.find("review-save").is_none(),
+            "a fresh review offers no Save as Take"
+        );
+        assert!(rt.find("review-try-again").is_some());
+        rt.click("review-done");
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.doc.song.as_ref().map(|song| song.takes.len()),
+            Some(1),
+            "Done kept the single just-recorded take"
+        );
+        let recorded = rt
+            .state
+            .doc
+            .song
+            .as_ref()
+            .and_then(|song| song.takes.first())
+            .map(|take| take.id)
+            .expect("the recorded take");
+        assert_eq!(
+            rt.state
+                .doc
+                .song
+                .as_ref()
+                .and_then(|song| song.takes.first())
+                .map(|take| take.trim_start),
+            Some(1.0),
+            "Done committed the trimmed start"
+        );
+
+        // Reopen it as an existing review, trim once more, and save a version.
+        rt.click(&format!("take-{recorded}"));
+        rt.frame(0.0);
+        assert!(
+            rt.state
+                .console
+                .reviewing()
+                .is_some_and(|review| !review.fresh),
+            "a reopened take reviews as an existing take"
+        );
+        rt.update(|_, tx| tx.focus("trim-start", true));
+        rt.frame(0.0);
+        rt.key(KeyEvent {
+            key: Key::Right,
+            mods: Mods::default(),
+        });
+        rt.frame(0.0);
         rt.click("review-save");
         rt.frame(0.0);
         assert_eq!(

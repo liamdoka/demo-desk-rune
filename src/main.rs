@@ -46,6 +46,7 @@ const SCENES: &[Scene] = &[
     ("console-armed", ui::console::scene_armed),
     ("console-recording", ui::console::scene_recording),
     ("console-review", ui::console::scene_review),
+    ("console-review-fresh", ui::console::scene_review_fresh),
     ("console-missing", ui::console::scene_missing_review),
     ("details", ui::details::scene_details),
     ("focus", |s| {
@@ -117,6 +118,7 @@ fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = crate::ui::library::ensure_loaded(s, tx);
     changed |= crate::ui::save::app_poll(s, now, tx);
     changed |= crate::ui::console::app_poll(s, now, tx);
+    crate::ui::shell::persist_pane_widths(s);
     changed
 }
 
@@ -182,6 +184,7 @@ fn main() -> std::process::ExitCode {
         state.text_scale = crate::theme::snap_text_scale(prefs.lyrics_text_size().unwrap_or(1.0));
         state.chord_scale = crate::theme::snap_text_scale(prefs.chord_text_size().unwrap_or(1.0));
         ui::console::restore_preferences(&mut state, &prefs);
+        ui::shell::restore_pane_widths(&mut state, &prefs);
         #[cfg(feature = "native-capture")]
         state
             .audio
@@ -215,6 +218,7 @@ mod tests {
         let names: HashSet<&str> = SCENES.iter().map(|(name, _)| *name).collect();
         assert_eq!(names.len(), SCENES.len(), "duplicate scene name");
         assert!(names.contains("console-review"));
+        assert!(names.contains("console-review-fresh"));
         assert!(names.contains("chords"));
     }
 

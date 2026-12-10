@@ -7,7 +7,7 @@
 //! * [`view`] — the Takes inspector: record key, metronome, meter, live waveform, trim review,
 //!   take list and the input/mix and metronome popovers.
 //! * [`actions`] — user verbs, playback/host hooks and [`poll`]; [`document`] — pure take edits;
-//!   [`scenes`] — the five fixtures.
+//!   [`scenes`] — the scene fixtures.
 //! * this module — state (`Console`) and effect application.
 //!
 //! Capture lifecycle jobs, review peaks and audition decoding run on workers.
@@ -361,6 +361,23 @@ fn apply_one(s: &mut AppState, effect: Effect) {
             if saved {
                 s.console.pending_save = true;
                 s.console.selected_take = Some(new_id);
+            }
+        }
+
+        Effect::CommitTrim {
+            take_id,
+            start,
+            end,
+        } => {
+            // Fresh Done: the draft becomes the just-recorded row's own trim. The row has been
+            // hidden from the list while its review was open; closing the review reveals it.
+            let committed = match s.doc.song.as_mut() {
+                Some(song) => document::commit_trim(song, take_id, start, end),
+                None => false,
+            };
+            if committed {
+                s.console.pending_save = true;
+                s.console.selected_take = Some(take_id);
             }
         }
 

@@ -32,7 +32,18 @@ pub(super) fn list(s: &AppState, k: &Kit, pinned: Option<TakeId>, layer: &mut Ve
                 .color(k.c.text_faint),
         );
     };
-    let count = song.takes.len() - usize::from(pinned.is_some());
+    // A fresh review hides its just-recorded take until Done reveals it: the row is already in
+    // the document (the recording inserted it), so the list filters it — and its count — out.
+    let hidden = s
+        .console
+        .reviewing()
+        .filter(|review| review.fresh)
+        .map(|review| review.take_id);
+    let count = song
+        .takes
+        .iter()
+        .filter(|take| Some(take.id) != pinned && Some(take.id) != hidden)
+        .count();
     if pinned.is_some() && count == 0 {
         return list;
     }
@@ -71,7 +82,7 @@ pub(super) fn list(s: &AppState, k: &Kit, pinned: Option<TakeId>, layer: &mut Ve
         .takes
         .iter()
         .rev()
-        .filter(|take| Some(take.id) != pinned)
+        .filter(|take| Some(take.id) != pinned && Some(take.id) != hidden)
     {
         rows = rows.child(take_row(
             s,

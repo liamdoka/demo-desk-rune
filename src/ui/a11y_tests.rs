@@ -286,7 +286,7 @@ mod tests {
         let key = node(&tree, "record-key").unwrap_or_else(|| panic!("the record key"));
         assert_eq!(key["role"], "button");
         assert_eq!(name(key), "Stop recording");
-        // The footer owns the only record key — the recording card carries none.
+        // The recording sheet owns the only record key — the footer under it carries none.
         assert_eq!(
             nodes(&tree)
                 .into_iter()
@@ -341,8 +341,8 @@ mod tests {
                 .into_iter()
                 .filter(|node| node["key"] == "record-key")
                 .count(),
-            1,
-            "the footer record key is the only one exposed in review"
+            0,
+            "a review sheet mounts no record key: it is the bottom surface"
         );
         for (key, label) in [("trim-start", "Trim start"), ("trim-end", "Trim end")] {
             let slider = node(&review_tree, key).unwrap_or_else(|| panic!("{key} is adjustable"));

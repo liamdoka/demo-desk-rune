@@ -2,13 +2,14 @@
 
 use rune::{Align, Color, Cx, El, Icon, ScrollSpec, col, el, icon, row, text};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, ControlSize, Keybind, Kit, SegmentedControl, Slider};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Slider};
 
 use crate::app::{AppState, Screen, SettingsTab};
 #[cfg(test)]
 use crate::audio::capture::ChannelMode;
 use crate::theme::{self, space, type_};
 use crate::ui::chrome;
+use crate::ui::keycap;
 
 const RAIL_W: f32 = 224.0;
 const CONTENT_W: f32 = 720.0;
@@ -700,7 +701,7 @@ fn shortcut_row<S: AsRef<str>>(k: &Kit, label: &str, caps: &[S], last: bool) -> 
             k.c.border_base,
         )
         .child(text(label).font(type_::ROW_TITLE).color(k.c.text_base))
-        .child(Keybind::new(caps).build(k))
+        .child(keycap::keycaps(k, caps))
 }
 
 fn about(k: &Kit) -> El {

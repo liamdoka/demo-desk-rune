@@ -378,6 +378,8 @@ const KEY_MONO_LYRICS: &str = "mono_lyrics";
 const KEY_CLICK: &str = "click_enabled";
 const KEY_APPEARANCE: &str = "appearance";
 const KEY_THEME: &str = "theme";
+const KEY_SIDEBAR_WIDTH: &str = "sidebar_width";
+const KEY_CONSOLE_WIDTH: &str = "console_width";
 
 /// The app's small settings, via [`rune::prefs::Prefs`].
 ///
@@ -529,6 +531,24 @@ impl Prefs {
 
     pub fn set_theme(&mut self, id: &str) -> Result<(), StoreError> {
         self.set(KEY_THEME, &id)
+    }
+
+    /// The library pane's last width in points. Absent means the shell default.
+    pub fn sidebar_width(&self) -> Option<f32> {
+        self.inner.get(KEY_SIDEBAR_WIDTH)
+    }
+
+    pub fn set_sidebar_width(&mut self, width: f32) -> Result<(), StoreError> {
+        self.set(KEY_SIDEBAR_WIDTH, &width)
+    }
+
+    /// The Takes inspector's last width in points. Absent means the shell default.
+    pub fn console_width(&self) -> Option<f32> {
+        self.inner.get(KEY_CONSOLE_WIDTH)
+    }
+
+    pub fn set_console_width(&mut self, width: f32) -> Result<(), StoreError> {
+        self.set(KEY_CONSOLE_WIDTH, &width)
     }
 
     fn set<T: Serialize + ?Sized>(&mut self, key: &str, value: &T) -> Result<(), StoreError> {

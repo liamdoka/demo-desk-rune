@@ -120,7 +120,9 @@ pub fn app_poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
 /// Load only the pinned take, off the UI thread. A later pinned selection or audio restore can
 /// replace the request before it finishes.
 fn refresh_pinned_waveform(s: &mut AppState) {
-    if !s.overlays.console_pane.is_open() || !s.console.capture.shows_quick_capture() {
+    // The pinned card is mounted in every capture state now (above the recording and review
+    // sheets), so its preview loads the same way while a take is live or being reviewed.
+    if !s.overlays.console_pane.is_open() {
         return;
     }
     let Some((song, take)) = s
@@ -297,24 +299,31 @@ fn begin_recording(s: &mut AppState) -> bool {
     {
         return false;
     }
-    let now = format_timestamp(time::OffsetDateTime::now_utc());
-    let Some(song) = s.doc.song.as_ref() else {
+    let Some(plan) = recording_plan(s, None) else {
         return false;
     };
+    sync_bpm(s);
+    s.console.attempt = s.console.attempt.wrapping_add(1);
+    let attempt = s.console.attempt;
+    handle(s, Event::RecordPressed { attempt, plan })
+}
+
+/// The plan for the next take at the current record destination. `number` defaults to the
+/// song-wide `max + 1`; Try again passes the number computed *before* the discarded row leaves,
+/// so the retry never reuses its file name while the old audio is still to be trashed.
+fn recording_plan(s: &AppState, number: Option<u16>) -> Option<TakePlan> {
+    let now = format_timestamp(time::OffsetDateTime::now_utc());
+    let song = s.doc.song.as_ref()?;
     let destination = record_destination(s);
-    let number = next_take_number(song);
-    let plan = TakePlan {
+    let number = number.unwrap_or_else(|| next_take_number(song));
+    Some(TakePlan {
         song: song.id,
         section: destination.section_id(),
         section_title: destination.title(),
         number,
         file: take_file(number, &now),
         created_at: now,
-    };
-    sync_bpm(s);
-    s.console.attempt = s.console.attempt.wrapping_add(1);
-    let attempt = s.console.attempt;
-    handle(s, Event::RecordPressed { attempt, plan })
+    })
 }
 
 /// Where the next take will be anchored: the whole song, or one explicit section.
@@ -689,6 +698,21 @@ pub fn open_review(s: &mut AppState, take_id: TakeId) {
 /// user-facing kind; a started take also becomes the console's selection so the strip's transport
 /// keeps playing it.
 pub fn play_take(s: &mut AppState, take_id: TakeId) {
+    let Some(trim) = s
+        .doc
+        .song
+        .as_ref()
+        .and_then(|song| song.takes.iter().find(|take| take.id == take_id))
+        .map(|take| (take.trim_start, take.playback_end()))
+    else {
+        return;
+    };
+    audition_take(s, take_id, trim, trim);
+}
+
+/// Audition `take_id` over an explicit trim window (a review draft, say) instead of its
+/// stored trim. The stored trim is still the fence a late decode checks against.
+fn audition_take(s: &mut AppState, take_id: TakeId, trim: (f64, f64), stored: (f64, f64)) {
     if s.doc.pending_song.is_some()
         || s.library.archive_write.is_some()
         || s.console.capture.attempt().is_some()
@@ -703,7 +727,6 @@ pub fn play_take(s: &mut AppState, take_id: TakeId) {
     };
     let song_id = song.id;
     let file = take.file.clone();
-    let trim = (take.trim_start, take.playback_end());
     let load_attempt = s.doc.load_attempt;
     let Some(store) = s.console.store() else {
         return;
@@ -730,7 +753,7 @@ pub fn play_take(s: &mut AppState, take_id: TakeId) {
                         && song.takes.iter().any(|take| {
                             take.id == take_id
                                 && take.file == file
-                                && (take.trim_start, take.playback_end()) == trim
+                                && (take.trim_start, take.playback_end()) == stored
                         })
                 })
             {
@@ -1148,9 +1171,13 @@ fn take_path_and_trim(s: &AppState, take_id: TakeId) -> Option<(std::path::PathB
     ))
 }
 
-/// Save the review draft as a new take version. Disabled by the view when unchanged.
+/// Save the review draft as a new take version. Disabled by the view when unchanged, and
+/// inert for a fresh recording (Done commits the draft to its own row) or a missing file.
 pub fn save_review_version(s: &mut AppState, tx: &mut Tx) {
-    if s.console.reviewing().is_some_and(|review| review.missing) {
+    if s.console
+        .reviewing()
+        .is_some_and(|review| review.missing || review.fresh)
+    {
         return;
     }
     let new_id = Uuid::new_v4();
@@ -1170,6 +1197,147 @@ pub fn change_trim(s: &mut AppState, start: f64, end: f64) {
 
 pub fn dismiss_failure(s: &mut AppState) {
     let _ = handle(s, Event::DismissFailed);
+}
+
+// --- review transport ---------------------------------------------------------
+
+/// Space while a review is open routes through the review transport: playing pauses, and
+/// paused/idle plays the review *draft* — never the stored full trim the generic transport
+/// would audition. A missing-file review has nothing to play, so it falls through. Returns
+/// whether Space was consumed by the review.
+pub fn toggle_review_playback(s: &mut AppState) -> bool {
+    if !s.console.reviewing().is_some_and(|review| !review.missing) {
+        return false;
+    }
+    if s.audio.playback.state() == PlaybackState::Playing {
+        pause_review(s);
+    } else {
+        play_review(s);
+    }
+    true
+}
+
+/// Play the review's draft trim (the transport inside the review sheet). A take already
+/// loaded at this draft resumes in place; anything else (re)auditions from the draft start, so
+/// dragging a handle and pressing Play again hears the new window. Play/pause/stop refine
+/// later; the keys land on the one player here.
+pub fn play_review(s: &mut AppState) {
+    let Some(review) = s.console.reviewing().cloned() else {
+        return;
+    };
+    if review.missing {
+        return;
+    }
+    let draft = (review.draft_start, review.draft_end);
+    if s.console.auditioned_take == Some(review.take_id)
+        && s.audio.playback.trim() == draft
+        && s.audio.playback.state() == PlaybackState::Paused
+    {
+        s.audio.playback.toggle();
+        s.console
+            .elapsed_text
+            .set(super::view::clock(s.audio.playback.elapsed()));
+        return;
+    }
+    if s.console.auditioned_take == Some(review.take_id)
+        && s.audio.playback.trim() == draft
+        && s.audio.playback.state() == PlaybackState::Playing
+    {
+        return;
+    }
+    let stored = s
+        .doc
+        .song
+        .as_ref()
+        .and_then(|song| song.takes.iter().find(|take| take.id == review.take_id))
+        .map(|take| (take.trim_start, take.playback_end()))
+        .unwrap_or(draft);
+    audition_take(s, review.take_id, draft, stored);
+}
+
+/// Pause whatever the review transport started.
+pub fn pause_review(s: &mut AppState) {
+    s.audio.playback.pause();
+}
+
+/// Stop the review transport and forget the auditioned take (its slot stays loaded for replay,
+/// exactly like the strip's Stop).
+pub fn stop_review(s: &mut AppState) {
+    s.audio.playback.stop();
+    if s.console
+        .reviewing()
+        .is_some_and(|review| s.console.auditioned_take == Some(review.take_id))
+    {
+        s.console.auditioned_take = None;
+    }
+    s.console.elapsed_text.set("0:00");
+}
+
+/// Fresh Done: stop the review transport, then close the review — the machine commits the
+/// draft trim to the just-recorded row and the takes list reveals it. Forks from the existing
+/// review's Done, which stays disabled while its draft is unsaved.
+pub fn finish_fresh_review(s: &mut AppState) -> bool {
+    if !s
+        .console
+        .reviewing()
+        .is_some_and(|review| review.fresh && !review.missing)
+    {
+        return false;
+    }
+    stop_review(s);
+    if handle(s, Event::CloseReview) {
+        s.console.review_attempt = s.console.review_attempt.wrapping_add(1);
+        true
+    } else {
+        false
+    }
+}
+
+/// Fresh Try again: discard the just-recorded take (row removed now, audio trashed by the
+/// document worker once the row-removed snapshot is saved — the same ordered path as Delete),
+/// then immediately start a new recording into the same destination. The plan's number is
+/// taken while the discarded row is still present, so the retry never reuses its file name
+/// while that audio is in flight to the Trash. Returns whether a new take started; the caller
+/// announces through `announce_capture` exactly like the record key.
+pub fn try_again_recording(s: &mut AppState) -> bool {
+    let Some(review) = s.console.reviewing().cloned() else {
+        return false;
+    };
+    if !review.fresh || review.missing || s.console.delete_in_flight {
+        return false;
+    }
+    // Validate before discarding anything: a retry that cannot start keeps the take.
+    if s.doc.pending_song.is_some()
+        || s.library.archive_write.is_some()
+        || !s.audio.capture.available()
+    {
+        return false;
+    }
+    let Some(take) = s
+        .doc
+        .song
+        .as_ref()
+        .and_then(|song| song.takes.iter().find(|take| take.id == review.take_id))
+        .cloned()
+    else {
+        return false;
+    };
+    // Same destination the discarded take was recorded into.
+    s.console.record_target = take.section;
+    let Some(plan) = recording_plan(s, None) else {
+        return false;
+    };
+    stop_review(s);
+    remove_take_now(s, take.id);
+    if s.console.reviewing().is_some() {
+        // The removal was refused (a delete or switch got in first): keep the review.
+        return false;
+    }
+    s.console.review_attempt = s.console.review_attempt.wrapping_add(1);
+    sync_bpm(s);
+    s.console.attempt = s.console.attempt.wrapping_add(1);
+    let attempt = s.console.attempt;
+    handle(s, Event::RecordPressed { attempt, plan })
 }
 
 // --- tempo and click --------------------------------------------------------

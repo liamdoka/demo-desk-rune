@@ -19,6 +19,7 @@ use crate::copy;
 use crate::domain::SectionKind;
 use crate::theme::{self, metrics, space, type_};
 use crate::ui::chrome;
+use crate::ui::keycap;
 
 use super::machine::Capture;
 use super::{
@@ -87,12 +88,22 @@ pub(super) fn popover_layer(s: &AppState, k: &Kit) -> Vec<El> {
 
 pub fn view(s: &AppState, k: &Kit) -> El {
     let mut layer = Vec::new();
+    // The pinned take stays put above the takes list in every capture state — including while
+    // a new take records underneath it and while a review sheet edits below it. The one
+    // exception is a first-ever recording: `main_take()` falls back to the fresh take itself,
+    // and showing it as the pinned card would reveal the row the fresh review hides until
+    // Done — so the card is suppressed while that review is open and returns on Done.
+    let fresh_take = s
+        .console
+        .reviewing()
+        .filter(|review| review.fresh)
+        .map(|review| review.take_id);
     let pinned = s
         .doc
         .song
         .as_ref()
-        .filter(|_| s.console.capture.shows_quick_capture())
-        .and_then(|song| Some((song, song.main_take()?)));
+        .and_then(|song| Some((song, song.main_take()?)))
+        .filter(|(_, take)| Some(take.id) != fresh_take);
     let mut pane = col()
         .key("console")
         .w_full()
@@ -123,27 +134,48 @@ pub fn view(s: &AppState, k: &Kit) -> El {
         );
     }
 
-    pane = match &s.console.capture {
-        // Armed/Failed render nothing here: the destination and the record key live in
-        // the footer below, and a failure is already carried by the callout above.
-        Capture::Armed | Capture::Failed { .. } => pane,
-        Capture::Starting { .. } | Capture::Finishing { .. } => pane.child(busy(s, k)),
-        Capture::Recording { .. } => pane.child(recording(s, k)),
-        Capture::Review(review) => pane.child(review::review_card(s, k, review)),
-    };
+    // Starting/Finishing keep their transient busy card between the pinned take and the list;
+    // Recording and Review live in the bottom sheet below instead.
+    if matches!(
+        s.console.capture,
+        Capture::Starting { .. } | Capture::Finishing { .. }
+    ) {
+        pane = pane.child(busy(s, k));
+    }
 
     let pinned_id = pinned.map(|(_, take)| take.id);
     pane = pane.child(takes::list(s, k, pinned_id, &mut layer));
-    // Auditions outside the pinned take (and trim review) still use the shared transport.
-    if pinned_id.is_none()
-        || matches!(s.audio.playback.state(), PlaybackState::Failed(_))
-        || (s.audio.playback.is_active() && s.console.auditioned_take != pinned_id)
-    {
+    if shows_strip(s, pinned_id) {
         pane = pane.child(transport(s, k));
     }
-    pane = pane.child(console_footer(s, k, &mut layer));
+
+    // The bottom surface by state: the recording sheet while recording, the review sheet
+    // while any review is open (no footer record key or chips under it), and the footer —
+    // destination, record key, chips — while Armed/Failed or busy.
+    pane = match &s.console.capture {
+        Capture::Recording { .. } => pane
+            .child(recording_sheet(s, k))
+            .child(console_footer(s, k, &mut layer)),
+        Capture::Review(review) => pane.child(review::review_sheet(s, k, review)),
+        _ => pane.child(console_footer(s, k, &mut layer)),
+    };
 
     pane.children(layer)
+}
+
+/// The shared strip is the supplementary player for auditions outside the pinned take. It
+/// never competes with the recording sheet, and every review carries its own transport inside
+/// the sheet, so the strip stays out of both.
+fn shows_strip(s: &AppState, pinned_id: Option<crate::domain::TakeId>) -> bool {
+    match &s.console.capture {
+        Capture::Starting { .. } | Capture::Recording { .. } | Capture::Finishing { .. } => false,
+        Capture::Review(_) => false,
+        _ => {
+            pinned_id.is_none()
+                || matches!(s.audio.playback.state(), PlaybackState::Failed(_))
+                || (s.audio.playback.is_active() && s.console.auditioned_take != pinned_id)
+        }
+    }
 }
 
 fn header(k: &Kit) -> El {
@@ -279,12 +311,9 @@ pub(super) fn record_key(s: &AppState, k: &Kit) -> El {
         .child(text(label).font(type_::TITLE).color(ink).a11y_hidden())
         .child(el().grow(1.0).a11y_hidden());
     if !busy {
-        key = key.child(
-            text("⌘R")
-                .font(type_::MONO_CAPTION)
-                .color(ink)
-                .a11y_hidden(),
-        );
+        // ⌘R as two physical caps in the button's own ink: near-black on Record take,
+        // the danger ink on Stop recording.
+        key = key.child(keycap::keycaps_on_ink(&["⌘", "R"], ink).key("record-key-shortcut"));
     }
     let key = skin.paint(
         k,
@@ -318,15 +347,34 @@ pub(super) fn record_key(s: &AppState, k: &Kit) -> El {
 
 // --- recording --------------------------------------------------------------
 
-fn recording(s: &AppState, k: &Kit) -> El {
-    let elapsed = s.audio.capture.elapsed();
-    let (target, plan_title) = match &s.console.capture {
-        Capture::Recording { target, plan, .. } => (*target, plan.section_title.clone()),
-        _ => (None, String::new()),
-    };
-    // An entire-song take (`None`) is tagged as such — never as a fallback Verse/Untitled. A
-    // section take whose section is no longer in the open song keeps the plan's snapshot title.
-    let tag = match target {
+/// The red live dot and its tracked label, shared by the recording and fresh-review sheets.
+pub(super) fn live_label(k: &Kit, label: &str) -> El {
+    row()
+        .gap(6.0)
+        .center_y()
+        .child(
+            el().size(8.0, 8.0)
+                .radius(4.0)
+                .fill(theme::record_red(k.dark))
+                .a11y_hidden(),
+        )
+        .child(
+            text(label.to_owned())
+                .font(TextStyle::new(11.0, 700.0).lh(14.0).tracking(0.8))
+                .color(theme::record_red(k.dark)),
+        )
+}
+
+/// A take's section tag: the section's live kind/title when it is still in the open song, its
+/// snapshot otherwise. An entire-song take (`None`) is tagged as such — never as a fallback
+/// Verse/Untitled.
+pub(super) fn section_tag_for(
+    s: &AppState,
+    k: &Kit,
+    section: Option<crate::domain::SectionId>,
+    fallback_title: &str,
+) -> El {
+    match section {
         None => chrome::section_tag(k, k.dark, SectionKind::Intro, crate::domain::ENTIRE_SONG),
         Some(id) => match s
             .doc
@@ -349,40 +397,66 @@ fn recording(s: &AppState, k: &Kit) -> El {
                 k,
                 k.dark,
                 SectionKind::Intro,
-                if plan_title.trim().is_empty() {
+                if fallback_title.trim().is_empty() {
                     crate::domain::ENTIRE_SONG
                 } else {
-                    &plan_title
+                    fallback_title
                 },
             ),
         },
-    };
+    }
+}
 
+/// The bottom recording sheet: the live header (section tag on the right carries the
+/// attribution, so the footer destination selector is not repeated here), the clock and input
+/// meter, the live waveform, and the one Stop recording key.
+fn recording_sheet(s: &AppState, k: &Kit) -> El {
+    let elapsed = s.audio.capture.elapsed();
+    let (target, plan_title) = match &s.console.capture {
+        Capture::Recording { target, plan, .. } => (*target, plan.section_title.clone()),
+        _ => (None, String::new()),
+    };
     col()
-        .key("console-recording")
+        .key("recording-sheet")
         .w_full()
+        // A half-point top rule (drawn inside the sheet's bounds, so it adds no height)
+        // separates the sheet from the takes list above it.
+        .border_sides([0.5, 0.0, 0.0, 0.0], k.c.border_muted)
         .gap(space::S2)
         .child(
             row()
                 .w_full()
-                .gap(space::S3)
                 .justify_between()
                 .center_y()
-                .child(
-                    text(clock(elapsed))
-                        .font(ELAPSED)
-                        .color(k.c.text_base)
-                        .live_text(&s.console.elapsed_text),
-                )
-                .child(meter(s, k)),
+                .child(live_label(k, "RECORDING"))
+                .child(section_tag_for(s, k, target, &plan_title)),
         )
-        .child(waveform_card(
-            s,
-            k,
-            tag,
-            &format!("0:00 – {}", clock(elapsed)),
-            &format!("Live waveform, {} recorded", clock(elapsed)),
-        ))
+        .child(
+            col()
+                .key("console-recording")
+                .w_full()
+                .gap(space::S2)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(space::S3)
+                        .justify_between()
+                        .center_y()
+                        .child(
+                            text(clock(elapsed))
+                                .font(ELAPSED)
+                                .color(k.c.text_base)
+                                .live_text(&s.console.elapsed_text),
+                        )
+                        .child(meter(s, k)),
+                )
+                .child(waveform_card(
+                    s,
+                    k,
+                    &format!("Live waveform, {} recorded", clock(elapsed)),
+                )),
+        )
+        .child(record_key(s, k))
 }
 
 fn meter(s: &AppState, k: &Kit) -> El {
@@ -421,7 +495,7 @@ pub(super) fn live_peaks(s: &AppState) -> Peaks {
     s.audio.capture.peaks().clone()
 }
 
-fn waveform_card(s: &AppState, k: &Kit, tag: El, trailing: &str, summary: &str) -> El {
+fn waveform_card(s: &AppState, k: &Kit, summary: &str) -> El {
     let peaks = live_peaks(s);
     let dark = k.dark;
     let canvas = canvas_with_live(&peaks.revision(), move |[w, h], _scale, shape| {
@@ -436,26 +510,7 @@ fn waveform_card(s: &AppState, k: &Kit, tag: El, trailing: &str, summary: &str) 
     .w_full()
     .h(metrics::WAVE_CARD_H);
 
-    chrome::card_surface(
-        k,
-        col()
-            .key("waveform-card")
-            .gap(space::S1)
-            .child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .center_y()
-                    .child(tag)
-                    .child(
-                        text(trailing.to_string())
-                            .font(CAPTION)
-                            .color(k.c.text_faint),
-                    ),
-            )
-            .child(chrome::hairline(k, 2.0))
-            .child(canvas),
-    )
+    chrome::card_surface(k, col().key("waveform-card").child(canvas))
 }
 
 fn live_bars(mut shape: Shape, w: f32, h: f32, values: &[f32], dark: bool) -> Shape {
@@ -481,29 +536,39 @@ fn live_bars(mut shape: Shape, w: f32, h: f32, values: &[f32], dark: bool) -> Sh
 // --- metronome --------------------------------------------------------------
 
 fn console_footer(s: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
-    // The one bottom bar, top to bottom: hairline, then (Armed/Failed with a song
-    // open) the record destination, the record key, and the Input & Mix / Metronome
-    // chip row. The take list grows/shrinks above it, so the footer stays pinned to
-    // the bottom of the pane in every capture state.
+    // The bottom bar under the takes list (and under the recording sheet while recording):
+    //
+    // * Armed/Failed: the record destination, the record key, then the chips — no hairline
+    //   above the destination.
+    // * Starting/Finishing: the hairline, the Cancel recording key, then the chips.
+    // * Recording: only the chips — the sheet above carries the one Stop key.
+    //
+    // Review mounts no footer at all: the review sheet is the bottom surface there.
+    let chips = row()
+        .w_full()
+        .justify_between()
+        .center_y()
+        .gap(space::S1)
+        .child(input_chip(s, k))
+        .child(metronome_chip(s, k));
     let mut footer = col()
         .key("console-footer")
         .w_full()
         .gap(space::S2)
-        .pb(space::S1)
-        .child(chrome::hairline(k, 1.0));
-    if matches!(s.console.capture, Capture::Armed | Capture::Failed { .. }) && s.doc.song.is_some()
-    {
-        footer = footer.child(quick::destination(s, k, layer));
+        .pb(space::S1);
+    match &s.console.capture {
+        Capture::Armed | Capture::Failed { .. } => {
+            if s.doc.song.is_some() {
+                footer = footer.child(quick::destination(s, k, layer));
+            }
+            footer.child(record_key(s, k)).child(chips)
+        }
+        Capture::Recording { .. } => footer.child(chips),
+        _ => footer
+            .child(chrome::hairline(k, 1.0))
+            .child(record_key(s, k))
+            .child(chips),
     }
-    footer.child(record_key(s, k)).child(
-        row()
-            .w_full()
-            .justify_between()
-            .center_y()
-            .gap(space::S1)
-            .child(input_chip(s, k))
-            .child(metronome_chip(s, k)),
-    )
 }
 
 fn metronome_chip(s: &AppState, k: &Kit) -> El {

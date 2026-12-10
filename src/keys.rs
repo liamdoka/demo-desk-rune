@@ -14,7 +14,7 @@ use crate::app::{AppState, Selection};
 /// never be menu equivalents. This table is the single source the page renders, so a new bare
 /// binding is listed as soon as it is added here.
 pub struct BareKey {
-    /// Keycaps as `Keybind` draws them.
+    /// Keycaps as the keycap component draws them.
     pub keys: &'static [&'static str],
     /// What the binding does, in the page's words.
     pub action: &'static str,
@@ -505,11 +505,95 @@ mod tests {
             rt.state.error
         );
 
-        // The strip's own play key is disabled in the same state and the action refuses too.
-        rt.click("strip-play");
-        rt.frame(0.0);
+        // No strip competes with the recording sheet while a take is live.
+        assert!(
+            rt.find("strip-play").is_none(),
+            "no shared transport during a take"
+        );
         assert_eq!(rt.state.audio.playback.state(), PlaybackState::Idle);
         assert!(rt.state.console.capture.is_recording());
+    }
+
+    /// Mono 16-bit WAV; `AudioClip` decodes it without a codec feature.
+    fn write_wav(path: &Path, seconds: f64) {
+        const RATE: u32 = 8_000;
+        let frames = (seconds * f64::from(RATE)).round() as u32;
+        let data_len = frames * 2;
+        let mut bytes = Vec::with_capacity(44 + data_len as usize);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // mono
+        bytes.extend_from_slice(&RATE.to_le_bytes());
+        bytes.extend_from_slice(&(RATE * 2).to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        for frame in 0..frames {
+            let sample = ((frame as f32 * 0.05).sin() * 0.2 * f32::from(i16::MAX)) as i16;
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        std::fs::create_dir_all(path.parent().expect("take folder")).expect("take folder");
+        std::fs::write(path, bytes).expect("wav fixture");
+    }
+
+    #[test]
+    fn space_in_review_plays_and_pauses_the_draft() {
+        let root = TempRoot::new("keys-space-review");
+        let mut s = song_state(&root);
+        let (song_id, file, id) = {
+            let song = s.doc.song.as_ref().expect("song");
+            let take = &song.takes[0];
+            (song.id, take.file.clone(), take.id)
+        };
+        let store = s.console.store().expect("temp store");
+        write_wav(&store.take_path(song_id, &file), 2.0);
+        // An existing review whose draft differs from the stored full trim.
+        s.console.capture = Capture::Review(crate::ui::console::Review::new(
+            id,
+            0.5,
+            1.5,
+            2.0,
+            vec![0.5; 160],
+        ));
+        let mut rt = runtime(s);
+        assert!(rt.find("strip-play").is_none(), "no shared strip in review");
+        assert!(
+            rt.find("review-play").is_some(),
+            "the sheet transport mounts"
+        );
+
+        rt.key(space());
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.audio.playback.state(),
+            PlaybackState::Playing,
+            "Space plays from a review"
+        );
+        assert_eq!(
+            rt.state.audio.playback.trim(),
+            (0.5, 1.5),
+            "Space auditions the draft, not the stored trim"
+        );
+
+        rt.key(space());
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.audio.playback.state(),
+            PlaybackState::Paused,
+            "Space pauses while the draft plays"
+        );
+
+        rt.key(space());
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.audio.playback.state(),
+            PlaybackState::Playing,
+            "Space resumes the paused draft"
+        );
     }
 
     #[test]

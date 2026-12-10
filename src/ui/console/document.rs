@@ -46,6 +46,22 @@ pub fn save_version(
     Some(new_id)
 }
 
+/// Write a fresh review's draft trim onto the just-recorded row itself. A draft end at (or
+/// past) the measured duration stores the `0.0` end-of-file convention, exactly as a saved
+/// version does. The main take is never moved. Returns whether the row was found.
+pub fn commit_trim(song: &mut Song, take_id: TakeId, start: f64, end: f64) -> bool {
+    let Some(take) = song.takes.iter_mut().find(|take| take.id == take_id) else {
+        return false;
+    };
+    take.trim_end = if end >= take.duration {
+        0.0
+    } else {
+        end.max(start + crate::domain::MIN_TRIM_DURATION)
+    };
+    take.trim_start = start.max(0.0);
+    true
+}
+
 /// Remove a take row. Returns its file when no remaining row references it, which is the only
 /// case in which the caller may trash the audio.
 pub fn trash_take(song: &mut Song, take_id: TakeId) -> Option<String> {
