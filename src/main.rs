@@ -32,6 +32,7 @@ const SCENES: &[Scene] = &[
     ("empty", ui::library::scene_empty),
     ("library", ui::library::scene_library),
     ("library-archived", ui::library::scene_library_archived),
+    ("confirm-archive", ui::overlays::scene_confirm_archive),
     (
         "library-launch-error",
         ui::library::scene_library_launch_error,
