@@ -343,7 +343,19 @@ impl PeaksFile {
     /// A silent take reads as uniform floor bars so the card looks loaded, exactly as the Swift
     /// `TakeWaveform` did.
     pub fn bars(&self, bars: usize) -> Vec<f32> {
-        let down = downsample(&self.peaks, bars);
+        Self::scaled_bars(&self.peaks, bars)
+    }
+
+    /// Bars for the audible range, so the playhead and the preview share the same time scale.
+    pub(crate) fn trimmed_bars(&self, start: f64, end: f64, bars: usize) -> Vec<f32> {
+        let rate = f64::from(self.sample_rate) / f64::from(self.bucket_frames.max(1));
+        let start = ((start * rate).floor() as usize).min(self.peaks.len());
+        let end = ((end * rate).ceil() as usize).clamp(start, self.peaks.len());
+        Self::scaled_bars(&self.peaks[start..end], bars)
+    }
+
+    fn scaled_bars(peaks: &[f32], bars: usize) -> Vec<f32> {
+        let down = downsample(peaks, bars);
         let loudest = down.iter().copied().fold(0.0, f32::max);
         if loudest <= 0.0 {
             return vec![FLOOR; down.len().max(1)];

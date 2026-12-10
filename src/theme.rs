@@ -27,16 +27,18 @@ pub use rune::tok::{radius, space};
 pub mod metrics {
     // Window and panes.
     pub const SIDEBAR_W: f32 = 232.0;
-    pub const CONSOLE_W: f32 = 440.0;
+    pub const CONSOLE_W: f32 = 320.0;
+    pub const CONSOLE_MIN_W: f32 = 300.0;
+    pub const CONSOLE_MAX_W: f32 = 460.0;
     pub const WINDOW_MIN: (f32, f32) = (1140.0, 640.0);
     pub const WINDOW_MIN_FOCUS: (f32, f32) = (760.0, 640.0);
     /// 1 point at 1×; U08 draws hairline dividers at `1.0 / scale`.
     pub const HAIRLINE: f32 = 1.0;
 
     // Console.
-    pub const CONSOLE_PAD: f32 = 20.0;
+    pub const CONSOLE_PAD: f32 = 18.0;
     pub const CARD_RADIUS: f32 = 10.0;
-    pub const RECORD_KEY: f32 = 92.0;
+    pub const RECORD_KEY_H: f32 = 43.0;
     pub const WAVE_CARD_H: f32 = 132.0;
     pub const STRIP_H: f32 = 52.0;
 

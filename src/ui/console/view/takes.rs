@@ -10,12 +10,13 @@ use crate::domain::{Song, Take, TakeId, format_duration, main_take, take_display
 use crate::theme::{self, space, type_};
 use crate::ui::chrome;
 
+use super::super::actions::{is_auditioning, toggle_take_playback};
 use super::super::{delete_take, open_review, play_take, reveal_take, set_main_take};
 use super::{CAPTION, FLAG};
 
 // --- take list --------------------------------------------------------------
 
-pub(super) fn list(s: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
+pub(super) fn list(s: &AppState, k: &Kit, pinned: Option<TakeId>, layer: &mut Vec<El>) -> El {
     let mut list = col()
         .key("take-list")
         .w_full()
@@ -29,15 +30,26 @@ pub(super) fn list(s: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
                 .color(k.c.text_faint),
         );
     };
-    let main_id = main_take(song).map(|take| take.id);
+    let count = song.takes.len() - usize::from(pinned.is_some());
+    if pinned.is_some() && count == 0 {
+        return list;
+    }
     list = list.child(
         row()
             .w_full()
             .justify_between()
             .center_y()
-            .child(text("TAKES").font(type_::SECTION).color(k.c.text_faint))
             .child(
-                text(song.takes.len().to_string())
+                text(if pinned.is_some() {
+                    "Other takes"
+                } else {
+                    "All takes"
+                })
+                .font(type_::TITLE)
+                .color(k.c.text_base),
+            )
+            .child(
+                text(count.to_string())
                     .font(type_::META)
                     .color(k.c.text_faint),
             ),
@@ -52,8 +64,22 @@ pub(super) fn list(s: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
         );
     }
     let mut rows = col().w_full().gap(2.0);
-    for take in song.takes.iter().rev() {
-        rows = rows.child(take_row(s, k, song, take, main_id, layer));
+    let main_id = main_take(song).map(|take| take.id);
+    for take in song
+        .takes
+        .iter()
+        .rev()
+        .filter(|take| Some(take.id) != pinned)
+    {
+        rows = rows.child(take_row(
+            s,
+            k,
+            song,
+            take,
+            Some(take.id) == main_id,
+            false,
+            layer,
+        ));
     }
     list.child(
         rows.w_full()
@@ -125,12 +151,13 @@ pub(super) fn menu_layer(s: &AppState, k: &Kit) -> Vec<El> {
     layer
 }
 
-fn take_row(
+pub(super) fn take_row(
     s: &AppState,
     k: &Kit,
     song: &Song,
     take: &Take,
-    main_id: Option<TakeId>,
+    is_main: bool,
+    pinned: bool,
     layer: &mut Vec<El>,
 ) -> El {
     let id = take.id;
@@ -149,7 +176,7 @@ fn take_row(
     let dark = k.dark;
 
     let mut flags = row().gap(4.0).center_y();
-    if main_id == Some(id) {
+    if is_main && !pinned {
         flags = flags.child(text("MAIN").font(FLAG).color(theme::record_red(dark)));
     }
     if shared {
@@ -197,7 +224,7 @@ fn take_row(
         .item(
             MenuItem::new("Set as Main")
                 .key(format!("take-main-{id}"))
-                .checked(main_id == Some(id))
+                .checked(is_main)
                 .on_select(move |s: &mut AppState| {
                     s.console.menu_take = None;
                     set_main_take(s, id);
@@ -223,15 +250,17 @@ fn take_row(
         )
         .build_overlay(k, layer);
 
-    row()
+    let mut body = row()
         .key(format!("take-{id}"))
         .w_full()
-        .h(44.0)
-        .px(space::S2)
+        .h(if pinned { 58.0 } else { 48.0 })
+        .px(if pinned { 0.0 } else { space::S1 })
         .radius(k.radius.md)
         .center_y()
         .gap(space::S1)
-        .fill(if selected {
+        .fill(if pinned {
+            k.c.bg_base
+        } else if selected {
             k.c.surface_raised_base
         } else {
             k.c.bg_base
@@ -241,7 +270,7 @@ fn take_row(
             "{}, {}{}{}",
             take_display_name(take),
             format_duration(take.effective_duration()),
-            if main_id == Some(id) { ", main" } else { "" },
+            if is_main { ", main" } else { "" },
             if missing { ", audio missing" } else { "" }
         ))
         .on_press(move |s: &mut AppState| open_review(s, id))
@@ -252,26 +281,70 @@ fn take_row(
             // One menu at a time across the two panes.
             s.library.menu = None;
             s.console.take_context = Some(super::super::TakeContext { take: id, point });
-        })
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(take_display_name(take))
-                        .font(type_::TAKE_NAME)
-                        .color(k.c.text_base)
-                        .truncate(),
-                )
-                .child(flags),
-        )
-        .child(
+        });
+    if !pinned {
+        let playing = is_auditioning(s, id)
+            && s.audio.playback.state() == crate::audio::playback::PlaybackState::Playing;
+        body = body.child(
+            IconButton::new(if playing {
+                &chrome::icons::PAUSE
+            } else {
+                &chrome::icons::PLAY
+            })
+            .variant(IconButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .label(format!(
+                "{} {}",
+                if playing { "Pause" } else { "Play" },
+                take_display_name(take)
+            ))
+            .disabled(
+                missing
+                    || s.console.capture.attempt().is_some()
+                    || s.doc.pending_song.is_some()
+                    || s.library.archive_write.is_some(),
+            )
+            .on_press(move |s: &mut AppState| toggle_take_playback(s, id))
+            .build(k)
+            .key(format!("take-audition-{id}")),
+        );
+    }
+    let section = if !pinned && song.takes.last().is_some_and(|latest| latest.id == id) {
+        format!("{} · Latest", take.section_snapshot)
+    } else {
+        take.section_snapshot.clone()
+    };
+    body = body.child(
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(2.0)
+            .child(
+                text(format!("Take {}", take.number))
+                    .font(if pinned {
+                        rune::TextStyle::new(25.0, 680.0).lh(30.0)
+                    } else {
+                        type_::TAKE_NAME
+                    })
+                    .color(k.c.text_base)
+                    .truncate(),
+            )
+            .child(
+                text(section)
+                    .font(type_::META)
+                    .color(k.c.text_muted)
+                    .truncate(),
+            )
+            .child(flags),
+    );
+    if !pinned {
+        body = body.child(
             text(format_duration(take.effective_duration()))
                 .font(CAPTION)
                 .color(k.c.text_faint),
-        )
-        .child(trigger)
+        );
+    }
+    body.child(trigger)
 }
 
 #[cfg(test)]

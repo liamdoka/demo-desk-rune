@@ -156,7 +156,7 @@ pub struct Overlays {
     export_worker: Option<task::Queue<ExportWork>>,
     /// The 232 pt library pane (`220…320`).
     pub sidebar_pane: PaneState,
-    /// The 440 pt console pane (`400…460`).
+    /// The Takes inspector pane (`300…460`).
     pub console_pane: PaneState,
     /// The toolbar's More menu is open. The kit menu owns keyboard navigation, dismissal and
     /// focus return to the button; this flag is only the open state.
@@ -173,7 +173,10 @@ impl Default for Overlays {
             export_attempt: 0,
             export_worker: None,
             sidebar_pane: PaneState::new(232.0).range(220.0, 320.0),
-            console_pane: PaneState::new(440.0).range(400.0, 460.0),
+            console_pane: PaneState::new(crate::theme::metrics::CONSOLE_W).range(
+                crate::theme::metrics::CONSOLE_MIN_W,
+                crate::theme::metrics::CONSOLE_MAX_W,
+            ),
             more: false,
             next_toast: 0,
         }

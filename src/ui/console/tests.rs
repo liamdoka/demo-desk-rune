@@ -658,6 +658,33 @@ fn real_record_key_paints_starting_while_backend_start_is_blocked() {
 }
 
 #[test]
+fn quick_capture_records_into_the_section_picked_in_its_menu() {
+    let root = TempRoot::new("quick-capture-destination");
+    let song = song_in(&root);
+    let target = song
+        .sections()
+        .into_iter()
+        .nth(1)
+        .expect("second section")
+        .id;
+    let mut state = app_with(song, &root);
+    let (backend, _) =
+        TestBackend::new(root.path().join("take.part"), root.path().join("take.m4a"));
+    state.audio.capture.set_backend(Box::new(backend));
+    let mut rt = render(state);
+    rt.click("record-destination-trigger");
+    rt.frame(0.0);
+    rt.click(&format!("record-destination-{target}"));
+    rt.frame(0.0);
+    assert!(matches!(rt.state.selection, Selection::Section { section, .. } if section == target));
+    rt.click("record-key");
+    rt.frame(0.0);
+    assert!(
+        matches!(&rt.state.console.capture, Capture::Recording { plan, .. } if plan.section == target)
+    );
+}
+
+#[test]
 fn real_record_key_paints_finishing_while_finalization_is_blocked() {
     for cancel in [false, true] {
         let root = TempRoot::new("capture-slow-stop");

@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rune::{
-    AudioClip, AudioClipPlayer, AudioEvent, AudioLoopBounds, AudioOutputState, Live, Waker,
+    AudioClip, AudioClipPlayer, AudioEvent, AudioLoopBounds, AudioOutputState, Live, LiveRev, Waker,
 };
 
 /// How often `poll` may publish a new progress value while a take plays.
@@ -90,6 +90,7 @@ pub struct Playback {
     loading: bool,
     state: PlaybackState,
     progress: Live<f32>,
+    progress_revision: LiveRev,
     /// Last value handed to `progress`, kept to suppress duplicate publications.
     published: f32,
     /// Audible part of the take in decoded PCM frames.
@@ -121,6 +122,7 @@ impl Playback {
             loading: false,
             state: PlaybackState::Idle,
             progress: Live::new(0.0),
+            progress_revision: LiveRev::new(),
             published: 0.0,
             range: 0..0,
             duration: 0.0,
@@ -292,6 +294,11 @@ impl Playback {
         self.progress.clone()
     }
 
+    /// Invalidate canvases that draw the same playhead inside their waveform.
+    pub(crate) fn progress_revision(&self) -> &LiveRev {
+        &self.progress_revision
+    }
+
     /// Seconds heard inside the trimmed window (0..[`Self::duration`]).
     pub fn elapsed(&self) -> f64 {
         let Some(slot) = &self.slot else { return 0.0 };
@@ -334,7 +341,9 @@ impl Playback {
         slot.player.seek_frame(frame);
         self.last_publish = None;
         self.published = fraction;
-        self.progress.set(fraction);
+        if self.progress.set(fraction) {
+            self.progress_revision.bump();
+        }
     }
 
     /// Seek to `seconds` **inside the trim window** (0..[`Self::duration`]), clamped to it.
@@ -485,8 +494,8 @@ impl Playback {
         let value = value.clamp(0.0, 1.0);
         let changed = (value - self.published).abs() >= PROGRESS_EPSILON;
         self.published = value;
-        if changed {
-            self.progress.set(value);
+        if changed && self.progress.set(value) {
+            self.progress_revision.bump();
         }
     }
 

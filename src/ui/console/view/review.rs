@@ -46,7 +46,14 @@ pub(super) fn review_card(s: &AppState, k: &Kit, review: &Review) -> El {
                 .child(
                     col()
                         .gap(2.0)
-                        .child(text(name.clone()).font(REVIEW_NAME).color(k.c.text_base))
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(
+                            text(name.clone())
+                                .font(REVIEW_NAME)
+                                .color(k.c.text_base)
+                                .truncate(),
+                        )
                         .child(
                             text(format_duration(review.draft_duration()))
                                 .font(type_::META)
@@ -90,8 +97,23 @@ pub(super) fn review_card(s: &AppState, k: &Kit, review: &Review) -> El {
                         .key("review-revert"),
                 )
                 .child(el().grow(1.0).a11y_hidden())
-                .child(record_key(s, k)),
+                .child(done_button(k, changed)),
         )
+        .child(record_key(s, k))
+}
+
+fn done_button(k: &Kit, changed: bool) -> El {
+    Button::new("Done")
+        .variant(ButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .disabled(changed)
+        .on_press(|s: &mut AppState| {
+            if super::super::handle(s, super::super::Event::CloseReview) {
+                s.console.review_attempt = s.console.review_attempt.wrapping_add(1);
+            }
+        })
+        .build(k)
+        .key("review-done")
 }
 
 fn missing_card(s: &AppState, k: &Kit, review: &Review, name: &str) -> El {
@@ -166,7 +188,8 @@ fn missing_card(s: &AppState, k: &Kit, review: &Review, name: &str) -> El {
                         .child(el().grow(1.0).a11y_hidden()),
                 ),
         ))
-        .child(row().w_full().justify_end().child(record_key(s, k)))
+        .child(row().w_full().justify_end().child(done_button(k, false)))
+        .child(record_key(s, k))
 }
 
 fn trim_card(s: &AppState, k: &Kit, review: &Review) -> El {

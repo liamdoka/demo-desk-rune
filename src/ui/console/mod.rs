@@ -4,7 +4,7 @@
 //!
 //! * [`machine`] — the pure `Capture` state machine and its effects.
 //! * [`metronome`] — the click generator and its audio thread.
-//! * [`view`] — the 440 pt rail: record key, tempo/click, meter, live waveform, trim review,
+//! * [`view`] — the Takes inspector: record key, metronome, meter, live waveform, trim review,
 //!   take list and the input/mix popover.
 //! * [`actions`] — user verbs, playback/host hooks and [`poll`]; [`document`] — pure take edits;
 //!   [`scenes`] — the five fixtures.
@@ -79,6 +79,10 @@ pub struct Console {
     /// The take row selected by review (the console's own selection; `AppState::Selection` is
     /// the sheet/sidebar's and must not be rewritten by a take edit).
     pub selected_take: Option<TakeId>,
+    /// The take loaded in the player, independent of the row selected for review.
+    pub(super) auditioned_take: Option<TakeId>,
+    main_waveform: Option<MainWaveform>,
+    record_target_open: bool,
     /// Metronome switch. The click is a user preference, so it survives a take.
     pub click: bool,
     /// Persisted channel mode (`stereo` / `mix` / `left` / `right`); loudness edits affect
@@ -132,6 +136,9 @@ impl Default for Console {
             capture: Capture::Armed,
             attempt: 0,
             selected_take: None,
+            auditioned_take: None,
+            main_waveform: None,
+            record_target_open: false,
             click: false,
             channels: ChannelMode::default(),
             channel_mode_error: None,
@@ -185,6 +192,11 @@ impl Console {
     pub fn reviewing(&self) -> Option<&Review> {
         self.capture.review()
     }
+}
+
+struct MainWaveform {
+    take: TakeId,
+    bars: std::sync::Arc<std::sync::OnceLock<Vec<f32>>>,
 }
 
 // --- events and effects -----------------------------------------------------

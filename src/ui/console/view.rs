@@ -10,7 +10,8 @@ use rune::{
 };
 use rune_kit::glyphs;
 use rune_kit::{
-    Button, ButtonVariant, Callout, ControlSize, IconButton, IconButtonVariant, Kit, Switch,
+    Button, ButtonSkin, ButtonVariant, Callout, ControlSize, IconButton, IconButtonVariant, Kit,
+    State, Switch,
 };
 
 use crate::app::{AppState, ErrorKind};
@@ -23,8 +24,8 @@ use crate::ui::chrome;
 
 use super::machine::Capture;
 use super::{
-    cancel_recording, dismiss_failure, nudge_bpm, seek_fraction, seek_seconds, set_bpm, set_click,
-    start_recording, stop_recording, toggle_input_popover,
+    cancel_recording, commit_bpm, dismiss_failure, nudge_bpm, seek_fraction, seek_seconds,
+    set_click, start_recording, stop_recording, toggle_input_popover,
 };
 
 const PLAY_LABEL: &str = "Play";
@@ -63,10 +64,10 @@ const fn mono(size: f32, weight: f32) -> TextStyle {
 }
 
 mod input;
+mod quick;
 mod review;
 mod takes;
 
-/// The 440 pt rail. `k` is the shell's kit (Escape-aware); `s` is read only.
 /// The Input & Mix body for the shell's overlay layer (the console also mounts its own copy).
 pub(super) fn input_mix_body(s: &AppState, k: &Kit) -> El {
     input::input_body(s, k)
@@ -79,14 +80,18 @@ pub(super) fn take_menu_layer(s: &AppState, k: &Kit) -> Vec<El> {
 
 pub fn view(s: &AppState, k: &Kit) -> El {
     let mut layer = Vec::new();
+    let pinned = s
+        .doc
+        .song
+        .as_ref()
+        .filter(|_| s.console.capture.shows_quick_capture())
+        .and_then(|song| Some((song, song.main_take()?)));
     let mut pane = col()
         .key("console")
         .w_full()
         .h_full()
         .gap(space::S2)
         .padding(metrics::CONSOLE_PAD)
-        // The transport is the last child and beds into the pane's bottom edge; its side
-        // alignment still comes from the console's 20 pt padding.
         .pb(0.0);
 
     pane = pane.child(header(s, k));
@@ -108,21 +113,26 @@ pub fn view(s: &AppState, k: &Kit) -> El {
     }
 
     pane = match &s.console.capture {
-        Capture::Armed | Capture::Failed { .. } => pane.child(armed(s, k)),
+        Capture::Armed | Capture::Failed { .. } => pane.child(armed(s, k, &mut layer)),
         Capture::Starting { .. } | Capture::Finishing { .. } => pane.child(busy(s, k)),
         Capture::Recording { .. } => pane.child(recording(s, k)),
         Capture::Review(review) => pane.child(review::review_card(s, k, review)),
     };
 
-    pane = pane.child(metronome_row(s, k));
-    pane = pane.child(takes::list(s, k, &mut layer));
-    // The player strip sits at the console's foot, last in the layout flow. The take list above
-    // it grows, so the strip stays bottom-aligned however many takes there are; Focus Mode hides
-    // the whole console (and with it the strip).
-    pane = pane.child(transport(s, k));
+    if let Some((song, take)) = pinned {
+        pane = pane.child(quick::main_card(s, k, song, take, &mut layer));
+    }
+    let pinned_id = pinned.map(|(_, take)| take.id);
+    pane = pane.child(takes::list(s, k, pinned_id, &mut layer));
+    // Non-main auditions and trim review still use the shared transport.
+    if pinned_id.is_none()
+        || matches!(s.audio.playback.state(), PlaybackState::Failed(_))
+        || (s.audio.playback.is_active() && s.console.auditioned_take != pinned_id)
+    {
+        pane = pane.child(transport(s, k));
+    }
+    pane = pane.child(console_footer(s, k));
 
-    // The console keeps its own overlay layer so a take menu or the input popover can be wired
-    // before the shell's layer learns about it (U15 may move this to `overlays::layer`).
     input::overlay(s, k, &mut layer);
 
     pane.children(layer)
@@ -136,11 +146,18 @@ fn header(s: &AppState, k: &Kit) -> El {
         .center_y()
         .gap(space::S2)
         .child(
-            text(copy::RECORD_TAKE)
-                .font(type_::TITLE)
+            text("Takes")
+                .font(TextStyle::new(25.0, 680.0).lh(32.0))
                 .color(k.c.text_base),
         )
-        .child(input_chip(s, k))
+        .child(
+            text(s.doc.song.as_ref().map_or("", |song| song.name.as_str()))
+                .font(type_::META)
+                .color(k.c.text_muted)
+                .min_w(0.0)
+                .shrink()
+                .truncate(),
+        )
 }
 
 fn input_chip(s: &AppState, k: &Kit) -> El {
@@ -151,13 +168,14 @@ fn input_chip(s: &AppState, k: &Kit) -> El {
         .and_then(|id| s.console.devices.iter().find(|device| &device.id == id))
         .map(|device| device.name.clone())
         .unwrap_or_else(|| "System Default".to_string());
-    Button::new(label)
+    Button::new("Input & Mix")
         .variant(ButtonVariant::Ghost)
         .control_size(ControlSize::Small)
         .icon(&MIC)
         .trailing(icon(&glyphs::CHEVRON_DOWN, 10.0))
         .on_press(|s: &mut AppState| toggle_input_popover(s))
         .build(k)
+        .help(format!("Input: {label}"))
         .key("console-input")
 }
 
@@ -172,29 +190,20 @@ fn mic_blocked(s: &AppState) -> bool {
     )
 }
 
-fn armed(s: &AppState, k: &Kit) -> El {
-    // The caption under the key mirrors its state (#51): why it is disabled with no song, or
-    // that the blocked-mic key retries rather than records afresh.
-    let caption = if s.doc.song.is_none() {
-        copy::RECORD_NO_SONG_HELP
-    } else if mic_blocked(s) {
-        copy::RECORD_RETRY
+fn armed(s: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
+    let body = col().key("console-armed").w_full().gap(space::S2);
+    if s.doc.song.is_some() {
+        body.child(quick::destination(s, k, layer))
+            .child(record_key(s, k))
     } else {
-        copy::RECORD_TAKE
-    };
-    col()
-        .key("console-armed")
-        .w_full()
-        .items_center()
-        .py(space::S3)
-        .gap(space::S2)
-        .child(record_key(s, k))
-        .child(
-            text(caption)
+        body.child(record_key(s, k)).child(
+            text(copy::RECORD_NO_SONG_HELP)
                 .font(type_::LABEL)
                 .color(k.c.text_muted)
+                .wrap()
                 .a11y_hidden(),
         )
+    }
 }
 
 fn busy(s: &AppState, k: &Kit) -> El {
@@ -251,6 +260,8 @@ pub(super) fn record_key(s: &AppState, k: &Kit) -> El {
     let review_changed = s.console.reviewing().is_some_and(|review| review.changed());
     let (label, help) = if recording {
         (copy::STOP_RECORDING, copy::STOP_RECORDING)
+    } else if busy {
+        ("Cancel recording", "Cancel recording")
     } else if blocked {
         // The single retry path after a mic-denied failure: labelled as a retry, with the mic
         // glyph instead of the record disc, and help naming the fix.
@@ -263,15 +274,21 @@ pub(super) fn record_key(s: &AppState, k: &Kit) -> El {
     } else {
         (copy::RECORD_TAKE, copy::RECORD_TAKE)
     };
-    let red = theme::record_red(k.dark);
-    // No song: dimmed so the disabled state reads at a glance, not only in the a11y tree.
-    let fill = if no_song { red.alpha(0.35) } else { red };
-    let mut key = el()
+    let variant = if recording {
+        ButtonVariant::Danger
+    } else {
+        ButtonVariant::Contrast
+    };
+    let skin = ButtonSkin::for_variant(k, variant);
+    let ink = skin.ink;
+    let mut key = row()
         .key("record-key")
-        .size(metrics::RECORD_KEY, metrics::RECORD_KEY)
-        .radius(metrics::RECORD_KEY / 2.0)
-        .fill(fill)
-        .center()
+        .w_full()
+        .h(metrics::RECORD_KEY_H)
+        .px(11.0)
+        .gap(space::S1)
+        .radius(k.radius.md)
+        .center_y()
         .role("button")
         .label(label)
         .help(help)
@@ -282,28 +299,34 @@ pub(super) fn record_key(s: &AppState, k: &Kit) -> El {
         // still be read aloud (#51).
         key = key.description(help);
     }
-    if busy {
-        key = key.child(rune_kit::Spinner::new().size(28.0).build(k));
-    } else if recording {
-        // Stop: a 28 pt square, the shipped shape.
+    if recording || busy {
+        key = key.child(el().size(8.0, 8.0).radius(1.0).fill(ink).a11y_hidden());
+    } else if blocked {
+        key = key.child(icon(&MIC, 13.0).color(ink).a11y_hidden());
+    } else {
+        key = key.child(el().size(8.0, 8.0).radius(4.0).fill(ink).a11y_hidden());
+    }
+    key = key
+        .child(text(label).font(type_::TITLE).color(ink).a11y_hidden())
+        .child(el().grow(1.0).a11y_hidden());
+    if !busy {
         key = key.child(
-            el().size(28.0, 28.0)
-                .radius(4.0)
-                .fill(rune::Color::WHITE)
+            text("⌘R")
+                .font(type_::MONO_CAPTION)
+                .color(ink)
                 .a11y_hidden(),
         );
-    } else if blocked {
-        // Blocked mic, retry: the microphone glyph where the record disc would be.
-        key = key.child(icon(&MIC, 26.0).color(rune::Color::WHITE).a11y_hidden());
-    } else {
-        // Record: a 32 pt disc (dimmed with the key when there is no song to record into).
-        let disc = if no_song {
-            rune::Color::WHITE.alpha(0.55)
-        } else {
-            rune::Color::WHITE
-        };
-        key = key.child(el().size(32.0, 32.0).radius(16.0).fill(disc).a11y_hidden());
     }
+    let key = skin.paint(
+        k,
+        key,
+        if no_song {
+            State::Disabled
+        } else {
+            State::Rest
+        },
+        !no_song,
+    );
     if no_song {
         // Disabled keys carry no press handler, so the key cannot invite an inert press (#51).
         return key;
@@ -341,23 +364,20 @@ fn recording(s: &AppState, k: &Kit) -> El {
         .key("console-recording")
         .w_full()
         .gap(space::S2)
+        .child(record_key(s, k))
         .child(
             row()
                 .w_full()
                 .gap(space::S3)
+                .justify_between()
                 .center_y()
-                .child(record_key(s, k))
                 .child(
-                    col()
-                        .gap(space::S1)
-                        .child(
-                            text(clock(elapsed))
-                                .font(ELAPSED)
-                                .color(k.c.text_base)
-                                .live_text(&s.console.elapsed_text),
-                        )
-                        .child(meter(s, k)),
-                ),
+                    text(clock(elapsed))
+                        .font(ELAPSED)
+                        .color(k.c.text_base)
+                        .live_text(&s.console.elapsed_text),
+                )
+                .child(meter(s, k)),
         )
         .child(waveform_card(
             s,
@@ -463,8 +483,48 @@ fn live_bars(mut shape: Shape, w: f32, h: f32, values: &[f32], dark: bool) -> Sh
 
 // --- metronome --------------------------------------------------------------
 
-fn metronome_row(s: &AppState, k: &Kit) -> El {
+fn console_footer(s: &AppState, k: &Kit) -> El {
     let on = s.console.click;
+    col()
+        .key("console-footer")
+        .w_full()
+        .gap(space::S1)
+        .pb(space::S1)
+        .child(chrome::hairline(k, 1.0))
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .gap(space::S1)
+                .child(input_chip(s, k))
+                .child(
+                    row()
+                        .gap(space::S1)
+                        .center_y()
+                        .child(
+                            text(if on { "Metronome on" } else { "Metronome off" })
+                                .font(type_::META)
+                                .color(k.c.text_muted)
+                                .a11y_hidden(),
+                        )
+                        .child(
+                            Switch::new(on)
+                                .on_toggle(|s: &mut AppState| {
+                                    let _ = set_click(s, !s.console.click);
+                                })
+                                .label("Metronome")
+                                .hide_label()
+                                .control_size(ControlSize::Mini)
+                                .build(k)
+                                .key("click-switch"),
+                        ),
+                ),
+        )
+        .child(metronome_row(s, k))
+}
+
+fn metronome_row(s: &AppState, k: &Kit) -> El {
     row()
         .key("metronome")
         .w_full()
@@ -488,10 +548,10 @@ fn metronome_row(s: &AppState, k: &Kit) -> El {
                         .label("Tempo (BPM)")
                         .color(k.c.text_base)
                         .on_edit(|s: &mut AppState| &mut s.console.bpm_edit)
-                        .on_submit(|s: &mut AppState, _| set_bpm(s, parsed_bpm(s)))
+                        .on_submit(|s: &mut AppState, _| commit_bpm(s))
                         .on_focus_change(|s: &mut AppState, focused, _| {
                             if !focused {
-                                set_bpm(s, parsed_bpm(s));
+                                commit_bpm(s);
                             }
                         }),
                 ),
@@ -515,42 +575,11 @@ fn metronome_row(s: &AppState, k: &Kit) -> El {
                 .build(k)
                 .key("bpm-up"),
         )
-        .child(el().grow(1.0).a11y_hidden())
-        .child(
-            Switch::new(on)
-                .label("Click")
-                .control_size(ControlSize::Mini)
-                // The one click path (#46): starts/stops the metronome, persists, and
-                // rolls the switch back with an inline error on failure. Settings'
-                // switch calls the same action over the same state.
-                .on_toggle(|s: &mut AppState| {
-                    let _ = set_click(s, !s.console.click);
-                })
-                .build(k)
-                .key("click-switch"),
-        )
-}
-
-fn parsed_bpm(s: &AppState) -> u16 {
-    s.console
-        .bpm_edit
-        .text
-        .trim()
-        .parse::<u16>()
-        .map(|bpm| bpm.clamp(40, 240))
-        .unwrap_or_else(|_| {
-            s.doc
-                .song
-                .as_ref()
-                .and_then(|song| song.bpm)
-                .unwrap_or(88)
-                .clamp(40, 240)
-        })
 }
 
 // --- transport --------------------------------------------------------------
 
-/// The 52 pt player strip at the console's foot.
+/// The supplementary player strip for review and auditions outside the pinned take.
 ///
 /// The transport reads `PlaybackState`; the playhead is a `Live<f32>` bound with `live_w_frac`, so
 /// progress moves without a per-tick view commit. The elapsed clock is the console's live text
@@ -616,14 +645,10 @@ fn transport(s: &AppState, k: &Kit) -> El {
                 .min_w(0.0)
                 .truncate(),
         ),
-        None => body.child(
+        None => body.child(seek_surface(
             el().key("strip-progress")
-                .role("slider")
-                .label("Playback position")
-                .range_value(elapsed, 0.0, duration)
-                .range_step(5.0)
                 .grow(1.0)
-                .min_w(80.0)
+                .min_w(40.0)
                 .h(10.0)
                 .radius(5.0)
                 .fill(k.c.border_muted)
@@ -631,33 +656,6 @@ fn transport(s: &AppState, k: &Kit) -> El {
                 // Vertical centring only: `.center()` also centres horizontally, which makes a
                 // fraction-width fill grow out from the middle instead of from the left.
                 .center_y()
-                .on_drag(
-                    move |s: &mut AppState, drag: &mut rune::Drag, tx: &mut Tx| {
-                        if drag.w <= 0.0 || drag.phase == Phase::Up {
-                            return;
-                        }
-                        seek_fraction(s, (drag.x / drag.w).clamp(0.0, 1.0));
-                        tx.instant();
-                    },
-                )
-                .on_step(move |s: &mut AppState, delta: i32, tx: &mut Tx| {
-                    let target = s.audio.playback.elapsed() + f64::from(delta) * 5.0;
-                    seek_seconds(s, target);
-                    tx.instant();
-                })
-                .on_step_limit(move |s: &mut AppState, max: bool, tx: &mut Tx| {
-                    let target = if max {
-                        s.audio.playback.duration()
-                    } else {
-                        0.0
-                    };
-                    seek_seconds(s, target);
-                    tx.instant();
-                })
-                .on_set_value(move |s: &mut AppState, value: f64, tx: &mut Tx| {
-                    seek_seconds(s, value);
-                    tx.instant();
-                })
                 .child(
                     el().key("strip-progress-fill")
                         .h(4.0)
@@ -670,10 +668,46 @@ fn transport(s: &AppState, k: &Kit) -> El {
                         .live_w_frac(&progress)
                         .a11y_hidden(),
                 ),
-        ),
+            elapsed,
+            duration,
+        )),
     };
 
     body
+}
+
+fn seek_surface(surface: El, elapsed: f64, duration: f64) -> El {
+    surface
+        .role("slider")
+        .label("Playback position")
+        .range_value(elapsed, 0.0, duration)
+        .range_step(5.0)
+        .on_drag(|s: &mut AppState, drag: &mut rune::Drag, tx: &mut Tx| {
+            if drag.w > 0.0 && drag.phase != Phase::Up {
+                seek_fraction(s, (drag.x / drag.w).clamp(0.0, 1.0));
+                tx.instant();
+            }
+        })
+        .on_step(|s: &mut AppState, delta: i32, tx: &mut Tx| {
+            let target = s.audio.playback.elapsed() + f64::from(delta) * 5.0;
+            seek_seconds(s, target);
+            tx.instant();
+        })
+        .on_step_limit(|s: &mut AppState, max: bool, tx: &mut Tx| {
+            seek_seconds(
+                s,
+                if max {
+                    s.audio.playback.duration()
+                } else {
+                    0.0
+                },
+            );
+            tx.instant();
+        })
+        .on_set_value(|s: &mut AppState, value: f64, tx: &mut Tx| {
+            seek_seconds(s, value);
+            tx.instant();
+        })
 }
 
 // --- failures ---------------------------------------------------------------
