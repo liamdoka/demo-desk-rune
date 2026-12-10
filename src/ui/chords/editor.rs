@@ -90,9 +90,10 @@ pub(super) fn drag_chip(
 
 /// Snap the drag to the nearest free column on the paragraph under the pointer. `x` is the pointer
 /// in the `lyrics` field's own points (`window_x - field_x`): `text_offset_at` only identifies the
-/// paragraph, while the column comes from the character actually under the pointer. On the source
-/// line the pointer is first shifted by the grabbed chip's fan offset, so a bunched cluster
-/// member drags from its canonical glyph rather than from where its fanned pill paints.
+/// paragraph, while the column comes from the character actually under the pointer — for a
+/// bunched cluster member too, whose pill paints fanned right of its glyph: the drop indicator
+/// follows the cursor, and the departing-member placement exemption in
+/// [`lane::is_placement_free`] is what lets it land on a nearby glyph under the fan.
 pub(super) fn resolve_drag(s: &mut AppState, offset: usize, x: f32) {
     let text = s.doc.edit.text.clone();
     let line = lane::paragraph_of_byte(&text, offset);
@@ -115,56 +116,12 @@ pub(super) fn resolve_drag(s: &mut AppState, offset: usize, x: f32) {
     let name = drag.name.clone();
     let source = drag.line;
     let source_index = drag.index;
-    // A same-line drag resolves from the chip's canonical glyph, not its fanned pill: a
-    // cluster member paints right of its anchor by its fan offset, so the pointer's field
-    // x (and Rune's caret under it) is shifted left by that offset before the column is
-    // resolved. Cross-line drags keep direct aiming at the target glyph. With no fan
-    // offset this reduces to the ordinary column resolution.
-    let same_line = source == line;
-    let fan_offset = if same_line {
-        lane::slot_for(s, source)
-            .and_then(|source_slot| {
-                let source_lyrics = lane::line_text(&text, &source_slot);
-                s.doc
-                    .song
-                    .as_ref()
-                    .and_then(|song| song.lines.get(source_slot.line))
-                    .map(|source_line| {
-                        lane::cluster_offset(
-                            source_lyrics,
-                            &source_line.chords,
-                            source_index,
-                            lane::chord_style(s),
-                        )
-                    })
-            })
-            .unwrap_or(0.0)
-    } else {
-        0.0
-    };
-    let style = lane::lyric_style(s);
-    let caret_rel = offset.saturating_sub(slot.lyrics_start).min(lyrics.len());
-    let mut caret_rel = caret_rel;
-    while caret_rel > 0 && !lyrics.is_char_boundary(caret_rel) {
-        caret_rel -= 1;
-    }
-    // The Rune caret boundary under the (possibly fanned) pointer, re-expressed at the
-    // anchor-relative x: the boundary whose measured x is nearest the shifted caret x.
-    let shifted_caret_x = lane::chip_x(&lyrics, caret_rel, style) - fan_offset;
-    let mut anchor_caret = 0usize;
-    let mut best = f32::MAX;
-    for boundary in lyrics
-        .char_indices()
-        .map(|(at, _)| at)
-        .chain(std::iter::once(lyrics.len()))
-    {
-        let distance = (lane::chip_x(&lyrics, boundary, style) - shifted_caret_x).abs();
-        if distance < best {
-            best = distance;
-            anchor_caret = boundary;
-        }
-    }
-    let rel = lane::column_at(&lyrics, x - fan_offset, anchor_caret, style);
+    let rel = lane::column_at(
+        &lyrics,
+        x,
+        offset.saturating_sub(slot.lyrics_start),
+        lane::lyric_style(s),
+    );
     let exclude = if source == line {
         source_index as isize
     } else {
