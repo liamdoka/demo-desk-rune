@@ -65,6 +65,7 @@ mod input;
 mod metronome;
 mod quick;
 mod review;
+mod take_info;
 mod takes;
 
 /// The take row's right-click menu for the shell's root overlay layer.
@@ -80,6 +81,7 @@ pub(super) fn popover_layer(s: &AppState, k: &Kit) -> Vec<El> {
     let mut layer = Vec::new();
     input::overlay(s, k, &mut layer);
     metronome::overlay(s, k, &mut layer);
+    take_info::overlay(s, k, &mut layer);
     layer
 }
 

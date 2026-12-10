@@ -40,8 +40,6 @@ const MAX_TAKE_TAG_CHARS: usize = 24;
 /// Normalize free-form take tags: trim each value, strip *one* leading `#`, lowercase, drop
 /// empties, de-duplicate case-insensitively (preserving first occurrence) and cap the result at
 /// 12 tags of at most 24 chars each.
-// The tags editor that will call this from the UI lands separately; tests cover it meanwhile.
-#[allow(dead_code)]
 pub fn normalize_take_tags<T: AsRef<str>>(tags: impl IntoIterator<Item = T>) -> Vec<String> {
     let mut normalized: Vec<String> = Vec::new();
     for tag in tags {

@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rune::{El, Env, Live, MicPermission, Runtime};
+use rune::{El, Env, Key, KeyEvent, Live, MicPermission, Mods, Runtime};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -847,6 +847,278 @@ fn assign_take_section_and_tags_change_the_row_and_queue_a_save() {
         vec!["x".to_string()]
     ));
     assert!(!state.console.pending_save);
+}
+
+#[test]
+fn take_info_opens_from_the_row_menu_in_the_root_layer() {
+    let root = TempRoot::new("take-info-open");
+    let state = app_with(song_in(&root), &root);
+    let (first, pinned) = take_ids(&state);
+    let mut rt = shell_render(state);
+
+    // The fixture's pinned take already carries `#solo`, shown on its card's row.
+    let pinned_tag = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some(format!("take-tag-{pinned}-solo").as_str()))
+        .expect("the pinned take row shows its stored tag");
+    assert!(
+        pinned_tag.path.contains("pinned-take-card"),
+        "the tag chip is in the pinned card: {}",
+        pinned_tag.path
+    );
+
+    rt.click(&format!("take-menu-{first}"));
+    rt.frame(0.0);
+    rt.click(&format!("take-info-{first}"));
+    rt.frame(0.0);
+
+    assert!(rt.state.console.menu_take.is_none(), "the row menu closed");
+    assert!(rt.state.console.take_context.is_none());
+    let (take, section, tags_text) = {
+        let info = rt
+            .state
+            .console
+            .take_info
+            .as_ref()
+            .expect("the editor is open");
+        (info.take, info.section, info.tags.text.clone())
+    };
+    assert_eq!(take, first);
+    assert_eq!(
+        section,
+        rt.state.doc.song.as_ref().expect("song").takes[0].section,
+        "the staged section starts as the take's stored anchor"
+    );
+    assert_eq!(tags_text, "", "the first fixture take has no tags to seed");
+
+    for key in [
+        "take-info-popover-content",
+        "take-info-body",
+        "take-info-section",
+        "take-info-tags",
+        "take-info-cancel",
+        "take-info-save",
+    ] {
+        assert!(rt.find(key).is_some(), "take info misses {key}");
+    }
+    let popover = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("take-info-popover-content"))
+        .expect("the take-info popover is mounted");
+    assert!(
+        !popover.path.split('/').any(|segment| segment == "console"),
+        "the popover is not a console descendant: {}",
+        popover.path
+    );
+}
+
+#[test]
+fn take_info_save_stores_normalised_tags_and_queues_a_save() {
+    let root = TempRoot::new("take-info-tags-save");
+    let state = app_with(song_in(&root), &root);
+    let (first, _) = take_ids(&state);
+    let mut rt = shell_render(state);
+
+    rt.update(|s, _| open_take_info(s, first));
+    rt.frame(0.0);
+    rt.update(|s, _| {
+        if let Some(info) = s.console.take_info.as_mut() {
+            info.tags.text = "#Vocals, solo #vocals".to_string();
+        }
+    });
+    rt.frame(0.0);
+
+    // The preview normalises live, before anything is saved.
+    assert!(rt.find("take-info-tag-vocals").is_some(), "preview #vocals");
+    assert!(rt.find("take-info-tag-solo").is_some(), "preview #solo");
+    assert!(
+        rt.state.doc.song.as_ref().expect("song").takes[0]
+            .tags
+            .is_empty(),
+        "nothing is stored yet"
+    );
+
+    rt.click("take-info-save");
+    rt.frame(0.0);
+
+    assert!(
+        rt.state.console.take_info.is_none(),
+        "save closes the editor"
+    );
+    assert_eq!(
+        rt.state.doc.song.as_ref().expect("song").takes[0].tags,
+        vec!["vocals".to_string(), "solo".to_string()]
+    );
+    assert!(rt.find(&format!("take-tag-{first}-vocals")).is_some());
+    assert!(rt.find(&format!("take-tag-{first}-solo")).is_some());
+    assert!(
+        matches!(
+            rt.state.save,
+            crate::ui::save::SaveMachine::Dirty { attempt: 1, .. }
+        ),
+        "the save is queued: {:?}",
+        rt.state.save
+    );
+}
+
+#[test]
+fn take_info_stages_a_section_until_save_and_can_return_to_entire_song() {
+    let root = TempRoot::new("take-info-section-save");
+    let state = app_with(song_in(&root), &root);
+    let (first, _) = take_ids(&state);
+    let verse = state.doc.song.as_ref().expect("song").sections()[0].id;
+    let mut rt = shell_render(state);
+
+    rt.update(|s, _| open_take_info(s, first));
+    rt.frame(0.0);
+    assert_eq!(take_info_section_title(&rt.state), "Chorus");
+
+    rt.click("take-info-section");
+    rt.frame(0.0);
+    assert!(rt.find("take-info-section-entire").is_some());
+    assert!(
+        rt.find(&format!("take-info-section-{verse}")).is_some(),
+        "every song section is offered"
+    );
+
+    rt.click(&format!("take-info-section-{verse}"));
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state.console.take_info.as_ref().expect("open").section,
+        Some(verse),
+        "the pick is staged"
+    );
+    assert!(
+        !rt.state
+            .console
+            .take_info
+            .as_ref()
+            .expect("open")
+            .section_open
+    );
+    assert_eq!(take_info_section_title(&rt.state), "Verse 1");
+    assert!(rt.find(&format!("take-info-section-{verse}")).is_none());
+    {
+        let take = &rt.state.doc.song.as_ref().expect("song").takes[0];
+        assert_ne!(take.section, Some(verse), "not saved yet");
+        assert_eq!(take.section_snapshot, "Chorus");
+    }
+
+    rt.click("take-info-save");
+    rt.frame(0.0);
+    {
+        let take = &rt.state.doc.song.as_ref().expect("song").takes[0];
+        assert_eq!(take.section, Some(verse));
+        assert_eq!(take.section_snapshot, "Verse 1");
+    }
+
+    // Reopen (staged from the stored anchor) and go back to Entire song.
+    rt.update(|s, _| open_take_info(s, first));
+    rt.frame(0.0);
+    assert_eq!(take_info_section_title(&rt.state), "Verse 1");
+    rt.click("take-info-section");
+    rt.frame(0.0);
+    rt.click("take-info-section-entire");
+    rt.frame(0.0);
+    assert_eq!(
+        take_info_section_title(&rt.state),
+        crate::domain::ENTIRE_SONG
+    );
+    rt.click("take-info-save");
+    rt.frame(0.0);
+    let take = &rt.state.doc.song.as_ref().expect("song").takes[0];
+    assert_eq!(take.section, None);
+    assert_eq!(take.section_snapshot, crate::domain::ENTIRE_SONG);
+}
+
+#[test]
+fn take_info_cancel_and_escape_discard_staged_edits() {
+    let root = TempRoot::new("take-info-discard");
+    let state = app_with(song_in(&root), &root);
+    let (first, _) = take_ids(&state);
+    let (section, tags) = {
+        let take = &state.doc.song.as_ref().expect("song").takes[0];
+        (take.section, take.tags.clone())
+    };
+    let mut rt = shell_render(state);
+
+    // Cancel discards both the tags text and the staged section.
+    rt.update(|s, _| open_take_info(s, first));
+    rt.frame(0.0);
+    rt.update(|s, _| {
+        if let Some(info) = s.console.take_info.as_mut() {
+            info.tags.text = "junk".to_string();
+            info.section = None;
+        }
+    });
+    rt.frame(0.0);
+    rt.click("take-info-cancel");
+    rt.frame(0.0);
+    assert!(rt.state.console.take_info.is_none(), "cancel closes");
+    {
+        let take = &rt.state.doc.song.as_ref().expect("song").takes[0];
+        assert_eq!(take.section, section);
+        assert_eq!(take.tags, tags);
+    }
+
+    // Escape discards too, and returns focus to the take's row.
+    rt.update(|s, _| open_take_info(s, first));
+    rt.frame(0.0);
+    rt.update(|s, _| {
+        if let Some(info) = s.console.take_info.as_mut() {
+            info.tags.text = "junk".to_string();
+        }
+    });
+    rt.frame(0.0);
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    rt.frame(0.0);
+    assert!(rt.state.console.take_info.is_none(), "Escape closes");
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    // Focus returns into the row: the kit's anchor return lands on the row's first
+    // enabled control (the play key is disabled for the fixture's missing file, so
+    // the ellipsis menu button takes it).
+    let focused = rt.presented_focus_key();
+    assert!(
+        matches!(focused, Some(key) if key == format!("take-{first}") || key == format!("take-menu-{first}")),
+        "focus returns to the row/menu, got {focused:?}"
+    );
+    {
+        let take = &rt.state.doc.song.as_ref().expect("song").takes[0];
+        assert_eq!(take.section, section);
+        assert_eq!(take.tags, tags);
+    }
+}
+
+#[test]
+fn take_row_shows_at_most_four_tags_then_a_plus_count() {
+    let root = TempRoot::new("take-row-tags-overflow");
+    let mut state = app_with(song_in(&root), &root);
+    let id = state.doc.song.as_ref().expect("song").takes[0].id;
+    state.doc.song.as_mut().expect("song").takes[0].tags =
+        (1..=6).map(|n| format!("tag{n}")).collect();
+
+    let rt = render(state);
+    for n in 1..=4 {
+        assert!(
+            rt.find(&format!("take-tag-{id}-tag{n}")).is_some(),
+            "tag{n} chip is shown"
+        );
+    }
+    assert!(rt.find(&format!("take-tag-{id}-tag5")).is_none());
+    assert!(rt.find(&format!("take-tag-{id}-more")).is_some());
+    let texts: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter_map(|element| element.text)
+        .collect();
+    assert!(texts.iter().any(|text| text == "+2"), "{texts:?}");
 }
 
 #[test]

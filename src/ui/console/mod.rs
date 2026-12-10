@@ -29,7 +29,7 @@ use rune::{LiveText, MicPermission, PointerPress, TextEdit};
 
 use crate::app::{AppError, AppState, ErrorKind};
 use crate::audio::capture::{CaptureConfig, ChannelMode, InputDevice};
-use crate::domain::{SongId, Take, TakeId, format_timestamp};
+use crate::domain::{SectionId, SongId, Take, TakeId, format_timestamp};
 use crate::store::{Prefs, Store, StoreError};
 
 use actions::start_click;
@@ -43,6 +43,17 @@ pub use view::view;
 pub struct TakeContext {
     pub take: TakeId,
     pub point: PointerPress,
+}
+
+/// The take-info editor's staged state: nothing here reaches the document until Save.
+pub struct TakeInfo {
+    pub take: TakeId,
+    /// The tags field, initialised as `#tag` joined by spaces (e.g. `#vocals #solo`).
+    pub tags: TextEdit,
+    /// The staged section choice; `None` is "Entire song".
+    pub section: Option<SectionId>,
+    /// Whether the section picker's menu is open.
+    pub section_open: bool,
 }
 
 /// The take row's context menu, for the shell's root overlay layer.
@@ -118,6 +129,12 @@ pub struct Console {
     /// The take row whose right-click menu is open (never the ellipsis popover: that one is
     /// anchored to its button, this one to the pointer).
     pub take_context: Option<TakeContext>,
+    /// The take-info editor, open for one take; its edits are staged until Save.
+    pub take_info: Option<TakeInfo>,
+    /// Binding fallback for the tags field if it ever edits while the editor is closed
+    /// (it only mounts while open, so this is unreachable in practice, like the chord
+    /// editor's scratch field).
+    take_info_scratch: TextEdit,
     /// The trim edge the current canvas drag follows.
     pub trim_handle: TrimHandle,
     /// Fences a worker-decoded review's peaks against a newer row click.
@@ -162,6 +179,8 @@ impl Default for Console {
             pending_delete_take: None,
             delete_in_flight: false,
             take_context: None,
+            take_info: None,
+            take_info_scratch: TextEdit::default(),
             trim_handle: TrimHandle::Start,
             review_attempt: 0,
             elapsed_text: LiveText::new("0:00"),

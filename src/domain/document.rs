@@ -443,7 +443,6 @@ impl Song {
     /// `Some(id)` copies that section's *current* title into the take's snapshot; `None` clears
     /// the anchor and snapshots [`ENTIRE_SONG`]. Returns `false` — changing nothing — when the
     /// take does not exist, or when `Some(id)` names a section this song does not have.
-    #[allow(dead_code)] // Called by the take-section editor landing separately; tested here.
     pub fn set_take_section(&mut self, take: TakeId, section: Option<SectionId>) -> bool {
         let snapshot = match section {
             Some(id) => {
@@ -464,7 +463,6 @@ impl Song {
 
     /// Replace a take's tags with their normalized form (see `normalize_take_tags` in
     /// [`super::naming`]). Returns `false` when the take does not exist.
-    #[allow(dead_code)] // Called by the tags editor landing separately; tested here.
     pub fn set_take_tags(&mut self, take: TakeId, tags: Vec<String>) -> bool {
         let normalized = super::normalize_take_tags(tags);
         let Some(take) = self.takes.iter_mut().find(|candidate| candidate.id == take) else {

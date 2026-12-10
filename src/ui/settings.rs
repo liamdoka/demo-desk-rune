@@ -48,6 +48,7 @@ fn clear_workspace_transients(s: &mut AppState) {
     s.console.metronome_open = false;
     s.console.menu_take = None;
     s.console.take_context = None;
+    s.console.take_info = None;
     s.chords.selected = None;
 }
 

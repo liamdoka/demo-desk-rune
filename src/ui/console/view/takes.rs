@@ -11,7 +11,9 @@ use crate::theme::{self, space, type_};
 use crate::ui::chrome;
 
 use super::super::actions::{is_auditioning, toggle_take_playback};
-use super::super::{delete_take, open_review, play_take, reveal_take, set_main_take};
+use super::super::{
+    delete_take, open_review, open_take_info, play_take, reveal_take, set_main_take,
+};
 use super::{CAPTION, FLAG};
 
 // --- take list --------------------------------------------------------------
@@ -149,6 +151,12 @@ fn take_menu(menu: Menu, id: TakeId, is_main: bool, at_pointer: bool) -> Menu {
                     set_main_take(s, id);
                 }),
         )
+        .item(MenuItem::new("Take Info…").key(item_key("info")).on_select(
+            move |s: &mut AppState| {
+                close(s);
+                open_take_info(s, id);
+            },
+        ))
         .item(
             MenuItem::new("Reveal in Finder")
                 .key(item_key("reveal"))
@@ -206,6 +214,22 @@ pub(super) fn take_row(
                 .key(format!("take-missing-{id}"))
                 .font(FLAG)
                 .color(k.c.danger.fg),
+        );
+    }
+    for tag in take.tags.iter().take(4) {
+        flags = flags.child(
+            text(format!("#{tag}"))
+                .key(format!("take-tag-{id}-{tag}"))
+                .font(FLAG)
+                .color(k.c.text_accent),
+        );
+    }
+    if take.tags.len() > 4 {
+        flags = flags.child(
+            text(format!("+{}", take.tags.len() - 4))
+                .key(format!("take-tag-{id}-more"))
+                .font(FLAG)
+                .color(k.c.text_faint),
         );
     }
 
@@ -466,7 +490,7 @@ mod tests {
     }
 
     /// The end-to-end right-click: a secondary click on a take row selects it (Finder-like) and
-    /// mounts the four-item take menu in the root overlay layer.
+    /// mounts the five-item take menu in the root overlay layer.
     #[test]
     fn right_click_on_a_take_selects_it_and_opens_the_take_menu() {
         let root = TempRoot::new("takes-context");
@@ -493,6 +517,7 @@ mod tests {
         for key in [
             "take-context-play",
             "take-context-main",
+            "take-context-info",
             "take-context-reveal",
             "take-context-delete",
         ] {
