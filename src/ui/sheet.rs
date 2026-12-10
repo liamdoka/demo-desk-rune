@@ -3035,6 +3035,37 @@ mod tests {
     }
 
     #[test]
+    fn backspacing_a_line_empty_keeps_chord_order() {
+        // Clearing a three-chord line char by char must not invert the chords: each
+        // backspace clamps one chord toward the shrinking end, and falling backward past
+        // its neighbour flipped C and D (D first, overlapping C) by the time the line
+        // emptied. Displaced chords now stack at the deletion point in input order.
+        let root = TempRoot::new("sheet-clear-line-order");
+        let mut song = fixtures::empty_song();
+        song.lines[0].lyrics = "If you got good news, I might hang up the phone".to_string();
+        song.lines[0].chords = vec![Chord::new(7, "C"), Chord::new(37, "D"), Chord::new(42, "G")];
+        song.lines.push(Line::new("omega"));
+        let mut rt = headless(&root, Some(song));
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+
+        caret_at(
+            &mut rt,
+            starts[0] + "If you got good news, I might hang up the phone".len(),
+        );
+        for _ in 0.."If you got good news, I might hang up the phone".len() {
+            press(&mut rt, Key::Backspace, Mods::default());
+        }
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines[0].lyrics, "");
+        assert_eq!(
+            song.lines[0].chords,
+            vec![Chord::new(0, "C"), Chord::new(0, "D"), Chord::new(0, "G")],
+            "the bunched chords keep their original order: C, then D, then G"
+        );
+    }
+
+    #[test]
     fn deleting_chorded_words_spreads_their_chords_to_available_spots() {
         // Deleting "Mel" from "I Melody" pure-deletes the span its three chords sat on.
         // They must not stack on the deletion point: each takes the nearest available

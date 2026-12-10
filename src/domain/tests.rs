@@ -556,17 +556,19 @@ fn rebase_keeps_same_name_chords_from_distinct_positions_when_clamped_together()
 }
 
 #[test]
-fn normalize_chords_spreads_clamped_chords_to_available_spots() {
-    // Chords past the end (a whole-line replacement shrank the line under them) must not
-    // all pile onto the append slot: each appends to the nearest available spot behind
-    // it, in input order, while chords that kept their offset stay put.
+fn normalize_chords_stacks_clamped_chords_at_the_clamp_spot_in_input_order() {
+    // Chords past the end (a whole-line replacement shrank the line under them) append to
+    // the nearest available spot at or after the append slot while chords that kept their
+    // offset stay put. With no forward spot free they stack on the append slot in input
+    // order — never behind it, where the later chord would leapfrog the earlier one
+    // (and the kept chord at 0).
     let mut line = Line {
         lyrics: "ab".to_string(),
         chords: chords(&[(0, "X"), (9, "Y"), (5, "Z")]),
         ..Line::default()
     };
     normalize_chords(&mut line);
-    assert_eq!(line.chords, chords(&[(0, "X"), (1, "Z"), (2, "Y")]));
+    assert_eq!(line.chords, chords(&[(0, "X"), (2, "Y"), (2, "Z")]));
 
     // With no spot available (empty line) clamped chords keep the shared slot.
     let mut line = Line {
@@ -770,11 +772,26 @@ fn rebase_pure_deletion_spreads_clamped_chords_to_available_spots() {
 #[test]
 fn rebase_pure_deletion_clamp_avoids_an_occupied_spot() {
     // The clamped chord's spot is taken by a chord that shifted into it: it appends to
-    // the next available spot forward, or backward when the line ends there.
+    // the next available spot forward, or stacks on the deletion point when the line ends
+    // there — never behind it, which would invert the two chords' order (the later chord
+    // landing left of, and overlapping, the earlier one).
     let rebased = rebase_chords("Hello", "Hllo", &chords(&[(1, "E"), (2, "L")]));
     assert_eq!(rebased, chords(&[(1, "L"), (2, "E")]));
     let rebased = rebase_chords("Hi 👋", "Hi ", &chords(&[(3, "C"), (7, "G")]));
-    assert_eq!(rebased, chords(&[(2, "C"), (3, "G")]));
+    assert_eq!(rebased, chords(&[(3, "C"), (3, "G")]));
+}
+
+#[test]
+fn rebase_pure_deletion_at_line_end_keeps_chord_order() {
+    // Deleting from offset 2 to the end of the line: C and D clamp to the deletion point
+    // (2), where G already shifted in. They stack there in input order instead of falling
+    // backward to 1 and 0 — which inverted them (D first, overlapping C).
+    let rebased = rebase_chords(
+        "If you got good news, I might hang up the phone",
+        "If",
+        &chords(&[(7, "C"), (37, "D"), (49, "G")]),
+    );
+    assert_eq!(rebased, chords(&[(2, "C"), (2, "D"), (2, "G")]));
 }
 
 #[test]
@@ -809,9 +826,10 @@ fn rebase_anchored_deletion_picks_the_caret_position_among_repeats() {
 fn rebase_emoji_never_splits_a_scalar() {
     // "Hi 👋" is 7 bytes (H i space + 4-byte emoji). Deleting the emoji clamps its chord
     // toward the deletion point, which the end anchor takes by shifting left four bytes;
-    // the clamped chord appends to the nearest available spot behind it.
+    // the clamped chord stacks on that point behind the anchor (input order preserved)
+    // rather than falling to the spot before it.
     let rebased = rebase_chords("Hi 👋", "Hi ", &chords(&[(3, "C"), (7, "G")]));
-    assert_eq!(rebased, chords(&[(2, "C"), (3, "G")]));
+    assert_eq!(rebased, chords(&[(3, "C"), (3, "G")]));
     for chord in &rebased {
         assert!("Hi ".is_char_boundary(chord.at as usize));
     }
