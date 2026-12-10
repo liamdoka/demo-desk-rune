@@ -1,4 +1,4 @@
-//! Chord chips, section rules and take flags.
+//! Chord chips and section rules.
 //!
 //! Keyed text highlights supply painted chip positions. Placement and dragging measure the text
 //! prefix to find the nearest character.
@@ -7,7 +7,6 @@ use rune::text::measure;
 use rune::{Color, Cx, El, TextHighlight, TextStyle, col, el, row, text};
 
 use crate::app::AppState;
-use crate::domain::format_duration;
 use crate::theme::{self, metrics};
 
 use super::DragState;
@@ -696,7 +695,7 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
 
     overlay = overlay.child(top).child(field);
 
-    // Section rules and take flags are absolute in the sheet content, from the keyed anchor's
+    // Section rules are absolute in the sheet content, from the keyed anchor's
     // unscrolled layout. The wrapper shares the field's origin, so subtracting the field origin
     // gives the absolute child's local point.
     // Each section rule is a one-point line positioned from its section anchor.
@@ -715,43 +714,6 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
                     .fill(color.alpha(0.55))
                     .a11y_hidden(),
             );
-        }
-    }
-
-    if take_flag_visible(field_width) {
-        let Some(song) = s.doc.song.as_ref() else {
-            return overlay;
-        };
-        for (section_index, flag) in take_flags(s) {
-            let sections = song.sections();
-            let Some(section) = sections.get(section_index) else {
-                continue;
-            };
-            let Some(anchor_index) = s
-                .doc
-                .anchors
-                .iter()
-                .position(|anchor| anchor.id == section.id)
-            else {
-                continue;
-            };
-            let Some(top) = s
-                .doc
-                .anchors
-                .get(anchor_index)
-                .and_then(|anchor| section_top(cx, anchor_index, anchor.line))
-            else {
-                continue;
-            };
-            let x = field_width - metrics::TAKE_FLAG_TRAILING;
-            let y = top - field_y - 4.0;
-            overlay = overlay.child(take_flag(
-                flag,
-                section_index,
-                x,
-                y,
-                LanePaint { scheme, dark },
-            ));
         }
     }
 
@@ -970,129 +932,19 @@ fn pill(
     chip
 }
 
-/// Whether the take flag fits: below 600 pt the sheet has no right margin to speak of.
-pub(super) fn take_flag_visible(width: f32) -> bool {
-    width >= metrics::TAKE_FLAG_MIN_W
-}
-
 /// The window-space top of a section's first line.
 ///
 /// The keyed `section-{index}` highlight is the anchor: it covers the line's first character.
 /// A section that opens with an empty line holds only the zero-width [`ANCHOR`], which shapes to
 /// no glyph, so its highlight has no rect — a section added from Song Details would then draw no
-/// rule and no take flag. The paragraph's lane strip always exists and sits one lane above the
-/// line, so it answers the same y.
+/// rule. The paragraph's lane strip always exists and sits one lane above the line, so it answers
+/// the same y.
 fn section_top(cx: &Cx<AppState>, index: usize, line: usize) -> Option<f32> {
     if let Some(rect) = cx.layout(&format!("section-{index}")) {
         return Some(rect[1]);
     }
     cx.layout(&format!("chord-strip-{line}"))
         .map(|rect| rect[1] + metrics::LANE_OFFSET)
-}
-
-struct TakeFlag {
-    name: String,
-    duration: String,
-    is_main: bool,
-}
-
-/// The flag for each section that has a take: the stored main take if it starts there, else the
-/// earliest-created take in that section.
-fn take_flags(s: &AppState) -> Vec<(usize, TakeFlag)> {
-    let Some(song) = s.doc.song.as_ref() else {
-        return Vec::new();
-    };
-    let mut flags = Vec::new();
-    for (index, section) in song.sections().iter().enumerate() {
-        let main = song
-            .main_take
-            .and_then(|id| song.takes.iter().find(|take| take.id == id))
-            .filter(|take| take.section == Some(section.id));
-        let take = main.or_else(|| {
-            song.takes
-                .iter()
-                .filter(|take| take.section == Some(section.id))
-                .min_by(|left, right| {
-                    left.created_at
-                        .cmp(&right.created_at)
-                        .then(left.number.cmp(&right.number))
-                        .then(left.id.cmp(&right.id))
-                })
-        });
-        let Some(take) = take else {
-            continue;
-        };
-        flags.push((
-            index,
-            TakeFlag {
-                name: format!("take {}", take.number),
-                duration: format_duration(take.effective_duration()),
-                is_main: Some(take.id) == song.main_take,
-            },
-        ));
-    }
-    flags
-}
-
-fn take_flag(flag: TakeFlag, section: usize, x: f32, y: f32, theme: LanePaint) -> El {
-    let LanePaint { scheme, dark } = theme;
-    let kit = theme::kit(scheme, dark);
-    let (width, height) = metrics::TAKE_FLAG;
-    let accent = if flag.is_main {
-        theme::record_red(dark)
-    } else {
-        kit.c.text_muted
-    };
-    let name_style = if flag.is_main {
-        TextStyle::new(10.5, 600.0)
-    } else {
-        TextStyle::new(10.5, 400.0)
-    };
-    let mut card = row()
-        .key(format!("take-flag-{section}"))
-        .absolute(x, y)
-        .w(width)
-        .h(height)
-        .radius(metrics::TAKE_FLAG_RADIUS)
-        .a11y_hidden()
-        .fill(if flag.is_main {
-            theme::record_red(dark).alpha(0.06)
-        } else {
-            Color::TRANSPARENT
-        })
-        .border(1.0, kit.c.border_muted)
-        .child(
-            el().w(metrics::TAKE_FLAG_ACCENT_W)
-                .h(height)
-                .radius(1.0)
-                .fill(accent),
-        );
-    let mut heading = row().gap(4.0).items_center();
-    if flag.is_main {
-        heading = heading.child(
-            text("MAIN")
-                .font(TextStyle::new(7.5, 700.0))
-                .color(theme::record_red(dark))
-                .px(3.0)
-                .h(11.0)
-                .radius(2.0)
-                .fill(theme::record_red(dark).alpha(0.12)),
-        );
-    }
-    heading = heading.child(text(flag.name).font(name_style).color(kit.c.text_base));
-    let body = col()
-        .grow(1.0)
-        .px(8.0)
-        .py(4.0)
-        .gap(1.0)
-        .child(heading)
-        .child(
-            text(flag.duration)
-                .font(theme::type_::mono(8.5, 400.0))
-                .color(kit.c.text_muted),
-        );
-    card = card.child(body);
-    card
 }
 
 /// A drag ghost's absolute rect for the overlay layer.

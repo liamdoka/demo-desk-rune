@@ -661,13 +661,6 @@ fn blank_line_chord_is_seen_and_editable() {
     );
 }
 
-#[test]
-fn take_flag_hidden_below_600() {
-    assert!(!lane::take_flag_visible(599.0));
-    assert!(lane::take_flag_visible(600.0));
-    assert!(lane::take_flag_visible(680.0));
-}
-
 // --- Themed drag target (#53) ------------------------------------------------
 
 #[test]

@@ -1565,12 +1565,9 @@ mod tests {
     }
 
     #[test]
-    fn paragraph_gaps_and_take_flags_follow_the_new_line() {
+    fn paragraph_gaps_follow_the_new_line() {
         let root = TempRoot::new("sheet-return-gaps");
         let mut rt = headless(&root, Some(fixtures::small_song()));
-        let (_, flag_y) = rt
-            .find("take-flag-2")
-            .expect("the chorus take flag is drawn");
         let chorus = paragraph_starts(&rt.state.doc.edit.text)[4];
         let chorus_y = rt
             .text_line("lyrics", chorus)
@@ -1597,10 +1594,6 @@ mod tests {
             "the section gap follows its anchor: {gaps:?}"
         );
 
-        // The take flag is placed from the section's keyed anchor, so it moves with the line.
-        let (_, moved_flag) = rt
-            .find("take-flag-2")
-            .expect("the chorus take flag is still drawn");
         let moved_chorus = paragraph_starts(&rt.state.doc.edit.text)[5];
         let moved_y = rt
             .text_line("lyrics", moved_chorus)
@@ -1609,10 +1602,6 @@ mod tests {
         assert!(
             moved_y > chorus_y,
             "the chorus line moved down the sheet ({chorus_y} -> {moved_y})"
-        );
-        assert!(
-            (moved_flag - flag_y - (moved_y - chorus_y)).abs() < 0.5,
-            "the take flag follows its section line ({flag_y} -> {moved_flag})"
         );
     }
 
@@ -1853,7 +1842,7 @@ mod tests {
     fn an_empty_section_draws_its_rule() {
         // A section added from Song Details starts with no lines; `sync_structure` gives it one
         // empty paragraph. That paragraph holds only the zero-width anchor, which shapes to no
-        // glyph, so the keyed section highlight has no rect — the rule and flag fall back to the
+        // glyph, so the keyed section highlight has no rect — the rule falls back to the
         // paragraph's lane strip instead of vanishing.
         let root = TempRoot::new("sheet-empty-section-rule");
         let mut song = fixtures::small_song();

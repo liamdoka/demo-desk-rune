@@ -1,7 +1,7 @@
 //! Chord events, display state and undo.
 //!
-//! Chord offsets are UTF-8 bytes in their lyric line. Chips and anchored take flags are hidden
-//! during input method composition because keyed highlights can move temporarily.
+//! Chord offsets are UTF-8 bytes in their lyric line. Chips are hidden during input method
+//! composition because keyed highlights can move temporarily.
 //! Chord undo is scoped to the current lyric edit generation.
 
 mod editor;
@@ -1247,7 +1247,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 // --- view -------------------------------------------------------------------
 
-/// Add chips, section rules, lane pills and take flags to the sheet's field.
+/// Add chips, section rules and lane pills to the sheet's field.
 pub fn decorate(s: &AppState, cx: &mut rune::Cx<AppState>, field: rune::El) -> rune::El {
     lane::decorate(s, cx, field)
 }
@@ -1328,12 +1328,4 @@ pub fn scene_chords_popover(s: &mut AppState) {
     s.chords.selected = Some((0, 1));
     add_chord(s, &mut Tx::default());
     rune::scene_focus("add-chord-field", true);
-}
-
-/// `chords-take-flags`: the fixture with both takes and the main take in the margin.
-pub fn scene_chords_take_flags(s: &mut AppState) {
-    scene_open(s, crate::domain::fixtures::small_song());
-    s.chords.selected = Some((0, 0));
-    // Focus Mode widens the sheet enough to show take flags.
-    let _ = crate::ui::shell::set_focus_mode(s, true);
 }
