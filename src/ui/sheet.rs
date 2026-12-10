@@ -150,6 +150,11 @@ pub struct SheetDoc {
     pub(crate) chord_history: Vec<ChordHistoryEntry>,
     /// Which [`Self::chord_history`] entry the current synced text corresponds to.
     pub(crate) chord_history_index: usize,
+    /// The field's `(undo, redo)` history lengths at the last sync — how the next text
+    /// change arrived. Undo grows the redo count and typing never does, so this is the
+    /// signal that distinguishes undo/redo navigation from a fresh edit that happens to
+    /// recreate a recorded text (which must not restore the old state's chords).
+    pub(crate) chord_history_last: (usize, usize),
 }
 
 pub(crate) type DocumentWork = Box<dyn FnOnce() + Send>;
@@ -168,10 +173,12 @@ impl SheetDoc {
         edit.set_caret(caret.min(text.len()));
         let chords_snapshot: Vec<Vec<Chord>> =
             song.lines.iter().map(|line| line.chords.clone()).collect();
+        let history_last = edit.history_len();
         self.song = Some(song);
         self.edit = edit;
         self.chord_history = vec![ChordHistoryEntry::new(text.clone(), chords_snapshot)];
         self.chord_history_index = 0;
+        self.chord_history_last = history_last;
         self.text = text;
         self.anchors = anchors;
         self.revision = self.revision.wrapping_add(1);
@@ -230,6 +237,7 @@ pub(crate) fn clear(s: &mut AppState, tx: &mut Tx) {
     s.doc.edit = TextEdit::default();
     s.doc.chord_history.clear();
     s.doc.chord_history_index = 0;
+    s.doc.chord_history_last = (0, 0);
     s.doc.text.clear();
     s.doc.anchors.clear();
     s.doc.revision = s.doc.revision.wrapping_add(1);
@@ -354,21 +362,24 @@ pub fn refresh_structure(s: &mut AppState) -> bool {
     sync_structure(s)
 }
 
-/// Find the history entry whose text is exactly `text` (hash first, then full compare),
-/// preferring the next entry (redo), then earlier ones nearest-first (undo steps,
-/// including grouped field undos that jump several entries), then later ones.
+/// Find the nearest history entry in one direction whose text is exactly `text`
+/// (hash first, then full compare): backward entries are undo targets, forward entries
+/// are redo targets. Callers gate on the field's history lengths actually moving in
+/// that direction, so a fresh edit that merely recreates a recorded text (retyping a
+/// deleted line, pressing Return where a line was deleted) never restores its chords.
 fn find_chord_history(
     history: &[ChordHistoryEntry],
     index: usize,
     text: &str,
     hash: u64,
+    forward: bool,
 ) -> Option<usize> {
     let hits = |j: usize| history[j].hash == hash && history[j].text == text;
-    std::iter::once(index + 1)
-        .chain((0..index.min(history.len())).rev())
-        .chain((index + 2)..history.len())
-        .filter(|&j| j < history.len())
-        .find(|&j| hits(j))
+    if forward {
+        ((index + 1)..history.len()).find(|&j| hits(j))
+    } else {
+        (0..index.min(history.len())).rev().find(|&j| hits(j))
+    }
 }
 
 /// The text → document direction: rebase the changed lines into the song.
@@ -381,6 +392,7 @@ fn sync_text(s: &mut AppState) -> bool {
         text_generation,
         chord_history,
         chord_history_index,
+        chord_history_last,
         ..
     } = &mut s.doc;
     let Some(song) = song.as_mut() else {
@@ -409,11 +421,23 @@ fn sync_text(s: &mut AppState) -> bool {
         edit.amend_text(next.clone());
     }
     *anchors = anchors_for(song, &next);
-    // Chord history: if this text is a recorded state (field undo/redo returned to it),
-    // restore that state's chords by paragraph index — the rebase above is lossy and
-    // cannot reconstruct them. Otherwise record the new state, dropping any redo tail.
+    // Chord history: field undo grows the redo count, redo consumes it, and typing
+    // never grows it — so the counts say whether this change *is* undo/redo navigation.
+    // Only then may a recorded text match restore its chords by paragraph index (the
+    // rebase above is lossy and cannot reconstruct them); a fresh edit that merely
+    // recreates a recorded text (e.g. Return where a line was deleted) records a new
+    // state instead of resurrecting the old one's chords.
+    let (undo_len, redo_len) = edit.history_len();
+    let last_redo = chord_history_last.1;
     let hash = fnv1a(next.as_bytes());
-    match find_chord_history(chord_history, *chord_history_index, &next, hash) {
+    let found = if redo_len > last_redo {
+        find_chord_history(chord_history, *chord_history_index, &next, hash, false)
+    } else if redo_len < last_redo {
+        find_chord_history(chord_history, *chord_history_index, &next, hash, true)
+    } else {
+        None
+    };
+    match found {
         Some(found) if found != *chord_history_index => {
             let restored = chord_history[found].chords.clone();
             for (line, chords) in song.lines.iter_mut().zip(restored) {
@@ -422,6 +446,9 @@ fn sync_text(s: &mut AppState) -> bool {
             *chord_history_index = found;
         }
         Some(_) => {}
+        // Undo beyond the recorded cap: leave the stacks untouched rather than
+        // truncating a redo tail this change did not invalidate.
+        None if redo_len > last_redo => {}
         None => {
             chord_history.truncate(*chord_history_index + 1);
             chord_history.push(ChordHistoryEntry::new(
@@ -435,6 +462,7 @@ fn sync_text(s: &mut AppState) -> bool {
             }
         }
     }
+    *chord_history_last = (undo_len, redo_len);
     *text = next;
     *text_generation = text_generation.wrapping_add(1);
     true
@@ -449,6 +477,9 @@ fn sync_structure(s: &mut AppState) -> bool {
         text,
         revision,
         text_generation,
+        chord_history,
+        chord_history_index,
+        chord_history_last,
         ..
     } = &mut s.doc;
     let Some(song) = song.as_mut() else {
@@ -473,6 +504,14 @@ fn sync_structure(s: &mut AppState) -> bool {
     let mut rebuilt = TextEdit::new(next.clone());
     rebuilt.set_caret(caret);
     *edit = rebuilt;
+    // The rebuilt editor starts a fresh field history, so the chord history reseeds
+    // to this text as well — states before the rebuild are no longer reachable.
+    *chord_history = vec![ChordHistoryEntry::new(
+        next.clone(),
+        song.lines.iter().map(|line| line.chords.clone()).collect(),
+    )];
+    *chord_history_index = 0;
+    *chord_history_last = edit.history_len();
     *text = next;
     *anchors = next_anchors;
     *revision = (*revision).wrapping_add(1);
@@ -3154,6 +3193,76 @@ mod tests {
             song.lines[0].chords,
             vec![Chord::new(0, "A"), Chord::new(0, "B"), Chord::new(0, "A")],
             "redo restores the bunched state exactly"
+        );
+    }
+
+    #[test]
+    fn adding_a_newline_where_a_line_was_deleted_does_not_restore_its_chords() {
+        // Empty a chorded line (its chords bunch at 0), delete the empty line, then
+        // press Return at the end of the line above, recreating a fresh empty line at
+        // the same spot. The recreated text matches the recorded emptied state, but this
+        // is a new edit, not an undo — the deleted line's chords must not come back.
+        let root = TempRoot::new("sheet-return-after-delete");
+        let mut song = fixtures::empty_song();
+        song.lines[0].lyrics = "If you turn back now, I might call out your name".to_string();
+        song.lines[0].chords = vec![
+            Chord::new(7, "G"),
+            Chord::new(37, "Em"),
+            Chord::new(52, "Am"),
+        ];
+        let mut second = Line::new("If you turn back now, I might just turn away");
+        second.chords = vec![Chord::new(7, "C"), Chord::new(37, "D"), Chord::new(47, "G")];
+        let mut dup = Line::new("If you turn back now, I might call out your name");
+        dup.chords = vec![
+            Chord::new(7, "G"),
+            Chord::new(37, "Em"),
+            Chord::new(52, "Am"),
+        ];
+        let mut fourth = Line::new("If you got good news, I might hang up the phone");
+        fourth.chords = vec![Chord::new(7, "C"), Chord::new(37, "D"), Chord::new(49, "G")];
+        song.lines.push(second);
+        song.lines.push(dup);
+        song.lines.push(fourth);
+        let mut rt = headless(&root, Some(song));
+
+        // Empty the duplicate line's text, then delete the empty line itself.
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+        caret_at(&mut rt, starts[2]);
+        select(
+            &mut rt,
+            starts[2],
+            starts[2] + "If you turn back now, I might call out your name".len(),
+        );
+        press(&mut rt, Key::Backspace, Mods::default());
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+        select(&mut rt, starts[2], starts[3]);
+        press(&mut rt, Key::Backspace, Mods::default());
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines.len(), 3, "the empty line itself is deleted");
+
+        // Return at the end of the line above recreates a fresh empty line there.
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+        caret_at(
+            &mut rt,
+            starts[1] + "If you turn back now, I might just turn away".len(),
+        );
+        press(&mut rt, Key::Enter, Mods::default());
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines.len(), 4);
+        assert_eq!(
+            song.lines[2].lyrics, "",
+            "a fresh empty line sits where the deleted one was"
+        );
+        assert!(
+            song.lines[2].chords.is_empty(),
+            "the deleted line's chords are not restored by a fresh newline: {:?}",
+            song.lines[2].chords
+        );
+        assert_eq!(
+            song.lines[3].chords,
+            vec![Chord::new(7, "C"), Chord::new(37, "D"), Chord::new(49, "G")],
+            "the following line keeps its own chords"
         );
     }
 
