@@ -100,24 +100,21 @@ pub fn kit(scheme: usize, dark: bool) -> &'static Kit {
     kit_scaled(scheme, dark, 1.0)
 }
 
-/// The shell kit at one of the three Settings text sizes (0.9 / 1.0 / 1.1), cached per scheme,
-/// appearance and step. `theme::kit` is cached per scheme and appearance only; scaling a cached
-/// kit per frame would allocate.
+/// The shell kit at one of the Settings lyrics sizes (0.8–1.3 in 5% stops, #84), cached per
+/// scheme, appearance and step. `theme::kit` is cached per scheme and appearance only;
+/// scaling a cached kit per frame would allocate. The chord scale never reaches the chrome.
 pub fn kit_scaled(scheme: usize, dark: bool, scale: f32) -> &'static Kit {
     static CACHE: OnceLock<Vec<Kit>> = OnceLock::new();
-    let step = if scale < 0.95 {
-        0
-    } else if scale > 1.05 {
-        2
-    } else {
-        1
-    };
-    let scales = [0.9_f32, 1.0, 1.1];
+    const STEPS: usize = 11;
+    let snapped = theme::snap_text_scale(scale);
+    let step = (((snapped - theme::TEXT_SCALE_MIN) / theme::TEXT_SCALE_STEP).round() as usize)
+        .min(STEPS - 1);
     let all = CACHE.get_or_init(|| {
-        let mut kits = Vec::with_capacity(crate::schemes::SCHEMES.len() * 6);
+        let mut kits = Vec::with_capacity(crate::schemes::SCHEMES.len() * 2 * STEPS);
         for scheme in 0..crate::schemes::SCHEMES.len() {
             for dark in [false, true] {
-                for scale in scales {
+                for step in 0..STEPS {
+                    let scale = theme::TEXT_SCALE_MIN + step as f32 * theme::TEXT_SCALE_STEP;
                     let mut k = theme::kit(scheme, dark).clone();
                     k.popover_escape = true;
                     kits.push(theme::with_text_scale(&k, scale));
@@ -127,7 +124,7 @@ pub fn kit_scaled(scheme: usize, dark: bool, scale: f32) -> &'static Kit {
         kits
     });
     let scheme = scheme.min(crate::schemes::SCHEMES.len().saturating_sub(1));
-    &all[(scheme * 2 + usize::from(dark)) * 3 + step]
+    &all[(scheme * 2 + usize::from(dark)) * STEPS + step]
 }
 
 /// Focus Mode: collapse both panes on one spring, leaving the sheet (and the strip) full width.

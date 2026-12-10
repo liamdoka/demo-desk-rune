@@ -567,7 +567,8 @@ fn prefs_round_trip_the_last_selection_and_display_choices() {
         ok(prefs.set_last_song(Some(uid(71))));
         ok(prefs.set_last_section(Some(uid(72))));
         ok(prefs.set_channel_mode("mix"));
-        ok(prefs.set_text_size(1.25));
+        ok(prefs.set_lyrics_text_size(1.25));
+        ok(prefs.set_chord_text_size(0.9));
         ok(prefs.set_focus_mode(true));
         ok(prefs.set_mono_lyrics(false));
         ok(prefs.set_click_enabled(true));
@@ -586,13 +587,65 @@ fn prefs_round_trip_the_last_selection_and_display_choices() {
     assert_eq!(prefs.last_song(), Some(uid(71)));
     assert_eq!(prefs.last_section(), Some(uid(72)));
     assert_eq!(prefs.channel_mode().as_deref(), Some("mix"));
-    assert!((prefs.text_size().unwrap_or_default() - 1.25).abs() < 1e-6);
+    assert!((prefs.lyrics_text_size().unwrap_or_default() - 1.25).abs() < 1e-6);
+    assert!((prefs.chord_text_size().unwrap_or_default() - 0.9).abs() < 1e-6);
     assert!(prefs.focus_mode());
 
     let mut prefs = Prefs::at(&path);
     ok(prefs.set_last_song(None));
     assert_eq!(Prefs::at(&path).last_song(), None);
     assert!(Prefs::memory().last_song().is_none());
+}
+
+/// #84 migration: a pre-existing single `text_size` pref seeds the lyrics size only; the chord
+/// size reads as unset (the app defaults it to 1.0), and an explicit lyrics write supersedes
+/// and removes the legacy key so it can never resurface.
+#[test]
+fn a_legacy_text_size_seeds_the_lyrics_size_only() {
+    let temp = TempRoot::new("store-prefs-legacy-text-size");
+    let path = temp.path().join("prefs.json");
+    {
+        let mut prefs = Prefs::at(&path);
+        ok(prefs.set_text_size(1.15));
+    }
+
+    let prefs = Prefs::at(&path);
+    assert!(
+        (prefs.lyrics_text_size().unwrap_or_default() - 1.15).abs() < 1e-6,
+        "the old text_size loads as the lyrics size"
+    );
+    assert_eq!(
+        prefs.chord_text_size(),
+        None,
+        "the legacy value never seeds the chord size"
+    );
+
+    // The new key wins over the legacy one while both are present.
+    let mut prefs = Prefs::at(&path);
+    ok(prefs.set_lyrics_text_size(0.85));
+    ok(prefs.set_text_size(1.2));
+    let prefs = Prefs::at(&path);
+    assert!(
+        (prefs.lyrics_text_size().unwrap_or_default() - 0.85).abs() < 1e-6,
+        "lyrics_text_size takes precedence over text_size"
+    );
+
+    // Writing the lyrics size removes the legacy key for good.
+    let mut prefs = Prefs::at(&path);
+    ok(prefs.set_lyrics_text_size(1.05));
+    let prefs = Prefs::at(&path);
+    assert_eq!(prefs.text_size(), None, "the legacy key is gone");
+    assert!(
+        (prefs.lyrics_text_size().unwrap_or_default() - 1.05).abs() < 1e-6,
+        "the explicit lyrics size round-trips on its own"
+    );
+
+    // The in-memory store migrates the same way.
+    let mut memory = Prefs::memory();
+    ok(memory.set_text_size(0.95));
+    assert!((memory.lyrics_text_size().unwrap_or_default() - 0.95).abs() < 1e-6);
+    assert_eq!(Prefs::memory().lyrics_text_size(), None);
+    assert_eq!(Prefs::memory().chord_text_size(), None);
 }
 
 #[test]

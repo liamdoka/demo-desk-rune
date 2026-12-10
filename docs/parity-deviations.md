@@ -54,9 +54,11 @@ Visible differences from the shipped SwiftUI app (M9 + M10), and why. Every entr
 ## Platform deviations
 
 - **Text size is an app preference.** Rune reports `system_text_scale() == 1.0` on macOS, so the
-  system text-size setting is not wired through; Settings offers Small / Default / Large
-  (`Prefs::text_size`, and Rune's `RUNE_TEXT_SCALE` for captures) instead. `shell::kit_scaled`
-  caches one kit per appearance × step, so the change is live without allocating per frame. (U07/U15)
+  system text-size setting is not wired through; Settings offers independent Lyrics and Chord
+  size sliders (80–130% in 5% stops, #84; `Prefs::lyrics_text_size` seeded by the legacy
+  `text_size`, `Prefs::chord_text_size`, and Rune's `RUNE_TEXT_SCALE` for captures) instead.
+  The lyrics size also scales the window chrome; `shell::kit_scaled` caches one kit per
+  appearance × step, so the change is live without allocating per frame. (U07/U15, #84)
 - **Appearance is an app preference too.** System / Light / Dark overrides `ui::dark` for every
   surface and is pushed to `AppHandle::set_color_scheme` for the native chrome. (U08)
 - **Colour schemes are lifted from OpenCode Desktop.** The Appearance page's theme grid carries

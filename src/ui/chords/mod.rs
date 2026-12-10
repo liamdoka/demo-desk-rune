@@ -972,7 +972,7 @@ fn anchor_edit(s: &AppState, line: usize, index: Option<usize>, at: u32, tx: &mu
             .as_ref()
             .and_then(|song| song.lines.get(slot.line))
             .map_or(0.0, |chord_line| {
-                lane::cluster_offset(lyrics, &chord_line.chords, index)
+                lane::cluster_offset(lyrics, &chord_line.chords, index, lane::chord_style(s))
             }),
         None => 0.0,
     };

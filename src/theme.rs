@@ -221,16 +221,40 @@ pub fn focus_ring(scheme: usize, dark: bool) -> Color {
     }
 }
 
+/// The Settings text-size sliders' range and step (#84): 80%…130% in 5% stops.
+pub const TEXT_SCALE_MIN: f32 = 0.8;
+pub const TEXT_SCALE_MAX: f32 = 1.3;
+pub const TEXT_SCALE_STEP: f32 = 0.05;
+
+/// `scale` snapped to the sliders' 5% grid and clamped to their range; non-finite reads as 1.0.
+pub fn snap_text_scale(scale: f32) -> f32 {
+    if !scale.is_finite() {
+        return 1.0;
+    }
+    ((scale / TEXT_SCALE_STEP).round() * TEXT_SCALE_STEP).clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX)
+}
+
 /// The sheet's body style at a text scale, optionally monospaced.
 ///
 /// `TextStyle` has no size setter, so the scale is applied when the style is built.
 pub fn body_style(scale: f32, mono: bool) -> rune::TextStyle {
-    let scale = scale.clamp(0.8, 1.3);
+    let scale = scale.clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX);
     let mut style = rune::TextStyle::new(15.0 * scale, 400.0).lh(22.0 * scale);
     if mono {
         style = style.mono();
     }
     style
+}
+
+/// The chord-chip style at the chord text scale (#84): mono bold 10 pt × scale.
+///
+/// The line height is a compact 1.2 × size rather than [`type_::mono`]'s 1.4, so at the 1.3
+/// maximum the 13 pt chip's 15.6 pt line still fits inside the fixed 16 pt [`metrics::CHIP_H`]
+/// pill — the chip height, lane offset and hit targets therefore never change with the scale.
+pub fn chord_style(scale: f32) -> rune::TextStyle {
+    let scale = scale.clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX);
+    let size = 10.0 * scale;
+    type_::mono(size, 700.0).lh(size * 1.2)
 }
 
 static KITS: OnceLock<Vec<Kit>> = OnceLock::new();
@@ -488,6 +512,55 @@ mod tests {
         let light = kit(crate::schemes::DEFAULT, false);
         assert_ne!(light.c.page.hex(), light.c.bg_base.hex());
         assert_ne!(light.c.bg_deep.hex(), light.c.bg_base.hex());
+    }
+
+    #[test]
+    fn chord_style_scales_the_chip_type_without_outgrowing_the_chip() {
+        let base = chord_style(1.0);
+        assert_eq!(base.size, 10.0);
+        assert_eq!(base.weight, 700.0);
+        assert_eq!(base.family, type_::MONO_CHIP.family);
+
+        let max = chord_style(1.3);
+        assert!(
+            (max.size - 13.0).abs() < 0.01,
+            "13 pt at 130%: {}",
+            max.size
+        );
+        assert!(
+            max.line_height <= metrics::CHIP_H,
+            "the compact line height {} fits the {} pt chip at the maximum scale",
+            max.line_height,
+            metrics::CHIP_H
+        );
+        assert!(
+            chord_style(0.8).size < base.size && base.size < max.size,
+            "the chip type follows the scale monotonically"
+        );
+        assert_eq!(
+            chord_style(9.0),
+            max,
+            "the scale clamps to the slider maximum"
+        );
+        assert_eq!(chord_style(0.1).size, 8.0, "and to its minimum");
+    }
+
+    #[test]
+    fn text_scale_snapping_lands_on_the_five_percent_grid() {
+        for (scale, expected) in [
+            (0.8, 0.8),
+            (0.83, 0.85),
+            (1.0, 1.0),
+            (1.27, 1.25),
+            (1.3, 1.3),
+        ] {
+            assert!(
+                (snap_text_scale(scale) - expected).abs() < 0.001,
+                "{scale} snaps to {expected}"
+            );
+        }
+        assert_eq!(snap_text_scale(4.0), TEXT_SCALE_MAX);
+        assert_eq!(snap_text_scale(f32::NAN), 1.0);
     }
 
     #[test]

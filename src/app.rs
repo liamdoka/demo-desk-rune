@@ -137,8 +137,10 @@ pub struct AppState {
     pub theme: usize,
     /// Monospace lyric sheet (default on; chords are character-anchored).
     pub mono_lyrics: bool,
-    /// App-wide text scale (0.9 / 1.0 / 1.1 from Settings).
+    /// The lyrics text scale (0.8–1.3 from Settings #84); also scales the window chrome.
     pub text_scale: f32,
+    /// The chord-chip text scale (0.8–1.3 from Settings #84); chips only, never the lyrics.
+    pub chord_scale: f32,
     pub error: Option<AppError>,
 }
 
@@ -162,6 +164,7 @@ impl Default for AppState {
             theme: crate::schemes::DEFAULT,
             mono_lyrics: true,
             text_scale: 1.0,
+            chord_scale: 1.0,
             error: None,
         }
     }

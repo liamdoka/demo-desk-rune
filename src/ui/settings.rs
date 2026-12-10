@@ -11,7 +11,9 @@
 
 use rune::{Align, Color, Cx, El, Icon, ScrollSpec, col, el, icon, row, text};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, ControlSize, Keybind, Kit, SegmentedControl, State, Switch};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, Keybind, Kit, SegmentedControl, Slider, State, Switch,
+};
 
 use crate::app::{AppState, Screen, SettingsTab};
 use crate::audio::capture::ChannelMode;
@@ -457,20 +459,27 @@ fn lyrics(s: &AppState, k: &Kit) -> El {
                 ),
                 setting_row(
                     k,
-                    "Text size",
-                    "Small, Default or Large: scales the sheet and the window chrome.",
-                    segmented(
+                    "Lyrics size",
+                    "Scales the lyric sheet and the window chrome.",
+                    size_slider(
                         k,
-                        &["Small", "Default", "Large"],
-                        84.0,
-                        text_size_index(s.text_scale),
-                        "settings-size",
-                        |s: &mut AppState, index, _tx| {
-                            let scale = [0.9_f32, 1.0, 1.1][index.min(2)];
-                            s.text_scale = scale;
-                            let mut prefs = crate::store::Prefs::open();
-                            let _ = prefs.set_text_size(scale);
-                        },
+                        "settings-size-lyrics",
+                        "Lyrics size",
+                        s.text_scale,
+                        set_lyrics_scale,
+                    ),
+                    false,
+                ),
+                setting_row(
+                    k,
+                    "Chord size",
+                    "Scales the chord chips above the lyrics.",
+                    size_slider(
+                        k,
+                        "settings-size-chords",
+                        "Chord size",
+                        s.chord_scale,
+                        set_chord_scale,
                     ),
                     true,
                 ),
@@ -479,16 +488,85 @@ fn lyrics(s: &AppState, k: &Kit) -> El {
         .child(section(k, "Preview", vec![preview(s, k)]))
 }
 
-/// A live sample of the sheet in the chosen face and size: two lyric lines with a section rule
-/// between them, exactly as the sheet paints them.
+/// One text-size control (#84): a Rune slider over the shared 80–130% grid with its percent
+/// readout beside it. The slider's own label stays assistive-only (the row title beside it is
+/// the visible label); its value text is the same percent, so VoiceOver hears "110%".
+fn size_slider(
+    k: &Kit,
+    key: &'static str,
+    label: &'static str,
+    value: f32,
+    apply: fn(&mut AppState, f32),
+) -> El {
+    let value = theme::snap_text_scale(value);
+    row()
+        .gap(space::S2)
+        .center_y()
+        .child(
+            Slider::new(key, value)
+                .range(theme::TEXT_SCALE_MIN..=theme::TEXT_SCALE_MAX)
+                .step(theme::TEXT_SCALE_STEP)
+                .label(label)
+                .hide_label()
+                .value_text(percent_text(value))
+                .on_change(move |s: &mut AppState, next, _done| apply(s, next))
+                .build(k),
+        )
+        .child(
+            text(percent_text(value))
+                .key(format!("{key}-value"))
+                .font(type_::MONO_CAPTION)
+                .color(k.c.text_muted)
+                .w(36.0),
+        )
+}
+
+/// The percent a size slider shows and announces, e.g. `110%`.
+fn percent_text(scale: f32) -> String {
+    format!(
+        "{}%",
+        (theme::snap_text_scale(scale) * 100.0).round() as i32
+    )
+}
+
+/// Move the lyrics size: the sheet body and the window chrome follow it; chord chips do not.
+pub fn set_lyrics_scale(s: &mut AppState, value: f32) {
+    s.text_scale = theme::snap_text_scale(value);
+    let mut prefs = crate::store::Prefs::open();
+    let _ = prefs.set_lyrics_text_size(s.text_scale);
+}
+
+/// Move the chord size: chord chips (and their editors) follow it; lyrics and chrome do not.
+pub fn set_chord_scale(s: &mut AppState, value: f32) {
+    s.chord_scale = theme::snap_text_scale(value);
+    let mut prefs = crate::store::Prefs::open();
+    let _ = prefs.set_chord_text_size(s.chord_scale);
+}
+
+/// A live sample of the sheet in the chosen faces and sizes: a chord chip over two lyric lines
+/// with a section rule between them, exactly as the sheet paints them. The chip keeps the fixed
+/// chip height at every chord size, so the lyric lines only move with the lyrics size.
 fn preview(s: &AppState, k: &Kit) -> El {
     let style = theme::body_style(s.text_scale, s.mono_lyrics);
+    let chord = theme::chord_style(s.chord_scale);
+    let chip_w = rune::text::measure("Am7", &[], chord, None).0 + theme::metrics::CHIP_INSET * 2.0;
     let rule = theme::section_color(crate::domain::SectionKind::Chorus, k.dark);
     col()
         .key("settings-preview")
         .w_full()
         .py(space::S2)
         .gap(6.0)
+        .child(
+            row()
+                .key("settings-preview-chord")
+                .w(chip_w)
+                .h(theme::metrics::CHIP_H)
+                .px(theme::metrics::CHIP_INSET)
+                .radius(theme::metrics::CHIP_RADIUS)
+                .fill(theme::chip_bg(k.dark))
+                .center_y()
+                .child(text("Am7").font(chord).color(k.c.text_base)),
+        )
         .child(
             text("Over life's fate")
                 .key("settings-preview-line-1")
@@ -852,17 +930,6 @@ pub fn appearance_from_pref(text: &str) -> rune::ColorScheme {
     }
 }
 
-/// The text-size step index for a scale (0 small, 1 default, 2 large).
-pub fn text_size_index(scale: f32) -> usize {
-    if scale < 0.95 {
-        0
-    } else if scale > 1.05 {
-        2
-    } else {
-        1
-    }
-}
-
 /// The settings body as a plain view, for tests and scenes.
 pub fn standalone(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let k = crate::ui::shell::kit_scaled(crate::ui::scheme(s), dark(s, cx), s.text_scale);
@@ -1181,12 +1248,23 @@ mod tests {
             "Light wins over the system"
         );
 
-        // Lyrics: size and the monospace switch.
+        // Lyrics: the size slider (keyboard stepping by one 5% stop) and the monospace switch.
         rt.click("settings-tab-lyrics");
         rt.frame(0.0);
-        rt.click("settings-size-control/segment2");
+        rt.update(|_, tx| tx.focus("settings-size-lyrics", true));
         rt.frame(0.0);
+        for _ in 0..2 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Right,
+                mods: rune::Mods::default(),
+            });
+            rt.frame(0.0);
+        }
         assert!((rt.state.text_scale - 1.1).abs() < 0.01, "large text");
+        assert_eq!(
+            rt.state.chord_scale, 1.0,
+            "the lyrics slider leaves chords alone"
+        );
         let mono = rt.state.mono_lyrics;
         rt.click("settings-mono");
         rt.frame(0.0);
@@ -1474,6 +1552,29 @@ mod tests {
         );
     }
 
+    /// The laid-out rect of the element keyed `key`.
+    fn rect_of(rt: &Runtime<AppState>, key: &str) -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+            .unwrap_or_else(|| panic!("{key} is laid out"))
+            .rect
+    }
+
+    fn focus_and_press(rt: &mut Runtime<AppState>, key: &str, press: rune::Key) {
+        rt.update(|_, tx| tx.focus(key, true));
+        rt.frame(0.0);
+        rt.key(rune::KeyEvent {
+            key: press,
+            mods: rune::Mods::default(),
+        });
+        // The size change animates (the chrome springs between kits), so settle before
+        // measuring the laid-out preview.
+        rt.frame(1.0 / 60.0);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
     #[test]
     fn the_preview_follows_the_text_size() {
         let mut rt = runtime(AppState::default());
@@ -1485,12 +1586,92 @@ mod tests {
         let small = rt
             .find("settings-preview-line-2")
             .expect("the preview line");
-        rt.click("settings-size-control/segment2");
-        rt.frame(0.0);
+        let chord_before = rect_of(&rt, "settings-preview-chord");
+        focus_and_press(&mut rt, "settings-size-lyrics", rune::Key::End);
+        assert!(
+            (rt.state.text_scale - 1.3).abs() < 0.01,
+            "End jumps the lyrics slider to its maximum"
+        );
         let large = rt
             .find("settings-preview-line-2")
             .expect("the preview line");
-        assert!(large.1 > small.1, "the sample grows with the text size");
+        assert!(
+            large.1 > small.1,
+            "the lyric sample grows with the lyrics size"
+        );
+        let chord_after = rect_of(&rt, "settings-preview-chord");
+        assert!(
+            (chord_after[2] - chord_before[2]).abs() < 0.5
+                && (chord_after[3] - chord_before[3]).abs() < 0.5,
+            "the preview chip does not follow the lyrics size: {chord_before:?} -> {chord_after:?}"
+        );
+        assert_eq!(rt.state.chord_scale, 1.0, "chords are untouched");
+    }
+
+    #[test]
+    fn the_preview_chord_follows_only_the_chord_size() {
+        let mut rt = runtime(AppState::default());
+        rt.update(crate::actions::open_settings);
+        rt.frame(0.0);
+        rt.click("settings-tab-lyrics");
+        rt.frame(0.0);
+
+        let line_before = rt
+            .find("settings-preview-line-2")
+            .expect("the preview line");
+        let chord_before = rect_of(&rt, "settings-preview-chord");
+        focus_and_press(&mut rt, "settings-size-chords", rune::Key::End);
+        assert!(
+            (rt.state.chord_scale - 1.3).abs() < 0.01,
+            "End jumps the chord slider to its maximum"
+        );
+        assert_eq!(rt.state.text_scale, 1.0, "the lyrics size is untouched");
+        let chord_after = rect_of(&rt, "settings-preview-chord");
+        assert!(
+            chord_after[2] > chord_before[2] + 4.0,
+            "the preview chip widens with the chord size: {chord_before:?} -> {chord_after:?}"
+        );
+        assert_eq!(
+            chord_after[3],
+            theme::metrics::CHIP_H,
+            "the chip keeps its fixed height even at 130%"
+        );
+        let line_after = rt
+            .find("settings-preview-line-2")
+            .expect("the preview line");
+        assert!(
+            (line_after.1 - line_before.1).abs() < 0.5,
+            "the lyric lines do not move with the chord size"
+        );
+    }
+
+    #[test]
+    fn the_chord_slider_jumps_to_the_pointer() {
+        let mut rt = runtime(AppState::default());
+        rt.update(crate::actions::open_settings);
+        rt.frame(0.0);
+        rt.click("settings-tab-lyrics");
+        rt.frame(0.0);
+        rt.frame(0.0);
+
+        let slider = rect_of(&rt, "settings-size-chords");
+        let y = slider[1] + slider[3] * 0.5;
+        let x = slider[0] + slider[2] - 9.0;
+        rt.pointer_down(x, y);
+        rt.frame(0.0);
+        assert!(
+            rt.state.chord_scale > 1.2,
+            "a press near the right end jumps the chord size up: {}",
+            rt.state.chord_scale
+        );
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert!(
+            rt.state.chord_scale > 1.2,
+            "the jump commits on release: {}",
+            rt.state.chord_scale
+        );
+        assert_eq!(rt.state.text_scale, 1.0, "the lyrics size is untouched");
     }
 }
 
