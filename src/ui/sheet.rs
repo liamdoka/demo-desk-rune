@@ -18,11 +18,21 @@
 //! **Scale.** Edits diff the paragraph list against the flat `Song::lines`, then touch only the
 //! changed lines. A Backspace/Delete that would join across a section boundary is refused
 //! ([`guard_section_boundary`]), so a join never has to guess which section owns the merged line.
+//!
+//! **Clipboard.** Copy/Cut and Paste ride Rune's `on_input_copy` / `on_input_paste` hooks. The OS
+//! clipboard always receives clean plain text (display anchors stripped, never chords), so other
+//! apps see ordinary lyrics. Within this app a shadow [`LyricClipboard`] in the document keeps the
+//! per-line chord offsets relative to the copied segments, and a paste whose text exactly matches
+//! that shadow reattaches the chords after the plain-text paste lands. Cross-app copies therefore
+//! cannot carry chords — the system clipboard is plain text by design — and section marks are
+//! never carried: a paste only reattaches chords onto the lines its text lands on, leaving the
+//! surrounding marks and line ownership untouched.
 
 use std::ops::ControlFlow;
 
 use rune::{
-    Cx, El, Key, KeyEvent, LiveRegion, ScrollSpec, TextEdit, Tx, col, el, task, text_input,
+    ClipboardContent, Cx, El, Key, KeyEvent, LiveRegion, ScrollSpec, TextEdit, Tx, col, el, task,
+    text_input,
 };
 use rune_kit::Kit;
 
@@ -50,6 +60,20 @@ pub struct SectionAnchor {
     pub start: usize,
     /// The section's kind, so a rule can be coloured without a second lookup.
     pub kind: SectionKind,
+}
+
+/// The in-app shadow of the last lyric copy/cut: the clean plain text the OS clipboard received,
+/// plus where each copied segment's chords sat within that segment.
+///
+/// Offsets are UTF-8 bytes relative to their own pasted line segment, so a paste reattaches them
+/// at the segment's landing column (first segment) or verbatim (later segments). There is one
+/// entry per `\n`-delimited segment of [`Self::text`]; entries may be empty for chordless lines.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LyricClipboard {
+    /// Clean plain text, exactly what the OS clipboard receives.
+    pub text: String,
+    /// One entry per pasted line; offsets are relative to that line segment.
+    pub lines: Vec<Vec<Chord>>,
 }
 
 /// The loaded song and its editor.
@@ -81,6 +105,10 @@ pub struct SheetDoc {
     pub(crate) pending_song: Option<SongId>,
     /// Orders a switch's save before any subsequent read or document mutation.
     pub(crate) worker: Option<task::Queue<DocumentWork>>,
+    /// The last lyric copy/cut's shadow (clean text + per-segment chord offsets). Lives on the
+    /// document, not `AppState`, beside the editor whose selection produced it. A paste only
+    /// honours it when the clipboard text still matches exactly.
+    pub clipboard: Option<LyricClipboard>,
 }
 
 pub(crate) type DocumentWork = Box<dyn FnOnce() + Send>;
@@ -402,6 +430,12 @@ fn paragraph_starts(text: &str) -> Vec<usize> {
     starts
 }
 
+/// The paragraph index containing editor byte `at` (a caret on a `\n` belongs to the paragraph
+/// above it; a caret just past the `\n` belongs to the next paragraph).
+fn paragraph_at(starts: &[usize], at: usize) -> usize {
+    starts.iter().rposition(|&start| start <= at).unwrap_or(0)
+}
+
 /// Section anchors derived from the song's marks and the current text.
 fn anchors_for(song: &Song, text: &str) -> Vec<SectionAnchor> {
     let starts = paragraph_starts(text);
@@ -666,6 +700,188 @@ fn guard_section_boundary(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
     true
 }
 
+// --- clipboard: chord-preserving copy/paste ---------------------------------
+
+/// `on_input_copy`: snapshot the selection's clean text and its per-segment chord offsets, and
+/// hand Rune the clean text so the plain-text clipboard write (and, on Cut, the selection
+/// deletion and its single undo step) happen exactly as usual. Rune never calls this for an
+/// empty selection; the guard here keeps the hook honest if that ever changes.
+///
+/// The clean text drops every display-only [`ANCHOR`] character, so other apps receive plain
+/// lyrics even when an empty section's first line was copied.
+fn on_copy(s: &mut AppState, _cut: bool, _tx: &mut Tx) -> Option<ClipboardContent> {
+    let snapshot = lyric_clipboard_snapshot(s)?;
+    let content = ClipboardContent::new(snapshot.text.clone());
+    s.doc.clipboard = Some(snapshot);
+    Some(content)
+}
+
+/// Build the shadow for the current selection, or `None` for an empty selection / no open song.
+///
+/// For each paragraph intersecting the selection, only chords inside the selected segment ride
+/// along: a chord at or after the segment start and before its end, plus a chord exactly at the
+/// line length when the whole line is selected (its segment reaches the line end). Offsets in
+/// the snapshot are relative to the segment start within `Line::lyrics` — the editor's leading
+/// anchor, when present, never counts. The result has one entry per `\n`-delimited segment of
+/// the clean text, so snapshot line `i` is the text a paste lands as segment `i`.
+fn lyric_clipboard_snapshot(s: &AppState) -> Option<LyricClipboard> {
+    let song = s.doc.song.as_ref()?;
+    let text = &s.doc.edit.text;
+    let (lo, hi) = s.doc.edit.range();
+    if lo == hi {
+        return None;
+    }
+    let raw = text.get(lo..hi)?;
+    let clean = lyric(raw);
+    let segment_count = raw.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    let mut lines = vec![Vec::new(); segment_count];
+    let starts = paragraph_starts(text);
+    if song.lines.len() != starts.len() {
+        // The model and the editor disagree on paragraph count (a degenerate document the
+        // invariants normally prevent). The clean text still copies; it just carries no chords.
+        return Some(LyricClipboard { text: clean, lines });
+    }
+    for (index, line) in song.lines.iter().enumerate() {
+        let para_start = starts[index];
+        let para_end = starts
+            .get(index + 1)
+            .map_or(text.len(), |next| next.saturating_sub(1));
+        let lyrics_start = para_start + anchor_width(text, para_start);
+        let seg_start_editor = lo.max(lyrics_start);
+        let seg_end_editor = hi.min(para_end);
+        if seg_start_editor > seg_end_editor {
+            continue;
+        }
+        let Some(prefix) = text.get(lo..seg_start_editor) else {
+            continue;
+        };
+        let segment = prefix.bytes().filter(|byte| *byte == b'\n').count();
+        let Some(target) = lines.get_mut(segment) else {
+            continue;
+        };
+        let seg_start = seg_start_editor - lyrics_start;
+        let seg_end = seg_end_editor - lyrics_start;
+        let whole_line = seg_start == 0 && seg_end == line.lyrics.len();
+        for chord in &line.chords {
+            let at = chord.at as usize;
+            if (seg_start..seg_end).contains(&at) || (whole_line && at == line.lyrics.len()) {
+                target.push(Chord::new((at - seg_start) as u32, chord.name.clone()));
+            }
+        }
+    }
+    Some(LyricClipboard { text: clean, lines })
+}
+
+/// `on_input_paste`: when the clipboard still holds exactly the shadow's clean text, paste it
+/// once (a single editor undo step), reconcile the text into the flat lines with [`on_edit`],
+/// then reattach the snapshot's chords onto the lines the pasted segments landed on.
+///
+/// Returning `false` leaves Rune's plain paste untouched — that is the path for an external
+/// clipboard, a changed clipboard, an empty snapshot, or a malformed/stale snapshot the model
+/// cannot accept (validated *before* anything is pasted, so the fallback never double-pastes).
+/// Section marks are not carried: pasted segments adopt the landing lines' marks and ownership.
+fn on_paste(s: &mut AppState, content: &ClipboardContent, tx: &mut Tx) -> bool {
+    let Some(snapshot) = s.doc.clipboard.clone() else {
+        return false;
+    };
+    if snapshot.text.is_empty() || content.text() != snapshot.text {
+        return false;
+    }
+    let Some(song_lines) = s.doc.song.as_ref().map(|song| song.lines.len()) else {
+        return false;
+    };
+    let starts = paragraph_starts(&s.doc.edit.text);
+    if song_lines != starts.len() {
+        return false;
+    }
+    let (start, sel_end) = s.doc.edit.range();
+    let first = paragraph_at(&starts, start);
+    let Some(&para_start) = starts.get(first) else {
+        return false;
+    };
+    let lyrics_start = para_start + anchor_width(&s.doc.edit.text, para_start);
+    // Saturating: a caret placed before a leading anchor inserts at lyrics column 0 once the
+    // anchor is sanitised away by the text sync.
+    let column = start.saturating_sub(lyrics_start);
+    let Some(replaced) = s.doc.edit.text.get(start..sel_end) else {
+        return false;
+    };
+    let replaced_newlines = replaced.bytes().filter(|byte| *byte == b'\n').count();
+    let pasted_newlines = snapshot.text.bytes().filter(|byte| *byte == b'\n').count();
+    let segments: Vec<&str> = snapshot.text.split('\n').collect();
+    // Validate the snapshot against the text it claims to carry, and predict the line count the
+    // paste will produce, before mutating anything.
+    if snapshot.lines.len() > segments.len() {
+        return false;
+    }
+    for (index, chords) in snapshot.lines.iter().enumerate() {
+        let Some(segment) = segments.get(index) else {
+            return false;
+        };
+        if chords.iter().any(|chord| chord.at as usize > segment.len()) {
+            return false;
+        }
+    }
+    let predicted_lines = starts
+        .len()
+        .saturating_sub(replaced_newlines)
+        .saturating_add(pasted_newlines);
+    if first + snapshot.lines.len() > predicted_lines {
+        return false;
+    }
+
+    s.doc.edit.paste(content.text());
+    on_edit(s, tx);
+
+    let Some(song) = s.doc.song.as_mut() else {
+        // The text is already pasted; claiming it again would paste twice.
+        return true;
+    };
+    let mut mutated = false;
+    for (index, chords) in snapshot.lines.into_iter().enumerate() {
+        if chords.is_empty() {
+            continue;
+        }
+        let Some(segment) = segments.get(index).copied() else {
+            continue;
+        };
+        let Some(line) = song.lines.get_mut(first + index) else {
+            continue;
+        };
+        // Guard the landing line: only attach when this segment really sits where the paste
+        // put it (first segment at the landing column, middle segments whole, last segment as
+        // a prefix before any surviving suffix). Anything else falls back to plain text for
+        // that line rather than stranding a chord on a neighbour.
+        let landed = if index == 0 {
+            line.lyrics
+                .get(column..column + segment.len())
+                .is_some_and(|slice| slice == segment)
+        } else if index + 1 < segments.len() {
+            line.lyrics == segment
+        } else {
+            line.lyrics.starts_with(segment)
+        };
+        if !landed {
+            continue;
+        }
+        for chord in chords {
+            let at = if index == 0 {
+                chord.at.saturating_add(column as u32)
+            } else {
+                chord.at
+            };
+            line.chords.push(Chord::new(at, chord.name));
+        }
+        line.normalize_chords();
+        mutated = true;
+    }
+    if mutated {
+        s.doc.revision = s.doc.revision.wrapping_add(1);
+    }
+    save::mark_dirty(s, tx);
+    true
+}
+
 // --- view -------------------------------------------------------------------
 
 /// The main pane: the lyric sheet in a vertical scroll.
@@ -712,6 +928,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
         .on_edit(|s: &mut AppState| &mut s.doc.edit)
         .on_input_key(guard_section_boundary)
         .on_input_change(on_edit)
+        .on_input_copy(on_copy)
+        .on_input_paste(on_paste)
         .on_focus_change(|s: &mut AppState, focused: bool, tx: &mut Tx| {
             if !focused {
                 save::flush(s, tx);
@@ -1841,6 +2059,443 @@ mod tests {
         );
         assert_eq!(song.sections().len(), 4);
         assert_eq!(song.sections()[1].title, "Pre-Chorus");
+    }
+
+    // --- #76: chord-preserving copy/paste ------------------------------------
+
+    /// A headless sheet on a memory clipboard, so copy/paste run through the real field hooks
+    /// without touching the OS clipboard.
+    fn clipboard_rt(
+        root: &TempRoot,
+        song: Song,
+    ) -> (Runtime<AppState>, rune::clipboard::MemoryClipboard) {
+        let board = rune::clipboard::memory();
+        let mut rt = headless(root, Some(song));
+        rt.use_clipboard(&board);
+        rt.frame(0.0);
+        (rt, board)
+    }
+
+    fn cmd(rt: &mut Runtime<AppState>, letter: char) {
+        press(
+            rt,
+            Key::Command(letter),
+            Mods {
+                cmd: true,
+                ..Mods::default()
+            },
+        );
+    }
+
+    fn select(rt: &mut Runtime<AppState>, lo: usize, hi: usize) {
+        rt.state.doc.edit.set_selection(lo, hi);
+        rt.invalidate();
+        rt.frame(0.0);
+    }
+
+    fn paste_now(rt: &mut Runtime<AppState>) {
+        rt.update(|_, tx| tx.request_paste());
+        rt.frame(0.0);
+        rt.frame(0.0);
+    }
+
+    fn board_text(board: &rune::clipboard::MemoryClipboard) -> String {
+        match board.content() {
+            Some(content) => content.text().to_string(),
+            None => panic!("the memory clipboard holds the copied text"),
+        }
+    }
+
+    /// Verse line with two chords, a second chorded line, and a chordless destination line.
+    fn two_chord_song() -> Song {
+        let mut song = fixtures::empty_song();
+        song.lines[0].lyrics = "alpha beta".to_string();
+        song.lines[0].chords = vec![Chord::new(0, "C"), Chord::new(6, "G")];
+        let mut second = Line::new("gamma delta");
+        second.chords = vec![Chord::new(0, "D"), Chord::new(6, "A")];
+        song.lines.push(second);
+        song.lines.push(Line::new("omega"));
+        song
+    }
+
+    #[test]
+    fn copy_then_paste_carries_chords() {
+        let root = TempRoot::new("sheet-clip-copy-paste");
+        let (mut rt, board) = clipboard_rt(&root, two_chord_song());
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+
+        caret_at(&mut rt, starts[0]);
+        select(&mut rt, starts[0], starts[1] + "gamma delta".len());
+        cmd(&mut rt, 'c');
+
+        assert_eq!(board_text(&board), "alpha beta\ngamma delta");
+        assert_eq!(
+            rt.state.doc.clipboard,
+            Some(LyricClipboard {
+                text: "alpha beta\ngamma delta".to_string(),
+                lines: vec![
+                    vec![Chord::new(0, "C"), Chord::new(6, "G")],
+                    vec![Chord::new(0, "D"), Chord::new(6, "A")],
+                ],
+            })
+        );
+
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+        caret_at(&mut rt, starts[2]);
+        paste_now(&mut rt);
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines.len(), 4);
+        assert_eq!(
+            song.lines[0].chords,
+            vec![Chord::new(0, "C"), Chord::new(6, "G")]
+        );
+        assert_eq!(song.lines[2].lyrics, "alpha beta");
+        assert_eq!(
+            song.lines[2].chords,
+            vec![Chord::new(0, "C"), Chord::new(6, "G")],
+            "the first pasted segment lands at the caret column"
+        );
+        assert_eq!(song.lines[3].lyrics, "gamma deltaomega");
+        assert_eq!(
+            song.lines[3].chords,
+            vec![Chord::new(0, "D"), Chord::new(6, "A")],
+            "later segments land verbatim on their own rows"
+        );
+    }
+
+    #[test]
+    fn cut_then_paste_restores_chords() {
+        let root = TempRoot::new("sheet-clip-cut-paste");
+        let (mut rt, board) = clipboard_rt(&root, two_chord_song());
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+
+        caret_at(&mut rt, starts[0]);
+        select(&mut rt, starts[0], starts[1] + "gamma delta".len());
+        cmd(&mut rt, 'x');
+
+        assert_eq!(board_text(&board), "alpha beta\ngamma delta");
+        let song = rt.state.doc.song.as_ref().expect("open");
+        let remaining: Vec<&str> = song.lines.iter().map(|line| line.lyrics.as_str()).collect();
+        assert_eq!(remaining, ["", "omega"], "Cut removed the copied lines");
+
+        // Paste at the start of the surviving "omega" paragraph.
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+        caret_at(&mut rt, starts[1]);
+        paste_now(&mut rt);
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines.len(), 3);
+        assert_eq!(song.lines[1].lyrics, "alpha beta");
+        assert_eq!(
+            song.lines[1].chords,
+            vec![Chord::new(0, "C"), Chord::new(6, "G")]
+        );
+        assert_eq!(song.lines[2].lyrics, "gamma deltaomega");
+        assert_eq!(
+            song.lines[2].chords,
+            vec![Chord::new(0, "D"), Chord::new(6, "A")]
+        );
+        assert_eq!(song.sections().len(), 1, "the Verse mark stayed on line 0");
+        assert_eq!(song.sections()[0].start, 0);
+    }
+
+    #[test]
+    fn external_paste_falls_back_to_plain_text() {
+        use rune::ClipboardContent;
+
+        let root = TempRoot::new("sheet-clip-external");
+        let (mut rt, board) = clipboard_rt(&root, two_chord_song());
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+
+        // An in-app copy establishes a shadow, then another app replaces the clipboard.
+        caret_at(&mut rt, starts[0]);
+        select(&mut rt, starts[0], starts[0] + "alpha beta".len());
+        cmd(&mut rt, 'c');
+        assert_eq!(board_text(&board), "alpha beta");
+        board.set_content(ClipboardContent::new("outside text"));
+
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+        caret_at(&mut rt, starts[2] + "omega".len());
+        paste_now(&mut rt);
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines[2].lyrics, "omegaoutside text");
+        assert!(
+            song.lines[2].chords.is_empty(),
+            "an external paste adds no chords: {:?}",
+            song.lines[2].chords
+        );
+        assert_eq!(
+            song.lines[0].chords,
+            vec![Chord::new(0, "C"), Chord::new(6, "G")]
+        );
+    }
+
+    #[test]
+    fn partial_selection_carries_only_the_selected_chords() {
+        let root = TempRoot::new("sheet-clip-partial");
+        let mut song = fixtures::empty_song();
+        song.lines[0].lyrics = "alpha beta gamma".to_string();
+        song.lines[0].chords = vec![Chord::new(0, "C"), Chord::new(6, "G"), Chord::new(11, "D")];
+        song.lines.push(Line::new("omega"));
+        let (mut rt, board) = clipboard_rt(&root, song);
+
+        // " beta": the G inside shifts to column 1; the C before the segment and the D on
+        // the `g` after it stay behind.
+        caret_at(&mut rt, 5);
+        select(&mut rt, 5, 10);
+        cmd(&mut rt, 'c');
+
+        assert_eq!(board_text(&board), " beta");
+        assert_eq!(
+            rt.state.doc.clipboard,
+            Some(LyricClipboard {
+                text: " beta".to_string(),
+                lines: vec![vec![Chord::new(1, "G")]],
+            })
+        );
+
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+        caret_at(&mut rt, starts[1]);
+        paste_now(&mut rt);
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines[1].lyrics, " betaomega");
+        assert_eq!(song.lines[1].chords, vec![Chord::new(1, "G")]);
+        assert_eq!(
+            song.lines[0].chords,
+            vec![Chord::new(0, "C"), Chord::new(6, "G"), Chord::new(11, "D")],
+            "the source line is untouched by a copy"
+        );
+    }
+
+    #[test]
+    fn multiline_paste_with_empty_lines_keeps_chord_rows_aligned() {
+        let root = TempRoot::new("sheet-clip-empty-lines");
+        let mut song = fixtures::empty_song();
+        song.lines[0].lyrics = "alpha beta".to_string();
+        song.lines[0].chords = vec![Chord::new(0, "C"), Chord::new(6, "G")];
+        song.lines.push(Line::new(""));
+        let mut third = Line::new("gamma delta");
+        third.chords = vec![Chord::new(0, "D"), Chord::new(6, "A")];
+        song.lines.push(third);
+        song.lines.push(Line::new("omega"));
+        let (mut rt, board) = clipboard_rt(&root, song);
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+
+        caret_at(&mut rt, starts[0]);
+        select(&mut rt, starts[0], starts[2] + "gamma delta".len());
+        cmd(&mut rt, 'c');
+        assert_eq!(board_text(&board), "alpha beta\n\ngamma delta");
+
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+        caret_at(&mut rt, starts[3]);
+        paste_now(&mut rt);
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines.len(), 6);
+        assert_eq!(song.lines[3].lyrics, "alpha beta");
+        assert_eq!(
+            song.lines[3].chords,
+            vec![Chord::new(0, "C"), Chord::new(6, "G")]
+        );
+        assert_eq!(
+            song.lines[4].lyrics, "",
+            "the pasted empty line stays empty"
+        );
+        assert!(song.lines[4].chords.is_empty());
+        assert_eq!(song.lines[5].lyrics, "gamma deltaomega");
+        assert_eq!(
+            song.lines[5].chords,
+            vec![Chord::new(0, "D"), Chord::new(6, "A")],
+            "chords attach below the empty row, not onto it"
+        );
+    }
+
+    #[test]
+    fn paste_across_a_section_boundary_preserves_marks_and_chords() {
+        let root = TempRoot::new("sheet-clip-boundary");
+        let mut song = fixtures::empty_song();
+        song.lines[0].lyrics = "alpha beta".to_string();
+        song.lines[0].chords = vec![Chord::new(0, "C"), Chord::new(6, "G")];
+        let mut chorus_line = Line::marked(
+            "gamma delta",
+            SectionMark::new(uuid::Uuid::from_u128(0xd1), SectionKind::Chorus, "Chorus"),
+        );
+        chorus_line.chords = vec![Chord::new(0, "D"), Chord::new(6, "A")];
+        chorus_line.id = uuid::Uuid::from_u128(0xd2);
+        song.lines.push(chorus_line);
+        song.lines.push(Line::new("omega"));
+        let verse_id = song.lines[0].section.as_ref().expect("Verse mark").id;
+        let chorus_id = song.lines[1].section.as_ref().expect("Chorus mark").id;
+        let (mut rt, board) = clipboard_rt(&root, song);
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+
+        // Copy the Chorus line (its mark is not part of the shadow)…
+        caret_at(&mut rt, starts[1]);
+        select(&mut rt, starts[1], starts[1] + "gamma delta".len());
+        cmd(&mut rt, 'c');
+        assert_eq!(board_text(&board), "gamma delta");
+
+        // …and paste it at the end of the Verse line, right before the boundary.
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+        caret_at(&mut rt, starts[1] - 1);
+        paste_now(&mut rt);
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines.len(), 3);
+        assert_eq!(song.lines[0].lyrics, "alpha betagamma delta");
+        assert_eq!(
+            song.lines[0].chords,
+            vec![
+                Chord::new(0, "C"),
+                Chord::new(6, "G"),
+                Chord::new(10, "D"),
+                Chord::new(16, "A"),
+            ],
+            "pasted chords shift by the Verse line's landing column"
+        );
+        assert_eq!(
+            song.lines[1].lyrics, "gamma delta",
+            "the source line is intact"
+        );
+        assert_eq!(
+            song.lines[1].chords,
+            vec![Chord::new(0, "D"), Chord::new(6, "A")]
+        );
+
+        let sections = song.sections();
+        assert_eq!(sections.len(), 2, "no mark was carried or invented");
+        assert_eq!(sections[0].id, verse_id);
+        assert_eq!(sections[0].start, 0);
+        assert_eq!(sections[0].lines.len(), 1);
+        assert_eq!(
+            sections[1].id, chorus_id,
+            "the Chorus mark did not move to the paste"
+        );
+        assert_eq!(sections[1].start, 1);
+        assert_eq!(
+            sections[1].lines.len(),
+            2,
+            "the Chorus still owns gamma and omega"
+        );
+        assert_eq!(rt.state.doc.anchors.len(), 2);
+        assert_eq!(rt.state.doc.anchors[1].line, 1);
+    }
+
+    #[test]
+    fn copying_an_empty_marked_line_strips_the_display_anchor() {
+        let root = TempRoot::new("sheet-clip-anchor");
+        let mut song = fixtures::empty_song();
+        song.lines.push(Line::new("omega"));
+        let (mut rt, board) = clipboard_rt(&root, song);
+        assert_eq!(rt.state.doc.edit.text, format!("{ANCHOR}\nomega"));
+
+        caret_at(&mut rt, 0);
+        select(&mut rt, 0, ANCHOR.len_utf8());
+        cmd(&mut rt, 'c');
+
+        let copied = board_text(&board);
+        assert_eq!(copied, "", "the OS clipboard receives clean text");
+        assert!(
+            !copied.contains(ANCHOR),
+            "no display anchor leaks: {copied:?}"
+        );
+        assert_eq!(
+            rt.state.doc.clipboard,
+            Some(LyricClipboard {
+                text: String::new(),
+                lines: vec![Vec::new()],
+            })
+        );
+
+        // An empty shadow never hijacks a paste: the plain paste of "" at a collapsed caret
+        // changes nothing. (Collapse first — pasting over the anchor selection itself would
+        // replace the anchor, selection and all.)
+        rt.state.doc.edit.set_caret(ANCHOR.len_utf8());
+        rt.invalidate();
+        rt.frame(0.0);
+        paste_now(&mut rt);
+        assert_eq!(rt.state.doc.edit.text, format!("{ANCHOR}\nomega"));
+    }
+
+    #[test]
+    fn paste_over_a_multiline_selection_shifts_the_first_segment() {
+        // Beyond the brief's list: replacing a selection that spans a newline. The first
+        // segment lands after the surviving "gamma " prefix (column 6), the last segment
+        // absorbs the surviving "ega" suffix, and the replaced newline balances the pasted one
+        // in the predicted line count.
+        let root = TempRoot::new("sheet-clip-paste-over");
+        let (mut rt, _board) = clipboard_rt(&root, two_chord_song());
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+
+        caret_at(&mut rt, starts[0]);
+        select(&mut rt, starts[0], starts[1] + "gamma delta".len());
+        cmd(&mut rt, 'c');
+
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+        caret_at(&mut rt, starts[1] + 6);
+        select(&mut rt, starts[1] + 6, starts[2] + 2);
+        paste_now(&mut rt);
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines.len(), 3);
+        assert_eq!(song.lines[1].lyrics, "gamma alpha beta");
+        assert_eq!(
+            song.lines[1].chords,
+            vec![Chord::new(0, "D"), Chord::new(6, "C"), Chord::new(12, "G")],
+            "the surviving prefix keeps its chord; the pasted segment shifts by the column"
+        );
+        assert_eq!(song.lines[2].lyrics, "gamma deltaega");
+        assert_eq!(
+            song.lines[2].chords,
+            vec![Chord::new(0, "D"), Chord::new(6, "A")],
+            "the last segment keeps its offsets before the surviving suffix"
+        );
+    }
+
+    #[test]
+    fn paste_is_one_undo_step_for_text_plus_chords() {
+        // The paste is a single `TextEdit::paste`, so one Cmd+Z reverts the pasted text; the
+        // model rebase that follows drops the pasted chords inside the undone span. (Chords the
+        // paste overwrote by replacing a selection are not resurrected — the same lossy rebase
+        // plain typing has always had; this test covers the collapsed-caret insertion.)
+        let root = TempRoot::new("sheet-clip-undo");
+        let (mut rt, _board) = clipboard_rt(&root, two_chord_song());
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+
+        caret_at(&mut rt, starts[0]);
+        select(&mut rt, starts[0], starts[0] + "alpha beta".len());
+        cmd(&mut rt, 'c');
+
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+        caret_at(&mut rt, starts[2]);
+        paste_now(&mut rt);
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines[2].lyrics, "alpha betaomega");
+        assert_eq!(
+            song.lines[2].chords,
+            vec![Chord::new(0, "C"), Chord::new(6, "G")]
+        );
+
+        cmd(&mut rt, 'z');
+        assert_eq!(
+            rt.state.doc.edit.text, "alpha beta\ngamma delta\nomega",
+            "one undo reverts the pasted text"
+        );
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines.len(), 3);
+        assert_eq!(song.lines[2].lyrics, "omega");
+        assert!(
+            song.lines[2].chords.is_empty(),
+            "the same undo drops the pasted chords: {:?}",
+            song.lines[2].chords
+        );
+        assert_eq!(
+            song.lines[0].chords,
+            vec![Chord::new(0, "C"), Chord::new(6, "G")]
+        );
     }
 
     #[test]
