@@ -61,9 +61,10 @@ fn nearest_available(
 ///
 /// Multiple *distinct* chords may share one offset (#83): they are preserved in their original
 /// (insertion) order, which the lane paints fanned to the right. Only an exact duplicate — the
-/// same offset and a case-insensitively equal name at the spot actually taken — is dropped,
-/// deterministically keeping the first occurrence, so a paste/undo rebuild cannot stack
-/// invisible duplicates.
+/// same *original* offset and a case-insensitively equal name — is dropped, deterministically
+/// keeping the first occurrence, so a paste/undo rebuild cannot stack invisible duplicates.
+/// Two same-name chords from *different* original offsets that clamp onto one spot are not
+/// duplicates: both survive there (stacked), because the clamp must not destroy a chord.
 ///
 /// Chords whose offset had to clamp (past the end, or floored off a scalar) are placed after
 /// every chord that kept its offset, and append to the nearest available spot when their
@@ -76,22 +77,23 @@ pub fn normalize_chords(line: &mut Line) {
         at > line.lyrics.len() || floor_char_boundary(&line.lyrics, at) != at.min(line.lyrics.len())
     };
     fn place(
-        placed: &mut Vec<(usize, Chord)>,
+        placed: &mut Vec<(usize, usize, Chord)>,
         occupied: &mut std::collections::BTreeSet<usize>,
         at: usize,
         name: &str,
         index: usize,
+        original_at: usize,
     ) {
         let at = at as u32;
-        if placed
-            .iter()
-            .any(|(_, kept)| kept.at == at && kept.name.eq_ignore_ascii_case(name))
-        {
+        if placed.iter().any(|(_, kept_original, kept)| {
+            *kept_original == original_at && kept.name.eq_ignore_ascii_case(name)
+        }) {
             return;
         }
         occupied.insert(at as usize);
         placed.push((
             index,
+            original_at,
             Chord {
                 at,
                 name: name.to_string(),
@@ -101,7 +103,7 @@ pub fn normalize_chords(line: &mut Line) {
 
     // Placed chords carry their input index so the final order is stable against the
     // input, not against the two placement passes.
-    let mut placed: Vec<(usize, Chord)> = Vec::with_capacity(line.chords.len());
+    let mut placed: Vec<(usize, usize, Chord)> = Vec::with_capacity(line.chords.len());
     let mut occupied: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
 
     for (index, chord) in line.chords.iter().enumerate() {
@@ -109,7 +111,14 @@ pub fn normalize_chords(line: &mut Line) {
         if name.is_empty() || displaced(chord.at as usize) {
             continue;
         }
-        place(&mut placed, &mut occupied, chord.at as usize, name, index);
+        place(
+            &mut placed,
+            &mut occupied,
+            chord.at as usize,
+            name,
+            index,
+            chord.at as usize,
+        );
     }
     for (index, chord) in line.chords.iter().enumerate() {
         let name = chord.name.trim();
@@ -118,10 +127,17 @@ pub fn normalize_chords(line: &mut Line) {
         }
         let intended = floor_char_boundary(&line.lyrics, chord.at as usize);
         let spot = nearest_available(intended, &boundaries, &occupied).unwrap_or(intended);
-        place(&mut placed, &mut occupied, spot, name, index);
+        place(
+            &mut placed,
+            &mut occupied,
+            spot,
+            name,
+            index,
+            chord.at as usize,
+        );
     }
-    placed.sort_by_key(|(index, chord)| (chord.at, *index));
-    line.chords = placed.into_iter().map(|(_, chord)| chord).collect();
+    placed.sort_by_key(|(index, _, chord)| (chord.at, *index));
+    line.chords = placed.into_iter().map(|(_, _, chord)| chord).collect();
 }
 
 impl Line {
@@ -178,7 +194,8 @@ pub fn common_suffix_bytes(a: &str, b: &str, prefix: usize) -> usize {
 /// - the result is snapped to scalar boundaries, clamped, and stable-sorted by offset.
 ///
 /// Multiple distinct chords at one offset survive in insertion order (#83); only an exact
-/// duplicate (same mapped offset, case-insensitively equal name) is dropped, keeping the first.
+/// duplicate (same *original* offset, case-insensitively equal name) is dropped, keeping the
+/// first — same-name chords from different positions that clamp onto one spot both survive.
 ///
 /// Idempotent for normalized input: `rebase(t, t, chords) == chords`.
 pub fn rebase_chords(prev: &str, next: &str, chords: &[Chord]) -> Vec<Chord> {
@@ -255,23 +272,28 @@ fn rebase_inner(prev: &str, next: &str, chords: &[Chord], caret_rel: Option<usiz
     let clamped = |at: usize| pure_deletion && at >= prefix && at < prev_end;
 
     fn place(
-        rebased: &mut Vec<(usize, Chord)>,
+        rebased: &mut Vec<(usize, usize, Chord)>,
         occupied: &mut std::collections::BTreeSet<usize>,
         next: &str,
         mapped: usize,
         name: &str,
         index: usize,
+        original_at: usize,
     ) -> bool {
         let mapped = floor_char_boundary(next, mapped) as u32;
-        let duplicate = rebased
-            .iter()
-            .any(|(_, kept)| kept.at == mapped && kept.name.eq_ignore_ascii_case(name));
+        // Exact duplicates are judged on the *original* offset and name: two same-name
+        // chords from different positions that clamp onto one spot are not duplicates
+        // and both survive there, while a true input duplicate still drops.
+        let duplicate = rebased.iter().any(|(_, kept_original, kept)| {
+            *kept_original == original_at && kept.name.eq_ignore_ascii_case(name)
+        });
         if duplicate {
             return false;
         }
         occupied.insert(mapped as usize);
         rebased.push((
             index,
+            original_at,
             Chord {
                 at: mapped,
                 name: name.to_string(),
@@ -282,7 +304,7 @@ fn rebase_inner(prev: &str, next: &str, chords: &[Chord], caret_rel: Option<usiz
 
     // Placed chords carry their input index so the final order is stable against the
     // input, not against the two placement passes (#83 fan order).
-    let mut rebased: Vec<(usize, Chord)> = Vec::with_capacity(chords.len());
+    let mut rebased: Vec<(usize, usize, Chord)> = Vec::with_capacity(chords.len());
     let mut occupied: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
 
     for (index, chord) in chords.iter().enumerate() {
@@ -308,6 +330,7 @@ fn rebase_inner(prev: &str, next: &str, chords: &[Chord], caret_rel: Option<usiz
             mapped,
             &chord.name,
             index,
+            at,
         );
     }
 
@@ -329,12 +352,13 @@ fn rebase_inner(prev: &str, next: &str, chords: &[Chord], caret_rel: Option<usiz
                 spot.unwrap_or(intended),
                 &chord.name,
                 index,
+                chord.at as usize,
             );
         }
     }
     // Stable: distinct chords that land on one offset keep their input order (#83).
-    rebased.sort_by_key(|(index, chord)| (chord.at, *index));
-    rebased.into_iter().map(|(_, chord)| chord).collect()
+    rebased.sort_by_key(|(index, _, chord)| (chord.at, *index));
+    rebased.into_iter().map(|(_, _, chord)| chord).collect()
 }
 
 /// Convert one UTF-16 code-unit offset (TextKit) into a UTF-8 byte offset.

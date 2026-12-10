@@ -517,6 +517,45 @@ fn normalize_chords_allows_the_end_offset() {
 }
 
 #[test]
+fn normalize_chords_keeps_same_name_chords_from_distinct_positions_when_clamped_together() {
+    // Two `A` chords at different positions clamp onto offset 0 of the emptied line:
+    // they are not exact duplicates (different original offsets), so both survive there
+    // instead of the second being deduped away.
+    let mut line = Line {
+        lyrics: String::new(),
+        chords: chords(&[(2, "A"), (9, "B"), (25, "A")]),
+        ..Line::default()
+    };
+    normalize_chords(&mut line);
+    assert_eq!(
+        line.chords,
+        chords(&[(0, "A"), (0, "B"), (0, "A")]),
+        "both same-name chords survive the shared clamp spot, in input order"
+    );
+
+    // A true input duplicate (same original offset + same name) still drops.
+    let mut line = Line {
+        lyrics: String::new(),
+        chords: chords(&[(2, "A"), (2, "a"), (9, "B")]),
+        ..Line::default()
+    };
+    normalize_chords(&mut line);
+    assert_eq!(line.chords, chords(&[(0, "A"), (0, "B")]));
+}
+
+#[test]
+fn rebase_keeps_same_name_chords_from_distinct_positions_when_clamped_together() {
+    // Deleting the whole text clamps every chord to 0; same-name chords from distinct
+    // positions both survive there, in input order.
+    let rebased = rebase_chords(
+        "I hear a songbird's mel-ody",
+        "",
+        &chords(&[(2, "A"), (21, "B"), (25, "A")]),
+    );
+    assert_eq!(rebased, chords(&[(0, "A"), (0, "B"), (0, "A")]));
+}
+
+#[test]
 fn normalize_chords_spreads_clamped_chords_to_available_spots() {
     // Chords past the end (a whole-line replacement shrank the line under them) must not
     // all pile onto the append slot: each appends to the nearest available spot behind
