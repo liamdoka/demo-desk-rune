@@ -43,6 +43,34 @@ fn audio(root: &TempRoot, take: &crate::domain::Take) -> std::path::PathBuf {
     path
 }
 
+/// Mono 16-bit WAV; `AudioClip` decodes it without a codec feature.
+fn write_wav(path: &std::path::Path, seconds: f64) {
+    const RATE: u32 = 8_000;
+    let frames = (seconds * f64::from(RATE)).round() as u32;
+    let data_len = frames * 2;
+    let mut bytes = Vec::with_capacity(44 + data_len as usize);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&RATE.to_le_bytes());
+    bytes.extend_from_slice(&(RATE * 2).to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_len.to_le_bytes());
+    for frame in 0..frames {
+        let sample = ((frame as f32 * 0.05).sin() * 0.2 * f32::from(i16::MAX)) as i16;
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("takes folder");
+    }
+    std::fs::write(path, bytes).expect("wav fixture");
+}
+
 fn runtime(state: AppState) -> Runtime<AppState> {
     let env = Env {
         system_dark: true,
@@ -143,6 +171,54 @@ fn delete_confirms_then_persists_before_moving_the_audio() {
         !saved.takes.iter().any(|row| row.id == id),
         "the row removal is already on disk"
     );
+}
+
+#[test]
+fn deleting_the_auditioning_take_forgets_its_playback() {
+    let root = TempRoot::new("delete-auditioning-take");
+    let mut state = seeded(&root);
+    let store = state.console.store().expect("temp store");
+    let take_id = {
+        let song = state.doc.song.as_mut().expect("song");
+        song.takes[0].file = "Takes/Take_1.wav".to_string();
+        song.takes[0].trim_start = 0.0;
+        song.takes[0].trim_end = 0.0;
+        song.takes[0].id
+    };
+    let song_id = state.doc.song.as_ref().expect("song").id;
+    write_wav(&store.take_path(song_id, "Takes/Take_1.wav"), 4.0);
+
+    play_take(&mut state, take_id);
+    seek_fraction(&mut state, 0.5);
+    assert_eq!(
+        state.audio.playback.state(),
+        crate::audio::playback::PlaybackState::Playing,
+        "the take auditions before the delete"
+    );
+
+    delete_take(&mut state, take_id);
+    confirm_delete_take(&mut state, &mut Tx::default());
+
+    assert!(
+        !state
+            .doc
+            .song
+            .as_ref()
+            .expect("song")
+            .takes
+            .iter()
+            .any(|row| row.id == take_id),
+        "the row is removed"
+    );
+    assert_eq!(
+        state.audio.playback.state(),
+        crate::audio::playback::PlaybackState::Idle,
+        "the deleted take's audio does not keep playing"
+    );
+    assert_eq!(state.audio.playback.duration(), 0.0);
+    assert_eq!(state.audio.playback.progress().get(), 0.0);
+    assert_eq!(state.console.auditioned_take, None);
+    assert_eq!(&*state.console.elapsed_text.get(), "0:00");
 }
 
 #[test]

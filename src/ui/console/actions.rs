@@ -936,6 +936,11 @@ pub(super) fn remove_take_now(s: &mut AppState, take_id: TakeId) {
     if s.console.selected_take == Some(take_id) {
         s.console.selected_take = None;
     }
+    if s.console.auditioned_take == Some(take_id) {
+        // The row is gone now, so its audio must not keep playing (or paint progress)
+        // behind the take that replaces it as main.
+        forget_playback(s);
+    }
     s.console.delete_in_flight = true;
     persist_take_removal(s, backup, file);
 }
@@ -1270,6 +1275,18 @@ pub fn stop_review(s: &mut AppState) {
     {
         s.console.auditioned_take = None;
     }
+    s.console.elapsed_text.set("0:00");
+}
+
+/// Forget the loaded audition entirely, because the song it belongs to is leaving the screen:
+/// unload the player and drop the console's auditioned/selected take with it, so no duration,
+/// clock or playhead from the outgoing song can linger on the strip of the song that replaces
+/// it (a song with no takes mounts that strip unconditionally). The sheet calls this when a
+/// load lands a different song and when it clears the document.
+pub fn forget_playback(s: &mut AppState) {
+    s.audio.playback.unload();
+    s.console.auditioned_take = None;
+    s.console.selected_take = None;
     s.console.elapsed_text.set("0:00");
 }
 
