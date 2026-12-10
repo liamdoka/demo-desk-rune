@@ -41,6 +41,13 @@ The 1 MB paste is the same class of limit: the model and chord rebase are ~1 ms,
 1.2 MB single paragraph once costs ~2.1 s. A paste that large is not a song, and the UI stays
 responsive afterwards.
 
+A 2026-12-10 re-run on the current development machine measured **185.65 ms** mean / 189.13 ms p95
+for the same 2 000-line fixture (shipped sheet 0.36 ms; 1 MB paste model/rebase 1.44 ms, first frame
+3.48 s). The pre-change checkout measured the same ~185 ms here, so the flat-line section model did
+not move this number; the earlier 104 ms sample is a faster/quieter run of the same test. The
+`typing_latency_on_a_2000_line_sheet` budget remains unmet on this machine and is still the
+`virtual_rows` follow-up.
+
 ## Commit budget
 
 `RUNE_COMMIT_BUDGET_MS=8 scripts/screens.sh out` (or a manual loop over `--list-scenes`) produced
