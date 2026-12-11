@@ -4,16 +4,57 @@
 //! A chord normally decorates one character. The plain rebase never drops a chord for the
 //! edit around it: a deletion with no replacement text clamps chords toward the deletion point
 //! — moving forward to the nearest available spot when the point itself is taken, and bunching
-//! at the point itself when no forward spot is free — and a replacement stacks the chords inside
-//! its span on the replacement's first character, so clearing or replacing text keeps every
-//! chord, in its original order;
-//! the sheet layer adds two survival rules (#80): replacing a line's entire
-//! lyrics keeps that line's chord names clamped to the new text, and a deliberate two-line join
-//! shifts the lower line's chords onto the merged line. The migration source stores chord offsets as a
-//! UTF-16 code unit because TextKit ranges are UTF-16; Rust stores a UTF-8 byte offset. Every
-//! function here keeps offsets on a scalar boundary.
+//! at the point itself when no forward spot is free by default. A replacement stacks
+//! selected chords on its first character unless the edit policy removes them.
+//! Paragraph operations and pixel placement live in the sheet and chord lane.
+//! Migration converts TextKit's UTF-16 offsets; the document uses UTF-8 byte offsets.
+
+use std::collections::{BTreeSet, HashSet};
+use std::ops::Range;
+
+use serde::{Deserialize, Serialize};
 
 use super::document::{Chord, Line};
+
+/// User choices for subsequent lyric edits. Prior history and saved songs do not depend
+/// on the current preferences to recover the placements they already recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LyricEditPolicy {
+    pub keep_replaced: bool,
+    pub keep_whole_line_offsets: bool,
+    pub keep_deleted: bool,
+    pub stick_at_insertion: bool,
+    pub carry_joined: bool,
+    pub paste_chords: bool,
+    pub space_chords: bool,
+}
+
+impl Default for LyricEditPolicy {
+    fn default() -> Self {
+        Self {
+            keep_replaced: true,
+            keep_whole_line_offsets: true,
+            keep_deleted: true,
+            stick_at_insertion: true,
+            carry_joined: true,
+            paste_chords: true,
+            space_chords: true,
+        }
+    }
+}
+
+/// Preserve every authored occurrence when distinct chords converge on one anchor.
+pub(crate) fn mark_repeated(chords: &mut [Chord]) {
+    let mut seen = HashSet::new();
+    for chord in chords {
+        chord.repeated = !seen.insert((chord.at, chord.name.to_ascii_lowercase()));
+    }
+}
+
+fn redundant(chord: &Chord, seen: &mut HashSet<(u32, String)>) -> bool {
+    !seen.insert((chord.at, chord.name.to_ascii_lowercase())) && !chord.repeated
+}
 
 /// Largest `at` not past the end of `text` that is on a UTF-8 scalar boundary.
 fn floor_char_boundary(text: &str, at: usize) -> usize {
@@ -43,7 +84,7 @@ fn boundaries(text: &str) -> Vec<usize> {
 fn forward_available(
     intended: usize,
     boundaries: &[usize],
-    occupied: &std::collections::BTreeSet<usize>,
+    occupied: &BTreeSet<usize>,
 ) -> Option<usize> {
     boundaries
         .iter()
@@ -55,12 +96,9 @@ fn forward_available(
 /// Trim names, drop empties, clamp to the line length (on a scalar boundary), and stable-sort
 /// ascending by offset.
 ///
-/// Multiple *distinct* chords may share one offset (#83): they are preserved in their original
-/// (insertion) order, which the lane paints fanned to the right. Only an exact duplicate — the
-/// same *original* offset and a case-insensitively equal name — is dropped, deterministically
-/// keeping the first occurrence, so a paste/undo rebuild cannot stack invisible duplicates.
-/// Two same-name chords from *different* original offsets that clamp onto one spot are not
-/// duplicates: both survive there (stacked), because the clamp must not destroy a chord.
+/// Chords at one offset keep their input order; the lane fans them to the right.
+/// Drop redundant unmarked duplicates from the input. A marked repeated occurrence
+/// or an occurrence from a distinct original offset survives a clamp and later edits.
 ///
 /// Chords whose offset had to clamp (past the end, or floored off a scalar) are placed after
 /// every chord that kept its offset, and append to the nearest available spot at or after
@@ -69,71 +107,36 @@ fn forward_available(
 /// the clamped spot, stacked in input order (the lane fans same-offset pills).
 pub fn normalize_chords(line: &mut Line) {
     let boundaries = boundaries(&line.lyrics);
-    let displaced = |at: usize| {
-        at > line.lyrics.len() || floor_char_boundary(&line.lyrics, at) != at.min(line.lyrics.len())
-    };
-    fn place(
-        placed: &mut Vec<(usize, usize, Chord)>,
-        occupied: &mut std::collections::BTreeSet<usize>,
-        at: usize,
-        name: &str,
-        index: usize,
-        original_at: usize,
-    ) {
-        let at = at as u32;
-        if placed.iter().any(|(_, kept_original, kept)| {
-            *kept_original == original_at && kept.name.eq_ignore_ascii_case(name)
-        }) {
-            return;
-        }
-        occupied.insert(at as usize);
-        placed.push((
-            index,
-            original_at,
-            Chord {
-                at,
-                name: name.to_string(),
-            },
-        ));
-    }
-
-    // Placed chords carry their input index so the final order is stable against the
-    // input, not against the two placement passes.
-    let mut placed: Vec<(usize, usize, Chord)> = Vec::with_capacity(line.chords.len());
-    let mut occupied: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
-
-    for (index, chord) in line.chords.iter().enumerate() {
-        let name = chord.name.trim();
-        if name.is_empty() || displaced(chord.at as usize) {
-            continue;
-        }
-        place(
-            &mut placed,
-            &mut occupied,
-            chord.at as usize,
-            name,
-            index,
-            chord.at as usize,
-        );
-    }
-    for (index, chord) in line.chords.iter().enumerate() {
-        let name = chord.name.trim();
-        if name.is_empty() || !displaced(chord.at as usize) {
+    let mut seen = HashSet::new();
+    let mut occupied = BTreeSet::new();
+    let mut placed = Vec::with_capacity(line.chords.len());
+    let mut displaced = Vec::new();
+    for (index, mut chord) in std::mem::take(&mut line.chords).into_iter().enumerate() {
+        chord.name = chord.name.trim().to_owned();
+        if chord.name.is_empty() || redundant(&chord, &mut seen) {
             continue;
         }
         let intended = floor_char_boundary(&line.lyrics, chord.at as usize);
-        let spot = forward_available(intended, &boundaries, &occupied).unwrap_or(intended);
-        place(
-            &mut placed,
-            &mut occupied,
-            spot,
-            name,
-            index,
-            chord.at as usize,
-        );
+        if intended == chord.at as usize {
+            occupied.insert(intended);
+            placed.push((index, chord));
+        } else {
+            displaced.push((index, chord, intended));
+        }
     }
-    placed.sort_by_key(|(index, _, chord)| (chord.at, *index));
-    line.chords = placed.into_iter().map(|(_, _, chord)| chord).collect();
+    for (index, chord, intended) in displaced {
+        let spot = forward_available(intended, &boundaries, &occupied).unwrap_or(intended);
+        occupied.insert(spot);
+        placed.push((index, chord.with_offset(spot as u32)));
+    }
+    line.chords = finish_placement(placed);
+}
+
+fn finish_placement(mut placed: Vec<(usize, Chord)>) -> Vec<Chord> {
+    placed.sort_unstable_by_key(|(index, chord)| (chord.at, *index));
+    let mut chords: Vec<_> = placed.into_iter().map(|(_, chord)| chord).collect();
+    mark_repeated(&mut chords);
+    chords
 }
 
 impl Line {
@@ -198,8 +201,9 @@ pub fn common_suffix_bytes(a: &str, b: &str, prefix: usize) -> usize {
 /// first — same-name chords from different positions that clamp onto one spot both survive.
 ///
 /// Idempotent for normalized input: `rebase(t, t, chords) == chords`.
+#[cfg(test)]
 pub fn rebase_chords(prev: &str, next: &str, chords: &[Chord]) -> Vec<Chord> {
-    rebase_inner(prev, next, chords, None)
+    LyricSpan::between(prev, next, None).place_chords(next, chords, LyricEditPolicy::default())
 }
 
 /// [`rebase_chords`] with the post-edit caret (a byte in `next`, in the same coordinates
@@ -211,13 +215,18 @@ pub fn rebase_chords(prev: &str, next: &str, chords: &[Chord]) -> Vec<Chord> {
 /// maximal alignment whose span sits at the caret — backspace/forward-delete leave the
 /// caret at the deletion point, typing leaves it at the end of the inserted text.
 /// Replacements keep the standard alignment.
+#[cfg(test)]
 pub fn rebase_chords_anchored(
     prev: &str,
     next: &str,
     chords: &[Chord],
     caret_rel: usize,
 ) -> Vec<Chord> {
-    rebase_inner(prev, next, chords, Some(caret_rel))
+    LyricSpan::between(prev, next, Some(caret_rel)).place_chords(
+        next,
+        chords,
+        LyricEditPolicy::default(),
+    )
 }
 
 /// The `(prefix, suffix)` split for a rebase, optionally anchored at the post-edit caret
@@ -234,167 +243,117 @@ fn anchored_split(prev: &str, next: &str, caret_rel: Option<usize>) -> (usize, u
     if !pure_deletion && !pure_insertion {
         return (prefix_max, suffix_std);
     }
-    // Every split attaining the maximal matched total is a feasible explanation of the
-    // edit; repeated characters make several of them identical as text. Pick the feasible
-    // split whose span sits at the caret.
-    let total_max = (0..=prefix_max)
-        .map(|p| p + common_suffix_bytes(prev, next, p))
-        .max()
-        .unwrap_or(0);
-    let feasible: Vec<(usize, usize)> = (0..=prefix_max)
-        .map(|p| (p, common_suffix_bytes(prev, next, p)))
-        .filter(|&(p, s)| {
-            p + s == total_max
-                && (pure_deletion && next.len() - s == p || pure_insertion && prev.len() - s == p)
-        })
-        .collect();
+    // Every boundary between the earliest suffix alignment and the latest prefix
+    // alignment describes the same splice. Pick the one nearest the caret.
+    let shorter = prev.len().min(next.len());
+    let earliest = shorter - common_suffix_bytes(prev, next, 0);
     let target = if pure_deletion {
         caret_rel
     } else {
         caret_rel.saturating_sub(next.len() - prev.len())
     };
-    feasible
-        .into_iter()
-        .min_by_key(|&(p, _)| (p.abs_diff(target), p))
-        .unwrap_or((prefix_max, suffix_std))
+    let target = target.clamp(earliest, prefix_max);
+    let left = floor_char_boundary(prev, target);
+    let right = prev[left..]
+        .chars()
+        .next()
+        .map_or(left, |ch| (left + ch.len_utf8()).min(prefix_max));
+    let start = if left.abs_diff(target) <= right.abs_diff(target) {
+        left
+    } else {
+        right
+    };
+    (start, shorter - start)
 }
 
-fn rebase_inner(prev: &str, next: &str, chords: &[Chord], caret_rel: Option<usize>) -> Vec<Chord> {
-    let (prefix, suffix) = anchored_split(prev, next, caret_rel);
-    let prev_end = prev.len() - suffix;
-    let next_end = next.len() - suffix;
-    let delta = next.len() as i64 - prev.len() as i64;
+/// One committed splice in lyric-relative UTF-8 coordinates. Chord placement does
+/// not need to know whether the splice came from typing, paste, or IME.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LyricSpan {
+    start: usize,
+    old_end: usize,
+    new_end: usize,
+}
 
-    let pure_deletion = next_end == prefix;
-    // Chords clamped out of a pure-deletion span are placed second, after every chord that
-    // kept or shifted its anchor, so a clamped chord can tell which spots are taken and
-    // append to the nearest available one at or after the deletion point instead of
-    // stacking on an occupied position.
-    let clamped = |at: usize| pure_deletion && at >= prefix && at < prev_end;
-    // Chords strictly inside a *replaced* span (replacement text present) are likewise
-    // placed second, but stack on the span's first byte in `next` — the first character
-    // of the replacement text — instead of dying with the text they sat on.
-    let replaced = next_end > prefix && prev_end > prefix;
-    let inside_replaced = |at: usize| replaced && at > prefix && at < prev_end;
+impl LyricSpan {
+    /// Prefer an observed selection over shared characters in the old and new text.
+    /// A stale selection is accepted only when it explains the whole splice.
+    pub(crate) fn selected(prev: &str, next: &str, range: Range<usize>) -> Option<Self> {
+        let head = prev.get(..range.start)?;
+        let tail = prev.get(range.end..)?;
+        let body = next.strip_prefix(head)?.strip_suffix(tail)?;
+        (range.start <= range.end).then_some(Self {
+            start: range.start,
+            old_end: range.end,
+            new_end: range.start + body.len(),
+        })
+    }
 
-    fn place(
-        rebased: &mut Vec<(usize, usize, Chord)>,
-        occupied: &mut std::collections::BTreeSet<usize>,
+    pub(crate) fn between(prev: &str, next: &str, caret: Option<usize>) -> Self {
+        let (start, suffix) = anchored_split(prev, next, caret);
+        Self {
+            start,
+            old_end: prev.len() - suffix,
+            new_end: next.len() - suffix,
+        }
+    }
+
+    pub(crate) fn replaces_whole_line(self, old_len: usize) -> bool {
+        self.start == 0 && self.old_end == old_len && old_len > 0 && self.new_end > 0
+    }
+
+    pub(crate) fn place_chords(
+        self,
         next: &str,
-        mapped: usize,
-        name: &str,
-        index: usize,
-        original_at: usize,
-    ) -> bool {
-        let mapped = floor_char_boundary(next, mapped) as u32;
-        // Exact duplicates are judged on the *original* offset and name: two same-name
-        // chords from different positions that clamp onto one spot are not duplicates
-        // and both survive there, while a true input duplicate still drops.
-        let duplicate = rebased.iter().any(|(_, kept_original, kept)| {
-            *kept_original == original_at && kept.name.eq_ignore_ascii_case(name)
-        });
-        if duplicate {
-            return false;
+        chords: &[Chord],
+        policy: LyricEditPolicy,
+    ) -> Vec<Chord> {
+        let Self {
+            start,
+            old_end,
+            new_end,
+        } = self;
+        let deletion = start == new_end;
+        let mut seen = HashSet::new();
+        let mut occupied = BTreeSet::new();
+        let mut placed = Vec::with_capacity(chords.len());
+        let mut displaced = Vec::new();
+        for (index, chord) in chords.iter().enumerate() {
+            if redundant(chord, &mut seen) {
+                continue;
+            }
+            let at = chord.at as usize;
+            let mapped = if (start..old_end).contains(&at) {
+                if deletion {
+                    if policy.keep_deleted {
+                        displaced.push((index, chord));
+                    }
+                    continue;
+                }
+                if !policy.keep_replaced {
+                    continue;
+                }
+                start
+            } else if at < start || at == start && policy.stick_at_insertion {
+                at
+            } else {
+                new_end + (at - old_end)
+            };
+            let mapped = floor_char_boundary(next, mapped);
+            occupied.insert(mapped);
+            placed.push((index, chord.clone().with_offset(mapped as u32)));
         }
-        occupied.insert(mapped as usize);
-        rebased.push((
-            index,
-            original_at,
-            Chord {
-                at: mapped,
-                name: name.to_string(),
-            },
-        ));
-        true
-    }
 
-    // Placed chords carry their input index so the final order is stable against the
-    // input, not against the two placement passes (#83 fan order).
-    let mut rebased: Vec<(usize, usize, Chord)> = Vec::with_capacity(chords.len());
-    let mut occupied: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
-
-    for (index, chord) in chords.iter().enumerate() {
-        let at = chord.at as usize;
-        if clamped(at) || inside_replaced(at) {
-            continue;
+        if !displaced.is_empty() {
+            let boundaries = boundaries(next);
+            for (index, chord) in displaced {
+                let spot = forward_available(start, &boundaries, &occupied).unwrap_or(start);
+                occupied.insert(spot);
+                placed.push((index, chord.clone().with_offset(spot as u32)));
+            }
         }
-        let mapped = if at < prefix {
-            at
-        } else if at == prefix {
-            // Exactly at the change's start: the typed/replacement text inherits the
-            // anchor. (A pure deletion's chord at the point is `clamped` above and handled
-            // by the second pass; reaching here means text now starts at this offset.)
-            // Keeping it here makes survival independent of whether the replacement's
-            // first character happens to match the old one — with a match the common
-            // prefix extends past the chord and it survived anyway, with a different
-            // character it silently died.
-            at
-        } else if at < prev_end {
-            // Unreachable today (`inside_replaced` skips these above); kept as the
-            // defensive drop if the span predicates ever change.
-            continue;
-        } else {
-            (at as i64 + delta).clamp(0, next.len() as i64) as usize
-        };
-        place(
-            &mut rebased,
-            &mut occupied,
-            next,
-            mapped,
-            &chord.name,
-            index,
-            at,
-        );
+        finish_placement(placed)
     }
-
-    if pure_deletion {
-        let boundaries = boundaries(next);
-        for (index, chord) in chords
-            .iter()
-            .enumerate()
-            .filter(|(_, chord)| clamped(chord.at as usize))
-        {
-            let intended = floor_char_boundary(next, prefix);
-            // Nearest available spot at or after the deletion point; none there (the line
-            // ends there, or every later boundary is taken) keeps the intended spot,
-            // stacked in input order behind the chords already there.
-            let spot = forward_available(intended, &boundaries, &occupied);
-            place(
-                &mut rebased,
-                &mut occupied,
-                next,
-                spot.unwrap_or(intended),
-                &chord.name,
-                index,
-                chord.at as usize,
-            );
-        }
-    }
-    if replaced {
-        // Stack every strictly-inside chord on the replacement's first byte, in input
-        // order behind any chord already anchored there (the lane fans same-offset
-        // pills). They anchor to that first character as the replacement is typed out
-        // around them; they are never dropped for sitting mid-span.
-        let intended = floor_char_boundary(next, prefix);
-        for (index, chord) in chords
-            .iter()
-            .enumerate()
-            .filter(|(_, chord)| inside_replaced(chord.at as usize))
-        {
-            place(
-                &mut rebased,
-                &mut occupied,
-                next,
-                intended,
-                &chord.name,
-                index,
-                chord.at as usize,
-            );
-        }
-    }
-    // Stable: distinct chords that land on one offset keep their input order (#83).
-    rebased.sort_by_key(|(index, _, chord)| (chord.at, *index));
-    rebased.into_iter().map(|(_, _, chord)| chord).collect()
 }
 
 /// Convert one UTF-16 code-unit offset (TextKit) into a UTF-8 byte offset.

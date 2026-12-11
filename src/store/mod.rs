@@ -375,6 +375,7 @@ const KEY_LYRICS_TEXT_SIZE: &str = "lyrics_text_size";
 const KEY_CHORD_TEXT_SIZE: &str = "chord_text_size";
 const KEY_FOCUS_MODE: &str = "focus_mode";
 const KEY_MONO_LYRICS: &str = "mono_lyrics";
+const KEY_LYRIC_EDIT_POLICY: &str = "lyric_edit_policy";
 const KEY_CLICK: &str = "click_enabled";
 const KEY_APPEARANCE: &str = "appearance";
 const KEY_THEME: &str = "theme";
@@ -503,6 +504,17 @@ impl Prefs {
 
     pub fn set_mono_lyrics(&mut self, on: bool) -> Result<(), StoreError> {
         self.set(KEY_MONO_LYRICS, &on)
+    }
+
+    pub fn lyric_edit_policy(&self) -> crate::domain::LyricEditPolicy {
+        self.inner.get(KEY_LYRIC_EDIT_POLICY).unwrap_or_default()
+    }
+
+    pub fn set_lyric_edit_policy(
+        &mut self,
+        policy: crate::domain::LyricEditPolicy,
+    ) -> Result<(), StoreError> {
+        self.set(KEY_LYRIC_EDIT_POLICY, &policy)
     }
 
     /// Whether the metronome click is on by default for a new take.

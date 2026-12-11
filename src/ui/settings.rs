@@ -2,11 +2,12 @@
 
 use rune::{Align, Color, Cx, El, Icon, ScrollSpec, col, el, icon, row, text};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Slider};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Slider, Switch};
 
 use crate::app::{AppState, Screen, SettingsTab};
 #[cfg(test)]
 use crate::audio::capture::ChannelMode;
+use crate::domain::LyricEditPolicy;
 use crate::theme::{self, space, type_};
 use crate::ui::chrome;
 use crate::ui::keycap;
@@ -470,6 +471,84 @@ fn lyrics(s: &AppState, k: &Kit) -> El {
             ],
         ))
         .child(section(k, "Preview", vec![preview(s, k)]))
+        .child(lyric_editing(s, k))
+}
+
+fn lyric_editing(s: &AppState, k: &Kit) -> El {
+    let row = |key, title, help, field: fn(&mut LyricEditPolicy) -> &mut bool, last| {
+        let mut policy = s.lyric_edit_policy;
+        setting_row(
+            k,
+            title,
+            help,
+            Switch::new(*field(&mut policy))
+                .label(title)
+                .hide_label()
+                .on_toggle(move |s: &mut AppState| {
+                    let value = field(&mut s.lyric_edit_policy);
+                    *value = !*value;
+                    let _ = crate::store::Prefs::open().set_lyric_edit_policy(s.lyric_edit_policy);
+                })
+                .build(k)
+                .key(key),
+            last,
+        )
+    };
+    section(
+        k,
+        "Chord Editing",
+        vec![
+            row(
+                "settings-keep-replaced-chords",
+                "Keep chords when replacing lyrics",
+                "Move selected chords to the first new character. Turn off to remove chords with the replaced text.",
+                |policy| &mut policy.keep_replaced,
+                false,
+            ),
+            row(
+                "settings-keep-line-chord-offsets",
+                "Keep positions when replacing a whole line",
+                "If replacement keeps chords, try to keep their original columns on a whole-line edit.",
+                |policy| &mut policy.keep_whole_line_offsets,
+                false,
+            ),
+            row(
+                "settings-keep-deleted-chords",
+                "Keep chords when deleting lyrics",
+                "Move chords off deleted characters. Turn off to delete those chords as well.",
+                |policy| &mut policy.keep_deleted,
+                false,
+            ),
+            row(
+                "settings-chords-follow-insertion",
+                "Anchor chords to newly typed text",
+                "When typing at a chord, put it on the first new character. Turn off to keep it with the existing text.",
+                |policy| &mut policy.stick_at_insertion,
+                false,
+            ),
+            row(
+                "settings-carry-joined-chords",
+                "Carry chords when joining lines",
+                "Bring the second line’s chords with its lyrics.",
+                |policy| &mut policy.carry_joined,
+                false,
+            ),
+            row(
+                "settings-paste-chords",
+                "Paste chords with lyrics",
+                "Include chords copied from the sheet. Turn off to paste lyrics only.",
+                |policy| &mut policy.paste_chords,
+                false,
+            ),
+            row(
+                "settings-space-chords",
+                "Automatically space chords",
+                "Move overlapping chords when editing, pasting or opening a song. Turn off to keep their lyric anchors.",
+                |policy| &mut policy.space_chords,
+                true,
+            ),
+        ],
+    )
 }
 
 /// One text-size control (#84): a Rune slider over the shared 80–130% grid with its percent
@@ -1190,6 +1269,16 @@ mod tests {
         rt.click("settings-mono");
         rt.frame(0.0);
         assert_ne!(rt.state.mono_lyrics, mono, "the mono switch flips");
+        rt.click("settings-keep-replaced-chords");
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.lyric_edit_policy,
+            LyricEditPolicy {
+                keep_replaced: false,
+                ..LyricEditPolicy::default()
+            },
+            "one switch changes only its own editing rule"
+        );
 
         // Recording: channels and the click.
         rt.click("settings-tab-recording");

@@ -47,6 +47,9 @@ pub enum ChordDelta {
         to_at: u32,
         name: String,
     },
+    Paste {
+        before: Vec<(usize, Vec<Chord>)>,
+    },
 }
 
 /// Which history ⌘Z should see first.
@@ -176,6 +179,7 @@ fn previous_boundary(line: &str, at: usize) -> Option<usize> {
 }
 
 fn record(s: &mut AppState, delta: ChordDelta) {
+    update_history(s, &delta);
     if s.chords.last_op == OpKind::Text || s.chords.text_generation != s.doc.text_generation {
         s.chords.undo.clear();
         s.chords.text_generation = s.doc.text_generation;
@@ -186,6 +190,29 @@ fn record(s: &mut AppState, delta: ChordDelta) {
     s.chords.undo.push(delta);
     s.chords.last_op = OpKind::Chord;
     s.doc.revision = s.doc.revision.wrapping_add(1);
+}
+
+fn update_history(s: &mut AppState, delta: &ChordDelta) {
+    let line = match *delta {
+        ChordDelta::Set { line, .. } | ChordDelta::Clear { line, .. } => line,
+        ChordDelta::Move {
+            from_line, to_line, ..
+        } => {
+            s.doc.update_chord_history(from_line);
+            to_line
+        }
+        ChordDelta::Paste { ref before } => {
+            for (line, _) in before {
+                s.doc.update_chord_history(*line);
+            }
+            return;
+        }
+    };
+    s.doc.update_chord_history(line);
+}
+
+pub(super) fn record_paste(s: &mut AppState, before: Vec<(usize, Vec<Chord>)>) {
+    record(s, ChordDelta::Paste { before });
 }
 
 // --- mutations --------------------------------------------------------------
@@ -202,7 +229,7 @@ pub(crate) fn line_styles(s: &AppState) -> (TextStyle, TextStyle) {
 /// first (sorted, deduped); styles come from [`line_styles`].
 pub(crate) fn resolve_chords_in_line(
     lyrics: &str,
-    chords: &mut Vec<Chord>,
+    chords: &mut [Chord],
     style: TextStyle,
     chord_style: TextStyle,
 ) {
@@ -700,8 +727,21 @@ fn undo_last(s: &mut AppState) -> bool {
             (from_line, from_index, from_at),
             &name,
         ),
+        ChordDelta::Paste { before } => {
+            if let Some(song) = s.doc.song.as_mut() {
+                for (index, chords) in before {
+                    if let Some(line) = song.lines.get_mut(index) {
+                        line.chords = chords;
+                    }
+                }
+                true
+            } else {
+                false
+            }
+        }
     };
     if changed {
+        update_history(s, &delta);
         s.doc.revision = s.doc.revision.wrapping_add(1);
         s.chords.selected = None;
         if s.chords.undo.is_empty() {
@@ -725,20 +765,13 @@ pub fn undo(s: &mut AppState, tx: &mut Tx) -> bool {
     true
 }
 
-/// The position undo should act on: the recorded index when it still carries the recorded
-/// `(at, name)`, else the first chord matching both. Exact `(at, name)` pairs are unique (the
-/// setters and normalization dedupe them), so the fallback cannot pick a same-offset sibling
-/// with a different name (#83).
+/// Undo is generation-scoped and targets the recorded occurrence. A different
+/// occurrence can have the same symbol and anchor, so never search by name.
 fn addressed_position(chords: &[Chord], index: usize, at: u32, name: &str) -> Option<usize> {
-    if chords
-        .get(index)
-        .is_some_and(|chord| chord.at == at && chord.name == name)
-    {
-        return Some(index);
-    }
     chords
-        .iter()
-        .position(|chord| chord.at == at && chord.name == name)
+        .get(index)
+        .filter(|chord| chord.at == at && chord.name == name)
+        .map(|_| index)
 }
 
 /// Insert `chord` at its recorded index when that slot keeps the list sorted by offset —
@@ -755,6 +788,7 @@ fn insert_at_recorded(chords: &mut Vec<Chord>, index: usize, chord: Chord) -> us
         insertion_index(chords, at)
     };
     chords.insert(position, chord);
+    crate::domain::mark_repeated(chords);
     position
 }
 
@@ -782,13 +816,8 @@ fn rename_without_log(
     let Some(position) = addressed_position(&target.chords, index, at, current) else {
         return false;
     };
-    let sibling_named = target.chords.iter().enumerate().any(|(other, chord)| {
-        other != position && chord.at == at && chord.name.eq_ignore_ascii_case(name)
-    });
-    if sibling_named {
-        return false;
-    }
     target.chords[position].name = name.to_string();
+    crate::domain::mark_repeated(&mut target.chords);
     true
 }
 
@@ -806,8 +835,7 @@ fn remove_without_log(
     Some(target.chords.remove(position).name)
 }
 
-/// Undo-side restore of a cleared chip at its recorded index (#83), refusing an exact
-/// duplicate that would make the restore ambiguous.
+/// Restore a cleared occurrence at its recorded index, even in a repeated cluster.
 fn insert_without_log(s: &mut AppState, line: usize, index: usize, at: u32, name: &str) -> bool {
     let Some(slot) = lane::slot_for(s, line) else {
         return false;
@@ -820,13 +848,6 @@ fn insert_without_log(s: &mut AppState, line: usize, index: usize, at: u32, name
     else {
         return false;
     };
-    let duplicate = target
-        .chords
-        .iter()
-        .any(|chord| chord.at == at && chord.name.eq_ignore_ascii_case(name));
-    if duplicate {
-        return false;
-    }
     insert_at_recorded(&mut target.chords, index, Chord::new(at, name));
     true
 }
@@ -879,14 +900,6 @@ fn move_without_log(
         restore(s);
         return false;
     };
-    let duplicate = target
-        .chords
-        .iter()
-        .any(|chord| chord.at == to_at && chord.name.eq_ignore_ascii_case(name));
-    if duplicate {
-        restore(s);
-        return false;
-    }
     insert_at_recorded(&mut target.chords, to_index, Chord::new(to_at, name));
     true
 }

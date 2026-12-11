@@ -3,8 +3,8 @@
 use time::{Duration, OffsetDateTime};
 
 use super::chords::{
-    byte_to_utf16_offset, normalize_chords, rebase_chords, rebase_chords_anchored,
-    utf16_to_byte_offset, utf16_to_byte_offsets,
+    LyricEditPolicy, LyricSpan, byte_to_utf16_offset, mark_repeated, normalize_chords,
+    rebase_chords, rebase_chords_anchored, utf16_to_byte_offset, utf16_to_byte_offsets,
 };
 use super::document::{Chord, ENTIRE_SONG, Line, SCHEMA, SectionKind, SectionMark, Song, Take};
 use super::fixtures::{empty_song, long_song, small_song};
@@ -527,9 +527,10 @@ fn normalize_chords_keeps_same_name_chords_from_distinct_positions_when_clamped_
         ..Line::default()
     };
     normalize_chords(&mut line);
+    let mut expected = chords(&[(0, "A"), (0, "B"), (0, "A")]);
+    expected[2].repeated = true;
     assert_eq!(
-        line.chords,
-        chords(&[(0, "A"), (0, "B"), (0, "A")]),
+        line.chords, expected,
         "both same-name chords survive the shared clamp spot, in input order"
     );
 
@@ -552,7 +553,10 @@ fn rebase_keeps_same_name_chords_from_distinct_positions_when_clamped_together()
         "",
         &chords(&[(2, "A"), (21, "B"), (25, "A")]),
     );
-    assert_eq!(rebased, chords(&[(0, "A"), (0, "B"), (0, "A")]));
+    let mut expected = chords(&[(0, "A"), (0, "B"), (0, "A")]);
+    expected[2].repeated = true;
+    assert_eq!(rebased, expected);
+    assert_eq!(rebase_chords("", "x", &rebased), expected);
 }
 
 #[test]
@@ -773,6 +777,57 @@ fn rebase_replacement_stacks_mid_span_chords_on_its_first_character() {
 }
 
 #[test]
+fn selected_splices_apply_independent_chord_policies() {
+    let policy = LyricEditPolicy::default();
+    let marks = chords(&[(2, "G"), (4, "C"), (5, "D")]);
+
+    // The replacement starts with the same character as the selection. The
+    // observed range still places both selected chords on its first character.
+    let replacement = LyricSpan::selected("abcdef", "abczf", 2..5).expect("selection splice");
+    assert_eq!(
+        replacement.place_chords("abczf", &marks, policy),
+        chords(&[(2, "G"), (2, "C"), (4, "D")])
+    );
+    assert_eq!(
+        replacement.place_chords(
+            "abczf",
+            &marks,
+            LyricEditPolicy {
+                keep_replaced: false,
+                ..policy
+            }
+        ),
+        chords(&[(4, "D")])
+    );
+
+    let deletion = LyricSpan::selected("abcdef", "abf", 2..5).expect("deletion splice");
+    assert_eq!(
+        deletion.place_chords(
+            "abf",
+            &marks,
+            LyricEditPolicy {
+                keep_deleted: false,
+                ..policy
+            }
+        ),
+        chords(&[(2, "D")])
+    );
+
+    let insertion = LyricSpan::between("abcdef", "abécdef", Some(4));
+    assert_eq!(
+        insertion.place_chords(
+            "abécdef",
+            &marks,
+            LyricEditPolicy {
+                stick_at_insertion: false,
+                ..policy
+            }
+        ),
+        chords(&[(4, "G"), (6, "C"), (7, "D")])
+    );
+}
+
+#[test]
 fn rebase_replacement_keeps_the_chord_at_its_first_character() {
     // The reported case: selecting "turn back now" (C pinned at its first byte) and typing
     // "got good news" over it silently dropped C, because the replacement's first character
@@ -932,7 +987,7 @@ fn rebase_is_stable_and_dedupes_only_exact_duplicates() {
 }
 
 #[test]
-fn rebase_property_offsets_stay_sorted_clamped_and_only_exact_duplicates_dedupe() {
+fn rebase_preserves_occurrences_and_scalar_anchors_across_edits() {
     const ALPHABET: [&str; 8] = ["a", "b", "c", " ", "é", "👋", "\u{301}", "x"];
     let mut state = 0x5eed_1234_abcd_0001u64;
     let mut rand = |bound: usize| -> usize {
@@ -958,16 +1013,17 @@ fn rebase_property_offsets_stay_sorted_clamped_and_only_exact_duplicates_dedupe(
 
         let boundaries = byte_boundaries(&prev);
         let count = rand(7);
-        let marks: Vec<Chord> = (0..count)
-            .map(|index| {
+        let mut marks: Vec<Chord> = (0..count)
+            .map(|_| {
                 let at = boundaries[rand(boundaries.len())];
-                Chord::new(at, format!("C{index}"))
+                Chord::new(at, ["C", "D", "Em"][rand(3)])
             })
             .collect();
+        mark_repeated(&mut marks);
 
         let rebased = rebase_chords(&prev, &next, &marks);
 
-        assert!(rebased.len() <= marks.len(), "count never grows");
+        assert_eq!(rebased.len(), marks.len(), "no valid occurrence is lost");
         let mut previous: Option<u32> = None;
         for chord in &rebased {
             assert!(
@@ -996,6 +1052,7 @@ fn rebase_property_offsets_stay_sorted_clamped_and_only_exact_duplicates_dedupe(
             rebased,
             "rebase is idempotent"
         );
+        assert_eq!(rebase_chords(&next, "next", &rebased).len(), marks.len());
     }
 }
 

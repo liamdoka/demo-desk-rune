@@ -10,10 +10,8 @@ mod trim;
 #[cfg(test)]
 mod tests;
 
-pub use chords::{
-    common_prefix_bytes, common_suffix_bytes, normalize_chords, rebase_chords,
-    rebase_chords_anchored, utf16_to_byte_offset,
-};
+pub use chords::{LyricEditPolicy, normalize_chords, utf16_to_byte_offset};
+pub(crate) use chords::{LyricSpan, mark_repeated};
 pub use document::{
     Chord, ENTIRE_SONG, Line, LineId, SCHEMA, SectionId, SectionKind, SectionMark, SectionView,
     Song, SongId, Take, TakeId, Timestamp,
