@@ -1,11 +1,12 @@
 //! Chord anchors: normalization, the text-edit rebase, and the one-time UTF-16 → UTF-8
 //! conversion used by the SwiftData migration.
 //!
-//! A chord normally decorates one character. The plain rebase drops chords inside replaced text,
-//! but a deletion with no replacement text clamps them toward the deletion point instead of
-//! dropping them — moving forward to the nearest available spot when the point itself is taken,
-//! and bunching at the point itself when no forward spot is free — so clearing a line char by
-//! char keeps every chord, in its original order;
+//! A chord normally decorates one character. The plain rebase never drops a chord for the
+//! edit around it: a deletion with no replacement text clamps chords toward the deletion point
+//! — moving forward to the nearest available spot when the point itself is taken, and bunching
+//! at the point itself when no forward spot is free — and a replacement stacks the chords inside
+//! its span on the replacement's first character, so clearing or replacing text keeps every
+//! chord, in its original order;
 //! the sheet layer adds two survival rules (#80): replacing a line's entire
 //! lyrics keeps that line's chord names clamped to the new text, and a deliberate two-line join
 //! shifts the lower line's chords onto the merged line. The migration source stores chord offsets as a
@@ -175,10 +176,11 @@ pub fn common_suffix_bytes(a: &str, b: &str, prefix: usize) -> usize {
 /// The edit is the minimal byte-level prefix/suffix diff of the two texts:
 ///
 /// - chords entirely before the change are unchanged,
-/// - chords strictly inside a replaced span (deleted text that other text takes the place
-///   of) are dropped, but a chord exactly at the span's start stays at that offset — the
-///   replacement text inherits its anchor, like a pure insertion at the chord — so keeping
-///   it does not depend on the replacement's first character matching the old one,
+/// - chords inside a replaced span (deleted text that other text takes the place of) move
+///   to the span's first byte in the new text and stack there in input order — the
+///   replacement's first character inherits their anchors, whether a chord sat exactly at
+///   the span's start or strictly inside it, so keeping them does not depend on the
+///   replacement's first character matching the old one or on where in the span they sat,
 /// - chords inside a pure deletion — no replacement text in the span — clamp to the deletion
 ///   point instead of dropping, so backspacing or forward-deleting a line empty leaves its
 ///   chords bunched at offset 0 rather than destroying them one character at a time; a clamped
@@ -269,6 +271,11 @@ fn rebase_inner(prev: &str, next: &str, chords: &[Chord], caret_rel: Option<usiz
     // append to the nearest available one at or after the deletion point instead of
     // stacking on an occupied position.
     let clamped = |at: usize| pure_deletion && at >= prefix && at < prev_end;
+    // Chords strictly inside a *replaced* span (replacement text present) are likewise
+    // placed second, but stack on the span's first byte in `next` — the first character
+    // of the replacement text — instead of dying with the text they sat on.
+    let replaced = next_end > prefix && prev_end > prefix;
+    let inside_replaced = |at: usize| replaced && at > prefix && at < prev_end;
 
     fn place(
         rebased: &mut Vec<(usize, usize, Chord)>,
@@ -308,7 +315,7 @@ fn rebase_inner(prev: &str, next: &str, chords: &[Chord], caret_rel: Option<usiz
 
     for (index, chord) in chords.iter().enumerate() {
         let at = chord.at as usize;
-        if clamped(at) {
+        if clamped(at) || inside_replaced(at) {
             continue;
         }
         let mapped = if at < prefix {
@@ -323,7 +330,8 @@ fn rebase_inner(prev: &str, next: &str, chords: &[Chord], caret_rel: Option<usiz
             // character it silently died.
             at
         } else if at < prev_end {
-            // Strictly inside a replaced span: the chord dies with the text it sat on.
+            // Unreachable today (`inside_replaced` skips these above); kept as the
+            // defensive drop if the span predicates ever change.
             continue;
         } else {
             (at as i64 + delta).clamp(0, next.len() as i64) as usize
@@ -356,6 +364,28 @@ fn rebase_inner(prev: &str, next: &str, chords: &[Chord], caret_rel: Option<usiz
                 &mut occupied,
                 next,
                 spot.unwrap_or(intended),
+                &chord.name,
+                index,
+                chord.at as usize,
+            );
+        }
+    }
+    if replaced {
+        // Stack every strictly-inside chord on the replacement's first byte, in input
+        // order behind any chord already anchored there (the lane fans same-offset
+        // pills). They anchor to that first character as the replacement is typed out
+        // around them; they are never dropped for sitting mid-span.
+        let intended = floor_char_boundary(next, prefix);
+        for (index, chord) in chords
+            .iter()
+            .enumerate()
+            .filter(|(_, chord)| inside_replaced(chord.at as usize))
+        {
+            place(
+                &mut rebased,
+                &mut occupied,
+                next,
+                intended,
                 &chord.name,
                 index,
                 chord.at as usize,
