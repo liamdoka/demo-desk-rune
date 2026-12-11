@@ -612,10 +612,7 @@ fn convert_line(legacy: LegacyLine) -> Line {
         }
         // Convert source UTF-16 offsets to UTF-8 lyric bytes.
         let utf16 = u32::try_from(chord.offset.max(0)).unwrap_or(u32::MAX);
-        chords.push(Chord {
-            at: utf16_to_byte_offset(&lyrics, utf16),
-            name: name.to_string(),
-        });
+        chords.push(Chord::new(utf16_to_byte_offset(&lyrics, utf16), name));
     }
     let mut line = Line {
         id: Uuid::new_v4(),

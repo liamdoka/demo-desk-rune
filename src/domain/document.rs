@@ -489,6 +489,10 @@ pub struct Chord {
     /// Chord symbol as typed, e.g. `"E/B"` or `"Amaj7"`.
     #[serde(default)]
     pub name: String,
+    /// An additional occurrence of the same symbol at a shared anchor. Older documents
+    /// omit this; unmarked duplicates are treated as redundant during normalization.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) repeated: bool,
 }
 
 impl Chord {
@@ -496,7 +500,13 @@ impl Chord {
         Self {
             at,
             name: name.into(),
+            repeated: false,
         }
+    }
+
+    pub(crate) fn with_offset(mut self, at: u32) -> Self {
+        self.at = at;
+        self
     }
 }
 

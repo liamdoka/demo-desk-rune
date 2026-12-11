@@ -181,6 +181,7 @@ fn main() -> std::process::ExitCode {
             .map(|id| crate::schemes::index(&id))
             .unwrap_or(crate::schemes::DEFAULT);
         state.mono_lyrics = prefs.mono_lyrics();
+        state.lyric_edit_policy = prefs.lyric_edit_policy();
         // The legacy `text_size` pref seeds the lyrics size; both sizes snap onto their grid.
         state.text_scale = crate::theme::snap_text_scale(prefs.lyrics_text_size().unwrap_or(1.0));
         state.chord_scale = crate::theme::snap_text_scale(prefs.chord_text_size().unwrap_or(1.0));

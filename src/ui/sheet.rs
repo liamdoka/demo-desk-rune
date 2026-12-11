@@ -43,12 +43,22 @@ use rune_kit::Kit;
 use crate::app::{AppError, AppState, ErrorKind, Selection};
 use crate::copy;
 use crate::domain::{
-    Chord, Line, LineId, SectionId, SectionKind, SectionMark, Song, SongId, common_prefix_bytes,
-    common_suffix_bytes, rebase_chords, rebase_chords_anchored,
+    Chord, Line, LineId, LyricEditPolicy, LyricSpan, SectionId, SectionKind, SectionMark, Song,
+    SongId, mark_repeated,
 };
 use crate::store::{Store, StoreError};
 use crate::theme::{self, metrics};
 use crate::ui::{chrome, save};
+
+mod history;
+use history::{ChordHistory, HistoryChange};
+
+#[derive(Default)]
+pub(crate) struct FieldEdit {
+    selection: Option<(usize, usize)>,
+    fresh: bool,
+    cut: Vec<(usize, usize)>,
+}
 
 /// The invisible anchor character: materialised at the start of an empty section's first line.
 pub const ANCHOR: char = '\u{200B}';
@@ -81,37 +91,6 @@ pub struct LyricClipboard {
     pub lines: Vec<Vec<Chord>>,
 }
 
-/// One recorded text state for chord undo/redo: the synced text and every line's chords
-/// at that state, by paragraph index. When the editor text returns to a recorded state
-/// (field undo/redo), chords restore from here instead of rebasing forward from the
-/// damaged intermediate state — the rebase is lossy (clamping/deduping destroys original
-/// positions), so without snapshots undo could never restore them.
-pub(crate) struct ChordHistoryEntry {
-    hash: u64,
-    text: String,
-    chords: Vec<Vec<Chord>>,
-}
-
-impl ChordHistoryEntry {
-    fn new(text: String, chords: Vec<Vec<Chord>>) -> Self {
-        let hash = fnv1a(text.as_bytes());
-        Self { hash, text, chords }
-    }
-}
-
-/// FNV-1a 64-bit: a cheap deterministic digest to short-circuit history text compares.
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
-}
-
-/// Bound on [`SheetDoc::chord_history`] entries; older states fall back to plain rebase.
-const CHORD_HISTORY_MAX: usize = 48;
-
 /// The loaded song and its editor.
 #[derive(Default)]
 pub struct SheetDoc {
@@ -128,6 +107,8 @@ pub struct SheetDoc {
     pub anchors: Vec<SectionAnchor>,
     /// The text [`Self::song`] was last synchronised with (the diff's left side).
     pub text: String,
+    /// Input hints captured against the synced text, consumed by the next edit.
+    pub(crate) field_edit: FieldEdit,
     /// Where the document came from. In production `None` resolves `Store::open()`; tests and
     /// scenes must set it (`Store::open` is unavailable in test builds).
     pub store: Option<Store>,
@@ -145,16 +126,7 @@ pub struct SheetDoc {
     /// document, not `AppState`, beside the editor whose selection produced it. A paste only
     /// honours it when the clipboard text still matches exactly.
     pub clipboard: Option<LyricClipboard>,
-    /// Chord snapshots per recorded text state, for undo/redo restoration (see
-    /// [`ChordHistoryEntry`]). Seeded on [`SheetDoc::open`]; matched by exact text.
-    pub(crate) chord_history: Vec<ChordHistoryEntry>,
-    /// Which [`Self::chord_history`] entry the current synced text corresponds to.
-    pub(crate) chord_history_index: usize,
-    /// The field's `(undo, redo)` history lengths at the last sync — how the next text
-    /// change arrived. Undo grows the redo count and typing never does, so this is the
-    /// signal that distinguishes undo/redo navigation from a fresh edit that happens to
-    /// recreate a recorded text (which must not restore the old state's chords).
-    pub(crate) chord_history_last: (usize, usize),
+    pub(crate) chord_history: ChordHistory,
 }
 
 pub(crate) type DocumentWork = Box<dyn FnOnce() + Send>;
@@ -171,15 +143,12 @@ impl SheetDoc {
             .unwrap_or(0);
         let mut edit = TextEdit::new(text.clone());
         edit.set_caret(caret.min(text.len()));
-        let chords_snapshot: Vec<Vec<Chord>> =
-            song.lines.iter().map(|line| line.chords.clone()).collect();
-        let history_last = edit.history_len();
+        self.chord_history
+            .reset(text.clone(), &song.lines, edit.history_len());
         self.song = Some(song);
         self.edit = edit;
-        self.chord_history = vec![ChordHistoryEntry::new(text.clone(), chords_snapshot)];
-        self.chord_history_index = 0;
-        self.chord_history_last = history_last;
         self.text = text;
+        self.field_edit = FieldEdit::default();
         self.anchors = anchors;
         self.revision = self.revision.wrapping_add(1);
         self.text_generation = self.text_generation.wrapping_add(1);
@@ -188,6 +157,18 @@ impl SheetDoc {
     /// The id of the open song, if any.
     pub fn song_id(&self) -> Option<SongId> {
         self.song.as_ref().map(|song| song.id)
+    }
+
+    pub(super) fn update_chord_history(&mut self, index: usize) {
+        if let Some(line) = self
+            .song
+            .as_mut()
+            .and_then(|song| song.lines.get_mut(index))
+        {
+            mark_repeated(&mut line.chords);
+            self.chord_history
+                .update_line(&self.text, index, &line.chords);
+        }
     }
 
     pub(crate) fn enqueue(
@@ -235,10 +216,9 @@ pub(crate) fn clear(s: &mut AppState, tx: &mut Tx) {
     crate::ui::console::forget_playback(s);
     s.doc.song = None;
     s.doc.edit = TextEdit::default();
-    s.doc.chord_history.clear();
-    s.doc.chord_history_index = 0;
-    s.doc.chord_history_last = (0, 0);
+    s.doc.chord_history = ChordHistory::default();
     s.doc.text.clear();
+    s.doc.field_edit = FieldEdit::default();
     s.doc.anchors.clear();
     s.doc.revision = s.doc.revision.wrapping_add(1);
     s.save = save::SaveMachine::Idle;
@@ -308,12 +288,14 @@ fn land_load(
             let mut song = song;
             for line in &mut song.lines {
                 line.normalize_chords();
-                crate::ui::chords::resolve_chords_in_line(
-                    &line.lyrics,
-                    &mut line.chords,
-                    lyric_style,
-                    chord_style,
-                );
+                if s.lyric_edit_policy.space_chords {
+                    crate::ui::chords::resolve_chords_in_line(
+                        &line.lyrics,
+                        &mut line.chords,
+                        lyric_style,
+                        chord_style,
+                    );
+                }
             }
             let previous = s.doc.song_id();
             s.doc.open(song);
@@ -345,9 +327,12 @@ fn land_load(
 /// Called from the editor's `on_input_change`: rebase the lines that changed, mark the document
 /// dirty, arm the debounce. Never parses the whole document (see the module docs).
 pub fn on_edit(s: &mut AppState, tx: &mut Tx) {
-    if !refresh(s) {
-        return;
+    if refresh(s) {
+        commit_edit(s, tx);
     }
+}
+
+fn commit_edit(s: &mut AppState, tx: &mut Tx) {
     s.doc.revision = s.doc.revision.wrapping_add(1);
     save::mark_dirty(s, tx);
 }
@@ -362,7 +347,7 @@ pub fn on_edit(s: &mut AppState, tx: &mut Tx) {
 /// Returns whether the view changed. [`save::flush`] calls it before every write, so a change
 /// that never reached `on_input_change` still lands.
 pub fn refresh(s: &mut AppState) -> bool {
-    let text_changed = sync_text(s);
+    let text_changed = sync_text(s, None);
     let structure_changed = sync_structure(s);
     text_changed || structure_changed
 }
@@ -376,40 +361,21 @@ pub fn refresh_structure(s: &mut AppState) -> bool {
     sync_structure(s)
 }
 
-/// Find the nearest history entry in one direction whose text is exactly `text`
-/// (hash first, then full compare): backward entries are undo targets, forward entries
-/// are redo targets. Callers gate on the field's history lengths actually moving in
-/// that direction, so a fresh edit that merely recreates a recorded text (retyping a
-/// deleted line, pressing Return where a line was deleted) never restores its chords.
-fn find_chord_history(
-    history: &[ChordHistoryEntry],
-    index: usize,
-    text: &str,
-    hash: u64,
-    forward: bool,
-) -> Option<usize> {
-    let hits = |j: usize| history[j].hash == hash && history[j].text == text;
-    if forward {
-        ((index + 1)..history.len()).find(|&j| hits(j))
-    } else {
-        (0..index.min(history.len())).rev().find(|&j| hits(j))
-    }
-}
-
 /// The text → document direction: rebase the changed lines into the song.
-fn sync_text(s: &mut AppState) -> bool {
+fn sync_text(s: &mut AppState, paste: Option<ChordPaste<'_>>) -> bool {
     // Measured before the document borrow below: collision resolution runs on the lines
     // this edit rebuilt, at the styles they paint in.
     let (lyric_style, chord_style) = crate::ui::chords::line_styles(s);
+    let policy = s.lyric_edit_policy;
     let SheetDoc {
         song,
         edit,
         anchors,
         text,
+        field_edit,
+        clipboard,
         text_generation,
         chord_history,
-        chord_history_index,
-        chord_history_last,
         ..
     } = &mut s.doc;
     let Some(song) = song.as_mut() else {
@@ -428,19 +394,38 @@ fn sync_text(s: &mut AppState) -> bool {
     let caret_rel = edit
         .focus
         .saturating_sub(starts[caret_para] + anchor_width(&next, starts[caret_para]));
-    let changed = apply_text(song, text, &next, Some((caret_para, caret_rel)));
-    // The rebase is offset-aware only, so it can land pills on neighbouring glyphs where
-    // they touch: shift the rebuilt lines' chords forward to the nearest free spot (the
-    // same invariant interactive placement enforces), before the history snapshot below
-    // records this state.
-    for line in &mut song.lines[changed] {
-        crate::ui::chords::resolve_chords_in_line(
-            &line.lyrics,
-            &mut line.chords,
-            lyric_style,
-            chord_style,
-        );
+    let FieldEdit {
+        selection,
+        fresh,
+        cut,
+    } = std::mem::take(field_edit);
+    if !cut.is_empty()
+        && let Some((lo, hi)) = selection
+        && next.len() == text.len() - (hi - lo)
+        && next.starts_with(&text[..lo])
+        && next.ends_with(&text[hi..])
+        && let Some(clipboard) = clipboard
+    {
+        remove_cut_chords(song, clipboard, &cut);
     }
+    let selected = selection.and_then(|(lo, hi)| {
+        let start = text.get(..lo)?.rfind('\n').map_or(0, |at| at + 1);
+        let lyrics_start = start + anchor_width(text, start);
+        let selection = text.get(lo..hi)?;
+        let old_start = starts.get(caret_para).copied()?;
+        (lo < hi && !selection.contains('\n') && start == old_start)
+            .then_some(lo.saturating_sub(lyrics_start)..hi.saturating_sub(lyrics_start))
+    });
+    let changed = apply_text(
+        song,
+        text,
+        &next,
+        TextChange {
+            caret: Some((caret_para, caret_rel)),
+            selected,
+            policy,
+        },
+    );
     // A Return before a materialised anchor leaves it at the start of the *next* paragraph,
     // where it is no longer display-only: the editor would keep it while `lyric` strips it, so
     // the next keystroke would embed U+200B. Strip every stray one before the editor and the
@@ -450,48 +435,28 @@ fn sync_text(s: &mut AppState) -> bool {
         edit.amend_text(next.clone());
     }
     *anchors = anchors_for(song, &next);
-    // Chord history: field undo grows the redo count, redo consumes it, and typing
-    // never grows it — so the counts say whether this change *is* undo/redo navigation.
-    // Only then may a recorded text match restore its chords by paragraph index (the
-    // rebase above is lossy and cannot reconstruct them); a fresh edit that merely
-    // recreates a recorded text (e.g. Return where a line was deleted) records a new
-    // state instead of resurrecting the old one's chords.
-    let (undo_len, redo_len) = edit.history_len();
-    let last_redo = chord_history_last.1;
-    let hash = fnv1a(next.as_bytes());
-    let found = if redo_len > last_redo {
-        find_chord_history(chord_history, *chord_history_index, &next, hash, false)
-    } else if redo_len < last_redo {
-        find_chord_history(chord_history, *chord_history_index, &next, hash, true)
-    } else {
-        None
-    };
-    match found {
-        Some(found) if found != *chord_history_index => {
-            let restored = chord_history[found].chords.clone();
-            for (line, chords) in song.lines.iter_mut().zip(restored) {
-                line.chords = chords;
+    let history = chord_history.restore(&next, &mut song.lines, edit.history_len(), fresh);
+    if !matches!(history, HistoryChange::Restored) {
+        let pasted = paste.map_or_else(Vec::new, |paste| paste.attach(song, None));
+        if policy.space_chords {
+            let also_pasted = pasted
+                .into_iter()
+                .map(|(index, _)| index)
+                .filter(|index| !changed.contains(index));
+            for index in changed.clone().chain(also_pasted) {
+                let line = &mut song.lines[index];
+                crate::ui::chords::resolve_chords_in_line(
+                    &line.lyrics,
+                    &mut line.chords,
+                    lyric_style,
+                    chord_style,
+                );
             }
-            *chord_history_index = found;
         }
-        Some(_) => {}
-        // Undo beyond the recorded cap: leave the stacks untouched rather than
-        // truncating a redo tail this change did not invalidate.
-        None if redo_len > last_redo => {}
-        None => {
-            chord_history.truncate(*chord_history_index + 1);
-            chord_history.push(ChordHistoryEntry::new(
-                next.clone(),
-                song.lines.iter().map(|line| line.chords.clone()).collect(),
-            ));
-            *chord_history_index = chord_history.len() - 1;
-            while chord_history.len() > CHORD_HISTORY_MAX {
-                chord_history.remove(0);
-                *chord_history_index -= 1;
-            }
+        if matches!(history, HistoryChange::Edit) {
+            chord_history.record(next.clone(), &song.lines);
         }
     }
-    *chord_history_last = (undo_len, redo_len);
     *text = next;
     *text_generation = text_generation.wrapping_add(1);
     true
@@ -507,8 +472,7 @@ fn sync_structure(s: &mut AppState) -> bool {
         revision,
         text_generation,
         chord_history,
-        chord_history_index,
-        chord_history_last,
+        field_edit,
         ..
     } = &mut s.doc;
     let Some(song) = song.as_mut() else {
@@ -533,14 +497,10 @@ fn sync_structure(s: &mut AppState) -> bool {
     let mut rebuilt = TextEdit::new(next.clone());
     rebuilt.set_caret(caret);
     *edit = rebuilt;
+    *field_edit = FieldEdit::default();
     // The rebuilt editor starts a fresh field history, so the chord history reseeds
     // to this text as well — states before the rebuild are no longer reachable.
-    *chord_history = vec![ChordHistoryEntry::new(
-        next.clone(),
-        song.lines.iter().map(|line| line.chords.clone()).collect(),
-    )];
-    *chord_history_index = 0;
-    *chord_history_last = edit.history_len();
+    chord_history.reset(next.clone(), &song.lines, edit.history_len());
     *text = next;
     *anchors = next_anchors;
     *revision = (*revision).wrapping_add(1);
@@ -679,14 +639,6 @@ fn common_prefix(old: &[&str], next: &[&str]) -> usize {
         .count()
 }
 
-/// Whether `text` replaces the whole of `previous` within one line (both in lyric
-/// coordinates, anchor-free): no common prefix and no common suffix at all, so a
-/// replacement rebase would drop every chord on the line. A full-line replace keeps
-/// the chord names instead (#80); any shared edge keeps the partial-edit semantics.
-fn is_whole_line_replacement(previous: &str, text: &str) -> bool {
-    common_prefix_bytes(previous, text) == 0 && common_suffix_bytes(previous, text, 0) == 0
-}
-
 /// Length of the common line suffix, not overlapping the prefix.
 fn common_suffix(old: &[&str], next: &[&str], prefix: usize) -> usize {
     let limit = old.len().min(next.len()).saturating_sub(prefix);
@@ -722,23 +674,47 @@ fn anchored_line_split(
     if !pure_deletion && !pure_insertion {
         return (prefix_std, suffix_std);
     }
-    let total_max = (0..=prefix_std)
-        .map(|p| p + common_suffix(old, next, p))
-        .max()
-        .unwrap_or(0);
+    let shorter = old.len().min(next.len());
+    let earliest = shorter - common_suffix(old, next, 0);
     let target = if pure_deletion {
         caret_para
     } else {
         caret_para.saturating_sub(delta as usize)
     };
-    (0..=prefix_std)
-        .map(|p| (p, common_suffix(old, next, p)))
-        .filter(|&(p, s)| {
-            p + s == total_max
-                && (pure_deletion && next.len() - s == p || pure_insertion && old.len() - s == p)
-        })
-        .min_by_key(|&(p, _)| (p.abs_diff(target), p))
-        .unwrap_or((prefix_std, suffix_std))
+    let prefix = target.clamp(earliest, prefix_std);
+    (prefix, shorter - prefix)
+}
+
+#[derive(Default)]
+struct TextChange {
+    caret: Option<(usize, usize)>,
+    selected: Option<std::ops::Range<usize>>,
+    policy: LyricEditPolicy,
+}
+
+impl TextChange {
+    fn rewrite_line(&self, line: &mut Line, previous: &str, next: &str, paragraph: usize) {
+        let previous = lyric(previous);
+        let next = lyric(next);
+        let caret = self
+            .caret
+            .filter(|(at, _)| *at == paragraph)
+            .map(|(_, byte)| byte);
+        let span = caret
+            .and(self.selected.clone())
+            .and_then(|range| LyricSpan::selected(&previous, &next, range))
+            .unwrap_or_else(|| LyricSpan::between(&previous, &next, caret));
+        if self.policy.keep_replaced
+            && self.policy.keep_whole_line_offsets
+            && span.replaces_whole_line(previous.len())
+        {
+            line.lyrics = next;
+            line.normalize_chords();
+        } else {
+            line.chords = span.place_chords(&next, &line.chords, self.policy);
+            line.lyrics = next;
+        }
+    }
 }
 
 /// Rebase `song.lines` from `old` text onto `next` text: one flat reconciliation over the
@@ -757,7 +733,7 @@ fn apply_text(
     song: &mut Song,
     old: &str,
     next: &str,
-    caret: Option<(usize, usize)>,
+    change: TextChange,
 ) -> std::ops::Range<usize> {
     let old_lines: Vec<&str> = old.split('\n').collect();
     let next_lines: Vec<&str> = next.split('\n').collect();
@@ -766,8 +742,13 @@ fn apply_text(
     if song.lines.len() == old_lines.len() {
         let prefix_std = common_prefix(&old_lines, &next_lines);
         let suffix_std = common_suffix(&old_lines, &next_lines, prefix_std);
-        let (prefix, suffix) =
-            anchored_line_split(&old_lines, &next_lines, prefix_std, suffix_std, caret);
+        let (prefix, suffix) = anchored_line_split(
+            &old_lines,
+            &next_lines,
+            prefix_std,
+            suffix_std,
+            change.caret,
+        );
         let old_end = old_lines.len() - suffix;
         let next_end = next_lines.len() - suffix;
 
@@ -814,7 +795,7 @@ fn apply_text(
             // (#80). Scoped to the simple two-line join; a partial join keeps the
             // ordinary rebase below.
             let lower_index = prefix + old_index + 1;
-            let joined_lower_chords: Option<Vec<Chord>> = song
+            let joined_lower = song
                 .lines
                 .get(lower_index)
                 .filter(|_| lower_index < old_end)
@@ -822,19 +803,28 @@ fn apply_text(
                     text.len() == previous.len() + old_lines[lower_index].len()
                         && text.starts_with(previous)
                         && &text[previous.len()..] == old_lines[lower_index]
-                })
-                .map(|lower| lower.chords.clone());
+                });
             let mut line = old_line.clone();
-            if let Some(lower_chords) = joined_lower_chords {
+            if let Some(lower) = joined_lower {
                 // Rebase in lyric coordinates: the display strings may carry a leading
                 // anchor on a marked line, whose bytes are not lyric offsets.
-                line.chords = rebase_chords(&lyric(previous), &lyric(text), &line.chords);
-                let prefix_len = lyric(previous).len() as u32;
-                for chord in lower_chords {
-                    line.chords
-                        .push(Chord::new(prefix_len.saturating_add(chord.at), chord.name));
+                let previous = lyric(previous);
+                let next = lyric(text);
+                line.chords = LyricSpan::between(&previous, &next, None).place_chords(
+                    &next,
+                    &line.chords,
+                    change.policy,
+                );
+                if change.policy.carry_joined {
+                    let prefix_len = previous.len() as u32;
+                    line.chords.extend(lower.chords.iter().map(|chord| {
+                        chord
+                            .clone()
+                            .with_offset(prefix_len.saturating_add(chord.at))
+                    }));
+                    mark_repeated(&mut line.chords);
                 }
-                line.lyrics = lyric(text);
+                line.lyrics = next;
                 line.normalize_chords();
                 replacement.push(line);
                 old_index += 2;
@@ -844,26 +834,7 @@ fn apply_text(
             // Rebase and whole-line detection run in lyric coordinates: the display
             // strings may carry a leading anchor on a marked line, whose bytes must
             // not pollute the prefix/suffix comparison against lyric offsets.
-            let previous_lyrics = lyric(previous);
-            let next_lyrics = lyric(text);
-            if is_whole_line_replacement(&previous_lyrics, &next_lyrics) {
-                // The entire lyric text was replaced (a full-line selection typed
-                // over): keep the line's chord names, clamped/snapped to the new
-                // length, instead of dropping every chord inside the span (#80).
-                line.lyrics = next_lyrics;
-                line.normalize_chords();
-            } else {
-                line.chords = match caret.filter(|(para, _)| *para == next_index) {
-                    Some((_, caret_rel)) => rebase_chords_anchored(
-                        &previous_lyrics,
-                        &next_lyrics,
-                        &line.chords,
-                        caret_rel,
-                    ),
-                    None => rebase_chords(&previous_lyrics, &next_lyrics, &line.chords),
-                };
-                line.lyrics = next_lyrics;
-            }
+            change.rewrite_line(&mut line, previous, text, next_index);
             replacement.push(line);
             old_index += 1;
             next_index += 1;
@@ -883,23 +854,7 @@ fn apply_text(
             Some(old_line) => {
                 let mut line = old_line.clone();
                 let previous = old_lines.get(index).copied().unwrap_or("");
-                let previous_lyrics = lyric(previous);
-                let next_lyrics = lyric(text);
-                if is_whole_line_replacement(&previous_lyrics, &next_lyrics) {
-                    line.lyrics = next_lyrics;
-                    line.normalize_chords();
-                } else {
-                    line.chords = match caret.filter(|(para, _)| *para == index) {
-                        Some((_, caret_rel)) => rebase_chords_anchored(
-                            &previous_lyrics,
-                            &next_lyrics,
-                            &line.chords,
-                            caret_rel,
-                        ),
-                        None => rebase_chords(&previous_lyrics, &next_lyrics, &line.chords),
-                    };
-                    line.lyrics = next_lyrics;
-                }
+                change.rewrite_line(&mut line, previous, text, index);
                 new_lines.push(line);
             }
             None => new_lines.push(fresh_line(text)),
@@ -954,7 +909,10 @@ fn split_line(line: &Line, head: &str, tail: &str) -> (Line, Line) {
     first.chords = before;
     moved.chords = after
         .into_iter()
-        .map(|chord| Chord::new(chord.at.saturating_sub(caret as u32), chord.name))
+        .map(|chord| {
+            let at = chord.at.saturating_sub(caret as u32);
+            chord.with_offset(at)
+        })
         .collect();
     first.normalize_chords();
     moved.normalize_chords();
@@ -967,6 +925,27 @@ fn split_line(line: &Line, head: &str, tail: &str) -> (Line, Line) {
 /// (Backspace), at the end of the line before one (Delete), or when a non-empty selection covers
 /// the boundary newline. Both lines are left intact and the refusal is announced. Ordinary
 /// joins inside a section — including the newline after a marked line — are untouched.
+fn on_lyric_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    remember_selection(s);
+    s.doc.field_edit.cut.clear();
+    let blocked = guard_section_boundary(s, ev, tx);
+    s.doc.field_edit.fresh = !blocked
+        && matches!(
+            ev.key,
+            Key::Text(_) | Key::Enter | Key::Backspace | Key::Delete
+        );
+    blocked
+}
+
+/// Selection events cover pointer and IME input; key and clipboard entry points
+/// also capture the range directly before handing control back to Rune.
+pub(super) fn remember_selection(s: &mut AppState) {
+    if s.doc.edit.text == s.doc.text {
+        let (lo, hi) = s.doc.edit.range();
+        s.doc.field_edit.selection = (lo < hi).then_some((lo, hi));
+    }
+}
+
 fn guard_section_boundary(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !matches!(ev.key, Key::Backspace | Key::Delete) {
         return false;
@@ -1055,38 +1034,35 @@ pub(crate) fn normalize_line_selection(s: &mut AppState) {
 /// deletion and its single undo step) happen exactly as usual. Rune never calls this for an
 /// empty selection; the guard here keeps the hook honest if that ever changes.
 ///
-/// On Cut the snapshot's chords are also removed from the source lines here, before Rune
-/// deletes the text: the deletion's rebase would otherwise keep/spread them at the source
-/// (pure deletions preserve chords), duplicating them when the cut text is pasted elsewhere.
+/// For Cut, record the source segments. The text commit removes those chords only
+/// after Rune actually deletes the selection.
 ///
 /// The clean text drops every display-only [`ANCHOR`] character, so other apps receive plain
 /// lyrics even when an empty section's first line was copied.
 fn on_copy(s: &mut AppState, cut: bool, _tx: &mut Tx) -> Option<ClipboardContent> {
+    remember_selection(s);
     let (snapshot, segments) = lyric_clipboard_snapshot(s)?;
     let content = ClipboardContent::new(snapshot.text.clone());
-    s.doc.clipboard = Some(snapshot.clone());
-    if cut && let Some(song) = s.doc.song.as_mut() {
-        for (segment, chords) in snapshot.lines.iter().enumerate() {
-            let Some(&(line_index, seg_start)) = segments.get(segment) else {
-                continue;
-            };
-            if line_index == usize::MAX {
-                continue;
-            }
-            let Some(line) = song.lines.get_mut(line_index) else {
-                continue;
-            };
-            for chord in chords {
-                let at = seg_start + chord.at as usize;
-                if let Some(position) = line.chords.iter().position(|held| {
-                    held.at as usize == at && held.name.eq_ignore_ascii_case(&chord.name)
-                }) {
-                    line.chords.remove(position);
-                }
+    s.doc.clipboard = Some(snapshot);
+    s.doc.field_edit.fresh = cut;
+    s.doc.field_edit.cut = if cut { segments } else { Vec::new() };
+    Some(content)
+}
+
+fn remove_cut_chords(song: &mut Song, snapshot: &LyricClipboard, segments: &[(usize, usize)]) {
+    for (&(line, start), chords) in segments.iter().zip(&snapshot.lines) {
+        let Some(line) = song.lines.get_mut(line) else {
+            continue;
+        };
+        for chord in chords {
+            let at = start + chord.at as usize;
+            if let Some(position) = line.chords.iter().position(|held| {
+                held.at as usize == at && held.name.eq_ignore_ascii_case(&chord.name)
+            }) {
+                line.chords.remove(position);
             }
         }
     }
-    Some(content)
 }
 
 /// Build the shadow for the current selection, or `None` for an empty selection / no open song.
@@ -1145,7 +1121,7 @@ fn lyric_clipboard_snapshot(s: &AppState) -> Option<(LyricClipboard, Vec<(usize,
             if (seg_start..seg_end).contains(&at)
                 || (seg_end == line.lyrics.len() && at == line.lyrics.len())
             {
-                target.push(Chord::new((at - seg_start) as u32, chord.name.clone()));
+                target.push(chord.clone().with_offset((at - seg_start) as u32));
             }
         }
     }
@@ -1153,14 +1129,18 @@ fn lyric_clipboard_snapshot(s: &AppState) -> Option<(LyricClipboard, Vec<(usize,
 }
 
 /// `on_input_paste`: when the clipboard still holds exactly the shadow's clean text, paste it
-/// once (a single editor undo step), reconcile the text into the flat lines with [`on_edit`],
-/// then reattach the snapshot's chords onto the lines the pasted segments landed on.
+/// once and pass the attachments into the same commit that reconciles the lyrics.
 ///
 /// Returning `false` leaves Rune's plain paste untouched — that is the path for an external
 /// clipboard, a changed clipboard, an empty snapshot, or a malformed/stale snapshot the model
 /// cannot accept (validated *before* anything is pasted, so the fallback never double-pastes).
 /// Section marks are not carried: pasted segments adopt the landing lines' marks and ownership.
 fn on_paste(s: &mut AppState, content: &ClipboardContent, tx: &mut Tx) -> bool {
+    remember_selection(s);
+    s.doc.field_edit.fresh = true;
+    if !s.lyric_edit_policy.paste_chords {
+        return false;
+    }
     let (lyric_style, chord_style) = crate::ui::chords::line_styles(s);
     let Some(snapshot) = s.doc.clipboard.clone() else {
         return false;
@@ -1212,63 +1192,91 @@ fn on_paste(s: &mut AppState, content: &ClipboardContent, tx: &mut Tx) -> bool {
     }
 
     s.doc.edit.paste(content.text());
-    on_edit(s, tx);
-
-    let Some(song) = s.doc.song.as_mut() else {
-        // The text is already pasted; claiming it again would paste twice.
-        return true;
+    let paste = ChordPaste {
+        first,
+        column,
+        segments,
+        chords: snapshot.lines,
     };
-    let mut mutated = false;
-    for (index, chords) in snapshot.lines.into_iter().enumerate() {
-        if chords.is_empty() {
-            continue;
+    if s.doc.edit.text == s.doc.text {
+        // Rune has no text step when the pasted lyrics equal the selection.
+        // Use the chord undo path for the attachments alone.
+        let styles = s
+            .lyric_edit_policy
+            .space_chords
+            .then_some((lyric_style, chord_style));
+        if let Some(song) = s.doc.song.as_mut() {
+            let before = paste.attach(song, styles);
+            if !before.is_empty() {
+                crate::ui::chords::record_paste(s, before);
+                save::mark_dirty(s, tx);
+            }
         }
-        let Some(segment) = segments.get(index).copied() else {
-            continue;
-        };
-        let Some(line) = song.lines.get_mut(first + index) else {
-            continue;
-        };
-        // Guard the landing line: only attach when this segment really sits where the paste
-        // put it (first segment at the landing column, middle segments whole, last segment as
-        // a prefix before any surviving suffix). Anything else falls back to plain text for
-        // that line rather than stranding a chord on a neighbour.
-        let landed = if index == 0 {
-            line.lyrics
-                .get(column..column + segment.len())
-                .is_some_and(|slice| slice == segment)
-        } else if index + 1 < segments.len() {
-            line.lyrics == segment
-        } else {
-            line.lyrics.starts_with(segment)
-        };
-        if !landed {
-            continue;
-        }
-        for chord in chords {
-            let at = if index == 0 {
-                chord.at.saturating_add(column as u32)
-            } else {
-                chord.at
-            };
-            line.chords.push(Chord::new(at, chord.name));
-        }
-        line.normalize_chords();
-        // Pasted chords never passed placement: shift any that would touch a neighbour
-        // forward to the nearest free spot, as the text sync does for rebased lines.
-        crate::ui::chords::resolve_chords_in_line(
-            &line.lyrics,
-            &mut line.chords,
-            lyric_style,
-            chord_style,
-        );
-        mutated = true;
+        s.doc.field_edit = FieldEdit::default();
+    } else {
+        sync_text(s, Some(paste));
+        sync_structure(s);
+        commit_edit(s, tx);
     }
-    if mutated {
-        s.doc.revision = s.doc.revision.wrapping_add(1);
-    }
-    save::mark_dirty(s, tx);
     true
+}
+
+struct ChordPaste<'a> {
+    first: usize,
+    column: usize,
+    segments: Vec<&'a str>,
+    chords: Vec<Vec<Chord>>,
+}
+
+impl ChordPaste<'_> {
+    /// Attach only to segments that actually landed. Return the touched lines
+    /// and their previous chords for the chord-only undo path.
+    fn attach(
+        self,
+        song: &mut Song,
+        styles: Option<(rune::TextStyle, rune::TextStyle)>,
+    ) -> Vec<(usize, Vec<Chord>)> {
+        let mut changed = Vec::new();
+        let final_segment = self.segments.len().saturating_sub(1);
+        for (index, (segment, chords)) in self.segments.into_iter().zip(self.chords).enumerate() {
+            let line_index = self.first + index;
+            let Some(line) = song.lines.get_mut(line_index) else {
+                break;
+            };
+            if chords.is_empty() {
+                continue;
+            }
+            let column = if index == 0 { self.column } else { 0 };
+            let landed = if index == 0 {
+                line.lyrics.get(column..column + segment.len()) == Some(segment)
+            } else if index == final_segment {
+                line.lyrics.starts_with(segment)
+            } else {
+                line.lyrics == segment
+            };
+            if !landed {
+                continue;
+            }
+            let before = line.chords.clone();
+            line.chords.extend(chords.into_iter().map(|chord| {
+                let at = chord.at.saturating_add(column as u32);
+                chord.with_offset(at)
+            }));
+            line.normalize_chords();
+            if let Some((lyric_style, chord_style)) = styles {
+                crate::ui::chords::resolve_chords_in_line(
+                    &line.lyrics,
+                    &mut line.chords,
+                    lyric_style,
+                    chord_style,
+                );
+            }
+            if before != line.chords {
+                changed.push((line_index, before));
+            }
+        }
+        changed
+    }
 }
 
 // --- view -------------------------------------------------------------------
@@ -1311,7 +1319,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
         // still submits (and Shift/Option+Return break too).
         .return_inserts_newline(true)
         .on_edit(|s: &mut AppState| &mut s.doc.edit)
-        .on_input_key(guard_section_boundary)
+        .on_input_key(on_lyric_key)
         .on_input_change(on_edit)
         .on_input_copy(on_copy)
         .on_input_paste(on_paste)
@@ -1483,6 +1491,7 @@ mod tests {
                     ..AppState::default()
                 }
             })
+            .on_key_capture(crate::keys::on_key_capture)
             .on_close(save::on_close)
             .headless_runtime(
                 (900.0, 700.0),
@@ -2403,7 +2412,12 @@ mod tests {
         let mut song = fixtures::small_song();
         let (old, _) = build_text(&song);
         let verse_id = song.sections()[0].id;
-        apply_text(&mut song, &old, "brand new first line", None);
+        apply_text(
+            &mut song,
+            &old,
+            "brand new first line",
+            TextChange::default(),
+        );
         assert_eq!(song.lines.len(), 1);
         assert_eq!(song.lines[0].lyrics, "brand new first line");
         assert_eq!(
@@ -2427,7 +2441,7 @@ mod tests {
         let mut paragraphs = old.split('\n');
         let _ = paragraphs.next();
         let next = paragraphs.collect::<Vec<_>>().join("\n");
-        apply_text(&mut song, &old, &next, None);
+        apply_text(&mut song, &old, &next, TextChange::default());
         assert_eq!(song.lines[0].lyrics, "covered in silver,");
         assert_eq!(
             song.lines[0].section.as_ref().expect("mark transferred").id,
@@ -2458,6 +2472,18 @@ mod tests {
             Key::Command(letter),
             Mods {
                 cmd: true,
+                ..Mods::default()
+            },
+        );
+    }
+
+    fn redo(rt: &mut Runtime<AppState>) {
+        press(
+            rt,
+            Key::Command('z'),
+            Mods {
+                cmd: true,
+                shift: true,
                 ..Mods::default()
             },
         );
@@ -2928,6 +2954,35 @@ mod tests {
             song.lines[0].chords,
             vec![Chord::new(0, "C"), Chord::new(6, "G")]
         );
+
+        redo(&mut rt);
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines[2].lyrics, "alpha betaomega");
+        assert_eq!(
+            song.lines[2].chords,
+            [Chord::new(0, "C"), Chord::new(6, "G")]
+        );
+    }
+
+    #[test]
+    fn pasting_onto_identical_lyrics_is_an_undoable_chord_edit() {
+        let root = TempRoot::new("sheet-paste-identical");
+        let mut song = two_chord_song();
+        song.lines[2].lyrics = song.lines[0].lyrics.clone();
+        let (mut rt, _board) = clipboard_rt(&root, song);
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+        caret_at(&mut rt, starts[0]);
+        select(&mut rt, starts[0], starts[0] + "alpha beta".len());
+        cmd(&mut rt, 'c');
+        caret_at(&mut rt, starts[2]);
+        select(&mut rt, starts[2], starts[2] + "alpha beta".len());
+        paste_now(&mut rt);
+        let line = &rt.state.doc.song.as_ref().expect("open").lines[2];
+        assert_eq!(line.chords, [Chord::new(0, "C"), Chord::new(6, "G")]);
+        cmd(&mut rt, 'z');
+        let line = &rt.state.doc.song.as_ref().expect("open").lines[2];
+        assert!(line.chords.is_empty());
+        assert_eq!(line.lyrics, "alpha beta");
     }
 
     // --- #80: full-line selection must not swallow the newline or drop chords ------
@@ -3024,8 +3079,8 @@ mod tests {
         assert_eq!(song.lines[0].lyrics, "X");
         assert_eq!(
             song.lines[0].chords,
-            vec![Chord::new(0, "C"), Chord::new(1, "G")],
-            "whole-line replacement keeps the chord names, clamped to the new length"
+            vec![Chord::new(0, "C"), Chord::new(0, "G")],
+            "a one-character replacement has room for a shared anchor only"
         );
     }
 
@@ -3256,15 +3311,15 @@ mod tests {
 
         let song = rt.state.doc.song.as_ref().expect("open");
         assert_eq!(song.lines[0].lyrics, "aaa");
-        // Collision resolution then shifts C forward off A's pill onto D's offset (2),
-        // where they fan; B stays displaced to the append slot.
+        // C shifts clear of A, then D and B join C's fan: the remaining
+        // glyphs cannot fit another anchor without overlap.
         assert_eq!(
             song.lines[0].chords,
             vec![
                 Chord::new(0, "A"),
                 Chord::new(2, "C"),
                 Chord::new(2, "D"),
-                Chord::new(3, "B")
+                Chord::new(2, "B")
             ]
         );
     }
@@ -3284,7 +3339,15 @@ mod tests {
         song.lines.push(Line::new("omega"));
         let (old, _) = build_text(&song);
 
-        apply_text(&mut song, &old, "same\nomega", Some((0, 0)));
+        apply_text(
+            &mut song,
+            &old,
+            "same\nomega",
+            TextChange {
+                caret: Some((0, 0)),
+                ..TextChange::default()
+            },
+        );
 
         assert_eq!(song.lines.len(), 2);
         assert_eq!(
@@ -3311,9 +3374,16 @@ mod tests {
         press(&mut rt, Key::Backspace, Mods::default());
         let song = rt.state.doc.song.as_ref().expect("open");
         assert_eq!(song.lines[0].lyrics, "");
+        let stack = vec![
+            Chord::new(0, "A"),
+            Chord::new(0, "B"),
+            Chord {
+                repeated: true,
+                ..Chord::new(0, "A")
+            },
+        ];
         assert_eq!(
-            song.lines[0].chords,
-            vec![Chord::new(0, "A"), Chord::new(0, "B"), Chord::new(0, "A")],
+            song.lines[0].chords, stack,
             "all three chords survive the deletion, bunched at 0"
         );
 
@@ -3338,8 +3408,7 @@ mod tests {
         let song = rt.state.doc.song.as_ref().expect("open");
         assert_eq!(song.lines[0].lyrics, "", "redo reapplies the deletion");
         assert_eq!(
-            song.lines[0].chords,
-            vec![Chord::new(0, "A"), Chord::new(0, "B"), Chord::new(0, "A")],
+            song.lines[0].chords, stack,
             "redo restores the bunched state exactly"
         );
     }
@@ -3624,6 +3693,78 @@ mod tests {
         );
     }
 
+    #[test]
+    fn repeated_chords_survive_replacement_typing_history_and_reopen() {
+        let root = TempRoot::new("sheet-repeated-replacement");
+        let store = songs_root(&root);
+        let mut song = fixtures::empty_song();
+        song.lines[0].lyrics = "If you got good news, I might carry you home".to_owned();
+        song.lines[0].chords = vec![
+            Chord::new(7, "G"),
+            Chord::new(11, "G"),
+            Chord::new(16, "G"),
+            Chord::new(29, "Em"),
+            Chord::new(39, "Am"),
+        ];
+        let id = song.id;
+        let original = song.lines[0].chords.clone();
+        ok(store.create(&song));
+        let mut rt = headless(&root, None);
+        load_and_wait(&mut rt, id);
+        caret_at(&mut rt, 7);
+        select(&mut rt, 7, 20);
+
+        for key in ["t", "u", "r", "n", " back now"] {
+            type_text(&mut rt, key);
+            let line = &rt.state.doc.song.as_ref().expect("open").lines[0];
+            assert_eq!(line.chords.len(), original.len(), "after typing {key:?}");
+            assert!(
+                line.chords[..3]
+                    .iter()
+                    .all(|chord| chord.at == 7 && chord.name == "G")
+            );
+            let pills: Vec<_> = (0..5)
+                .map(|i| {
+                    rt.presented(&format!("chord-pill-0-{i}"))
+                        .expect("painted pill")
+                        .0
+                })
+                .collect();
+            assert!(
+                pills
+                    .windows(2)
+                    .all(|pair| pair[1][0] >= pair[0][0] + pair[0][2])
+            );
+        }
+
+        let line = &rt.state.doc.song.as_ref().expect("open").lines[0];
+        assert_eq!(line.lyrics, "If you turn back now, I might carry you home");
+        let edited = line.chords.clone();
+        for _ in 0..rt.state.doc.edit.history_len().0 {
+            cmd(&mut rt, 'z');
+        }
+        assert_eq!(
+            rt.state.doc.song.as_ref().expect("open").lines[0].chords,
+            original
+        );
+        for _ in 0..rt.state.doc.edit.history_len().1 {
+            redo(&mut rt);
+        }
+        assert_eq!(
+            rt.state.doc.song.as_ref().expect("open").lines[0].chords,
+            edited
+        );
+
+        with_tx(&mut rt, save::flush);
+        assert!(wait_for(&mut rt, "the edit to save", |s| s.doc.writes > 0));
+        let mut reopened = headless(&root, None);
+        load_and_wait(&mut reopened, id);
+        assert_eq!(
+            reopened.state.doc.song.as_ref().expect("reopened").lines[0].chords,
+            edited
+        );
+    }
+
     // --- #83: multiple distinct chords at one offset ---------------------------
 
     #[test]
@@ -3633,7 +3774,7 @@ mod tests {
         // in their original order instead of collapsing to the last one.
         let mut song = three_chords_at_zero_song();
         let (old, _) = build_text(&song);
-        apply_text(&mut song, &old, "\nomega", None);
+        apply_text(&mut song, &old, "\nomega", TextChange::default());
 
         assert_eq!(song.lines.len(), 2);
         assert_eq!(song.lines[0].lyrics, "");
@@ -3691,9 +3832,13 @@ mod tests {
     }
 
     #[test]
-    fn copy_then_paste_carries_three_chords_at_one_offset() {
+    fn copy_then_paste_carries_repeated_chords_at_one_offset() {
         let root = TempRoot::new("sheet-clip-83-cluster");
-        let (mut rt, board) = clipboard_rt(&root, three_chords_at_zero_song());
+        let mut song = three_chords_at_zero_song();
+        let mut cluster = vec![Chord::new(0, "G"); 3];
+        mark_repeated(&mut cluster);
+        song.lines[0].chords.clone_from(&cluster);
+        let (mut rt, board) = clipboard_rt(&root, song);
         let starts = paragraph_starts(&rt.state.doc.edit.text);
 
         caret_at(&mut rt, starts[0]);
@@ -3705,11 +3850,7 @@ mod tests {
             rt.state.doc.clipboard,
             Some(LyricClipboard {
                 text: "alpha beta".to_string(),
-                lines: vec![vec![
-                    Chord::new(0, "C"),
-                    Chord::new(0, "G"),
-                    Chord::new(0, "Am")
-                ]],
+                lines: vec![cluster.clone()],
             }),
             "the shadow carries all three same-offset chords"
         );
@@ -3721,14 +3862,12 @@ mod tests {
         let song = rt.state.doc.song.as_ref().expect("open");
         assert_eq!(song.lines.len(), 2);
         assert_eq!(
-            song.lines[0].chords,
-            vec![Chord::new(0, "C"), Chord::new(0, "G"), Chord::new(0, "Am")],
+            song.lines[0].chords, cluster,
             "the source line is untouched by the copy"
         );
         assert_eq!(song.lines[1].lyrics, "alpha betaomega");
         assert_eq!(
-            song.lines[1].chords,
-            vec![Chord::new(0, "C"), Chord::new(0, "G"), Chord::new(0, "Am")],
+            song.lines[1].chords, cluster,
             "the paste reattaches all three chords at offset 0"
         );
     }

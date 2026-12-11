@@ -563,8 +563,15 @@ fn delete_take_file_refuses_to_escape_the_song_folder() {
 fn prefs_round_trip_the_last_selection_and_display_choices() {
     let temp = TempRoot::new("store-prefs");
     let path = temp.path().join("prefs.json");
+    let policy = crate::domain::LyricEditPolicy {
+        keep_replaced: false,
+        paste_chords: false,
+        ..Default::default()
+    };
     {
         let mut prefs = Prefs::at(&path);
+        assert_eq!(prefs.lyric_edit_policy(), Default::default());
+        ok(prefs.set_lyric_edit_policy(policy));
         ok(prefs.set_last_song(Some(uid(71))));
         ok(prefs.set_last_section(Some(uid(72))));
         ok(prefs.set_channel_mode("mix"));
@@ -580,6 +587,7 @@ fn prefs_round_trip_the_last_selection_and_display_choices() {
     }
 
     let prefs = Prefs::at(&path);
+    assert_eq!(prefs.lyric_edit_policy(), policy);
     assert!(!prefs.mono_lyrics(), "mono lyrics round-trips");
     assert!(prefs.click_enabled(), "click round-trips");
     assert_eq!(

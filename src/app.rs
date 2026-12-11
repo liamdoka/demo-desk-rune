@@ -146,6 +146,7 @@ pub struct AppState {
     pub text_scale: f32,
     /// The chord-chip text scale (0.8–1.3 from Settings #84); chips only, never the lyrics.
     pub chord_scale: f32,
+    pub lyric_edit_policy: crate::domain::LyricEditPolicy,
     pub error: Option<AppError>,
 }
 
@@ -170,6 +171,7 @@ impl Default for AppState {
             mono_lyrics: true,
             text_scale: 1.0,
             chord_scale: 1.0,
+            lyric_edit_policy: crate::domain::LyricEditPolicy::default(),
             error: None,
         }
     }

@@ -240,59 +240,44 @@ pub(super) fn cluster_offset(
     offset
 }
 
-/// Shift chords forward so no pill touches its neighbour (the collision invariant interactive
-/// placement already enforces via [`is_placement_free`], extended to the non-interactive paths
-/// that bypass it: text-edit rebases, chord paste and load, whose occupancy is offset-based).
-///
-/// Chords are resolved in input order against the pills already placed: a chord whose painted
-/// rect (expanded by [`COLLISION_PAD`]) intersects an earlier pill advances to the next
-/// character boundary until it clears or reaches the append slot, where it stacks (the lane
-/// fans same-offset pills, so stacking stays readable and ordered). Forward only — never
-/// behind the deletion point, which would leapfrog the earlier chord and invert their order.
-/// Same-offset clusters pass through untouched: [`painted_rects`] already fans them clear.
-///
-/// Font-dependent by necessity (pill widths vs. glyph advances), so this lives in the lane
-/// layer where the styles are known; the domain rebase/normalise stay offset-only. Input is
-/// assumed normalised (sorted, deduped, on boundaries); the result is stable-sorted by
-/// `(at, input index)` to match.
+/// Resolve a sorted line in anchor order. A cluster moves as one group to the first
+/// character (or append slot) that clears the previous pill by the collision pad.
+/// If none fits, join the preceding fan: this keeps the pills separate and in order
+/// even when the remaining lyrics are too short to fit another anchor.
 pub(super) fn resolve_collisions(
     lyrics: &str,
-    chords: &mut Vec<crate::domain::Chord>,
+    chords: &mut [crate::domain::Chord],
     style: TextStyle,
     chord_style: TextStyle,
 ) {
-    let mut resolved: Vec<crate::domain::Chord> = Vec::with_capacity(chords.len());
-    for original in chords.iter() {
-        let mut at = bounded_rel(lyrics, original.at as usize);
-        loop {
-            let mut hypo = resolved.clone();
-            hypo.push(crate::domain::Chord::new(at as u32, original.name.clone()));
-            let rects = painted_rects(lyrics, &hypo, style, chord_style);
-            let (left, right) = rects[rects.len() - 1];
-            let collides = rects[..resolved.len()]
-                .iter()
-                .any(|&(other_left, other_right)| {
-                    left < other_right + COLLISION_PAD && other_left - COLLISION_PAD < right
-                });
-            if !collides || at >= lyrics.len() {
-                break;
-            }
-            let next = lyrics
-                .char_indices()
-                .map(|(boundary, _)| boundary)
-                .find(|&boundary| boundary > at)
-                .unwrap_or(lyrics.len());
-            if next == at {
-                break;
-            }
-            at = next;
-        }
-        resolved.push(crate::domain::Chord::new(at as u32, original.name.clone()));
+    if chords.len() < 2 {
+        return;
     }
-    let mut indexed: Vec<(usize, crate::domain::Chord)> =
-        resolved.into_iter().enumerate().collect();
-    indexed.sort_by_key(|(index, chord)| (chord.at, *index));
-    *chords = indexed.into_iter().map(|(_, chord)| chord).collect();
+    let mut previous_source = None;
+    let mut anchor = 0;
+    let mut right = -COLLISION_PAD;
+    for chord in chords.iter_mut() {
+        let source = bounded_rel(lyrics, chord.at as usize);
+        let mut left = right + CLUSTER_GAP;
+        if previous_source != Some(source) {
+            let start = source.max(anchor);
+            let boundaries = lyrics[start..]
+                .char_indices()
+                .map(|(relative, _)| start + relative)
+                .chain(std::iter::once(lyrics.len()));
+            if let Some((at, x)) = boundaries
+                .map(|at| (at, chip_x(lyrics, at, style)))
+                .find(|&(_, x)| x >= right + COLLISION_PAD)
+            {
+                anchor = at;
+                left = x;
+            }
+        }
+        chord.at = anchor as u32;
+        right = rect(left, &chord.name, chord_style).1;
+        previous_source = Some(source);
+    }
+    crate::domain::mark_repeated(chords);
 }
 
 /// The left edge and full width of the chips on one line: the hover rail spans the chip run, not
@@ -526,6 +511,7 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
     // typing over a whole line replaces it in place instead of merging the line below (#80).
     field = field.on_input_selection(|s: &mut AppState, _tx| {
         crate::ui::sheet::normalize_line_selection(s);
+        crate::ui::sheet::remember_selection(s);
         s.chords.selected = None;
         s.chords.hover_line = None;
     });
