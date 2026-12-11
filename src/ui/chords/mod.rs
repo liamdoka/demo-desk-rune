@@ -9,7 +9,7 @@ mod lane;
 #[cfg(test)]
 mod tests;
 
-use rune::{Key, KeyEvent, Mods, PointerPress, TextEdit, Tx};
+use rune::{Key, KeyEvent, Mods, PointerPress, TextEdit, TextStyle, Tx};
 
 use crate::app::AppState;
 use crate::domain::Chord;
@@ -189,6 +189,25 @@ fn record(s: &mut AppState, delta: ChordDelta) {
 }
 
 // --- mutations --------------------------------------------------------------
+
+/// The `(lyric, chord)` styles collision resolution measures with: the sheet's own styles, so
+/// a resolved offset is free at the size the user actually sees.
+pub(crate) fn line_styles(s: &AppState) -> (TextStyle, TextStyle) {
+    (lane::lyric_style(s), lane::chord_style(s))
+}
+
+/// Shift `line`'s chords forward so no pill touches its neighbour (see
+/// `lane::resolve_collisions`). For the sheet layer's non-interactive entry points — text
+/// sync, chord paste, load — whose chords never passed `is_placement_free`. Callers normalise
+/// first (sorted, deduped); styles come from [`line_styles`].
+pub(crate) fn resolve_chords_in_line(
+    lyrics: &str,
+    chords: &mut Vec<Chord>,
+    style: TextStyle,
+    chord_style: TextStyle,
+) {
+    lane::resolve_collisions(lyrics, chords, style, chord_style);
+}
 
 /// Where a new chord at `at` joins a sorted chord list: after every chord at or before it, so
 /// a chip added to an existing cluster lands last in its offset group (insertion order, #83).

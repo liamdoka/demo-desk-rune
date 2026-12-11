@@ -301,6 +301,20 @@ fn land_load(
             if s.doc.song_id() == Some(id) && s.doc.next_attempt != edit_attempt {
                 return true;
             }
+            // A loaded (or migrated) song may carry chords on neighbouring glyphs whose
+            // pills touch — interactive placement forbids that state, so shift them to the
+            // nearest free spot once, before the document (and its chord history) seeds.
+            let (lyric_style, chord_style) = crate::ui::chords::line_styles(s);
+            let mut song = song;
+            for line in &mut song.lines {
+                line.normalize_chords();
+                crate::ui::chords::resolve_chords_in_line(
+                    &line.lyrics,
+                    &mut line.chords,
+                    lyric_style,
+                    chord_style,
+                );
+            }
             let previous = s.doc.song_id();
             s.doc.open(song);
             if previous != Some(id) {
@@ -384,6 +398,9 @@ fn find_chord_history(
 
 /// The text → document direction: rebase the changed lines into the song.
 fn sync_text(s: &mut AppState) -> bool {
+    // Measured before the document borrow below: collision resolution runs on the lines
+    // this edit rebuilt, at the styles they paint in.
+    let (lyric_style, chord_style) = crate::ui::chords::line_styles(s);
     let SheetDoc {
         song,
         edit,
@@ -411,7 +428,19 @@ fn sync_text(s: &mut AppState) -> bool {
     let caret_rel = edit
         .focus
         .saturating_sub(starts[caret_para] + anchor_width(&next, starts[caret_para]));
-    apply_text(song, text, &next, Some((caret_para, caret_rel)));
+    let changed = apply_text(song, text, &next, Some((caret_para, caret_rel)));
+    // The rebase is offset-aware only, so it can land pills on neighbouring glyphs where
+    // they touch: shift the rebuilt lines' chords forward to the nearest free spot (the
+    // same invariant interactive placement enforces), before the history snapshot below
+    // records this state.
+    for line in &mut song.lines[changed] {
+        crate::ui::chords::resolve_chords_in_line(
+            &line.lyrics,
+            &mut line.chords,
+            lyric_style,
+            chord_style,
+        );
+    }
     // A Return before a materialised anchor leaves it at the start of the *next* paragraph,
     // where it is no longer display-only: the editor would keep it while `lyric` strips it, so
     // the next keystroke would embed U+200B. Strip every stray one before the editor and the
@@ -723,7 +752,13 @@ fn anchored_line_split(
 /// maximal alignments the text alone admits (repeated characters/lines make several
 /// indistinguishable), pure line deletions/insertions and pure character deletions/
 /// insertions on the caret's line anchor at the caret instead of the last possible span.
-fn apply_text(song: &mut Song, old: &str, next: &str, caret: Option<(usize, usize)>) {
+/// Returns the index range of `song.lines` the edit rebuilt, for collision resolution.
+fn apply_text(
+    song: &mut Song,
+    old: &str,
+    next: &str,
+    caret: Option<(usize, usize)>,
+) -> std::ops::Range<usize> {
     let old_lines: Vec<&str> = old.split('\n').collect();
     let next_lines: Vec<&str> = next.split('\n').collect();
     let old_first_mark = song.lines.first().and_then(|line| line.section.clone());
@@ -833,9 +868,10 @@ fn apply_text(song: &mut Song, old: &str, next: &str, caret: Option<(usize, usiz
             old_index += 1;
             next_index += 1;
         }
+        let range = prefix..prefix + replacement.len();
         song.lines.splice(prefix..old_end, replacement);
         apply_first_mark(song, old_first_mark);
-        return;
+        return range;
     }
 
     // The model and the synced text disagree on paragraph count (a degenerate document the
@@ -870,8 +906,10 @@ fn apply_text(song: &mut Song, old: &str, next: &str, caret: Option<(usize, usiz
         }
     }
 
+    let range = 0..new_lines.len();
     song.lines = new_lines;
     apply_first_mark(song, old_first_mark);
+    range
 }
 
 /// Preserve the old first line's mark on the new first line when an edit replaced line 0
@@ -1123,6 +1161,7 @@ fn lyric_clipboard_snapshot(s: &AppState) -> Option<(LyricClipboard, Vec<(usize,
 /// cannot accept (validated *before* anything is pasted, so the fallback never double-pastes).
 /// Section marks are not carried: pasted segments adopt the landing lines' marks and ownership.
 fn on_paste(s: &mut AppState, content: &ClipboardContent, tx: &mut Tx) -> bool {
+    let (lyric_style, chord_style) = crate::ui::chords::line_styles(s);
     let Some(snapshot) = s.doc.clipboard.clone() else {
         return false;
     };
@@ -1215,6 +1254,14 @@ fn on_paste(s: &mut AppState, content: &ClipboardContent, tx: &mut Tx) -> bool {
             line.chords.push(Chord::new(at, chord.name));
         }
         line.normalize_chords();
+        // Pasted chords never passed placement: shift any that would touch a neighbour
+        // forward to the nearest free spot, as the text sync does for rebased lines.
+        crate::ui::chords::resolve_chords_in_line(
+            &line.lyrics,
+            &mut line.chords,
+            lyric_style,
+            chord_style,
+        );
         mutated = true;
     }
     if mutated {
@@ -3023,10 +3070,9 @@ mod tests {
         assert_eq!(song.lines[1].lyrics, "");
         assert_eq!(
             song.lines[1].chords,
-            vec![Chord::new(0, "A"), Chord::new(0, "D")],
-            "forward-deleting the line empty keeps its chords, bunched at the front \
-             (A lands on the deletion point as the survivor of the last steps, so D \
-             appends after it before both settle at 0 on the empty line)"
+            vec![Chord::new(0, "D"), Chord::new(0, "A")],
+            "forward-deleting the line empty keeps its chords, bunched at the front in \
+             their original order (D first, A second, as placed)"
         );
         assert_eq!(
             song.lines[0].chords,
@@ -3068,8 +3114,10 @@ mod tests {
     #[test]
     fn deleting_chorded_words_spreads_their_chords_to_available_spots() {
         // Deleting "Mel" from "I Melody" pure-deletes the span its three chords sat on.
-        // They must not stack on the deletion point: each takes the nearest available
-        // spot after it (the surviving "ody" letters), so no two chords overlap.
+        // The rebase spreads them over the surviving "ody" letters (2, 3, 4), but pills on
+        // neighbouring glyphs would touch, so collision resolution after the sync shifts
+        // the middle A forward onto B's offset (4), where the lane fans them apart — no
+        // two painted pills overlap.
         let root = TempRoot::new("sheet-delete-spread-chords");
         let mut song = fixtures::empty_song();
         song.lines[0].lyrics = "I Melody".to_string();
@@ -3086,8 +3134,69 @@ mod tests {
         assert_eq!(song.lines[0].lyrics, "I ody");
         assert_eq!(
             song.lines[0].chords,
-            vec![Chord::new(2, "A"), Chord::new(3, "A"), Chord::new(4, "B")],
-            "displaced chords spread to the nearest available spots instead of overlapping"
+            vec![Chord::new(2, "A"), Chord::new(4, "A"), Chord::new(4, "B")],
+            "the middle chord shifts forward onto B's offset so no pills touch"
+        );
+    }
+
+    #[test]
+    fn deleting_between_chords_shifts_the_later_chord_off_its_neighbour() {
+        // Deleting the characters between C and J brings J onto the glyph beside C, where
+        // their pills would touch. Collision resolution after the sync shifts J forward
+        // to the nearest spot whose pill clears C's.
+        let root = TempRoot::new("sheet-delete-between-chords");
+        let mut song = fixtures::empty_song();
+        song.lines[0].lyrics = "abcdefghij".to_string();
+        song.lines[0].chords = vec![Chord::new(0, "C"), Chord::new(9, "J")];
+        song.lines.push(Line::new("omega"));
+        let mut rt = headless(&root, Some(song));
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+
+        caret_at(&mut rt, starts[0] + 1);
+        select(&mut rt, starts[0] + 1, starts[0] + 9);
+        press(&mut rt, Key::Backspace, Mods::default());
+        rt.frame(0.0);
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(song.lines[0].lyrics, "aj");
+        let chords = &song.lines[0].chords;
+        assert_eq!(chords[0], Chord::new(0, "C"), "the earlier chord stays put");
+        assert!(
+            chords[1].at > 1,
+            "the later chord shifted forward off its neighbour: {chords:?}"
+        );
+        let first = rt.presented("chord-pill-0-0").expect("first pill").0;
+        let second = rt.presented("chord-pill-0-1").expect("second pill").0;
+        assert!(
+            second[0] >= first[0] + first[2],
+            "the painted pills no longer overlap: {first:?} vs {second:?}"
+        );
+    }
+
+    #[test]
+    fn load_shifts_chords_that_would_touch() {
+        // A loaded song may carry chords on neighbouring glyphs (migration, older data).
+        // land_load resolves them once, before the document and its chord history seed.
+        let root = TempRoot::new("sheet-load-collision");
+        let mut song = fixtures::empty_song();
+        song.lines[0].lyrics = "abcdefghij".to_string();
+        song.lines[0].chords = vec![Chord::new(0, "C"), Chord::new(1, "J")];
+        song.lines.push(Line::new("omega"));
+        let id = song.id;
+        let mut s = AppState::default();
+        s.doc.store = Some(Store::with_root(root.path()));
+        s.doc.load_attempt = 1;
+        s.doc.pending_song = Some(id);
+        let mut tx = Tx::default();
+
+        assert!(land_load(&mut s, &mut tx, 1, id, 0, Ok(song)));
+
+        let song = s.doc.song.as_ref().expect("landed");
+        assert_eq!(song.lines[0].chords[0], Chord::new(0, "C"));
+        assert!(
+            song.lines[0].chords[1].at > 1,
+            "the loaded neighbour chord shifted forward: {:?}",
+            song.lines[0].chords
         );
     }
 
@@ -3141,11 +3250,13 @@ mod tests {
 
         let song = rt.state.doc.song.as_ref().expect("open");
         assert_eq!(song.lines[0].lyrics, "aaa");
+        // Collision resolution then shifts C forward off A's pill onto D's offset (2),
+        // where they fan; B stays displaced to the append slot.
         assert_eq!(
             song.lines[0].chords,
             vec![
                 Chord::new(0, "A"),
-                Chord::new(1, "C"),
+                Chord::new(2, "C"),
                 Chord::new(2, "D"),
                 Chord::new(3, "B")
             ]
