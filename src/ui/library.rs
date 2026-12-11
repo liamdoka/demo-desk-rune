@@ -400,6 +400,22 @@ pub fn begin_rename(s: &mut AppState, _tx: &mut Tx, id: SongId) {
     s.library.renaming = Some(id);
 }
 
+/// Fold the open song's summary fields back into the sidebar projection.
+///
+/// The projection is built once by the launch scan; edits made afterwards (Song details, a
+/// rename through the sheet) must show up immediately rather than after a relaunch or a song
+/// switch. Only the fields a row reads are copied — the document stays the source of truth.
+pub fn sync_open_summary(s: &mut AppState) {
+    let Some(song) = s.doc.song.as_ref() else {
+        return;
+    };
+    let Some(row) = s.library.songs.iter_mut().find(|row| row.id == song.id) else {
+        return;
+    };
+    row.name.clone_from(&song.name);
+    row.artist.clone_from(&song.artist);
+}
+
 /// Return in the rename field: trims and commits; a blank name keeps the old one (Finder-style).
 pub fn commit_rename(s: &mut AppState, tx: &mut Tx) {
     let Some(id) = s.library.renaming.take() else {

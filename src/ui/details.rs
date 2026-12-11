@@ -134,6 +134,7 @@ pub fn change_name(s: &mut AppState) {
     if let Some(song) = song_mut(s) {
         song.name = clean;
     }
+    crate::ui::library::sync_open_summary(s);
 }
 
 /// The trimmed artist, or `None` when the field is blank: the song stays uncredited.
@@ -151,6 +152,7 @@ pub fn commit_artist(s: &mut AppState) {
     if let Some(song) = song_mut(s) {
         song.artist = clean;
     }
+    crate::ui::library::sync_open_summary(s);
 }
 
 /// Live artist edits: save every keystroke so a closed popover cannot drop the credit.
@@ -159,6 +161,17 @@ pub fn change_artist(s: &mut AppState) {
     if let Some(song) = song_mut(s) {
         song.artist = clean;
     }
+    crate::ui::library::sync_open_summary(s);
+}
+
+/// Record an edit made in Song Details as a document change.
+///
+/// These fields never pass through the lyric field's `on_input_change`, so a plain
+/// [`crate::ui::save::flush`] finds nothing dirty and the edit would wait for a lyric keystroke
+/// or quit. Marking here puts details edits on the same debounce as everything else.
+fn mark_details_edit(s: &mut AppState, tx: &mut Tx) {
+    crate::ui::library::sync_open_summary(s);
+    crate::ui::save::mark_dirty(s, tx);
 }
 
 /// Save the notes field into the document (the caller flushes the sheet).
@@ -419,7 +432,7 @@ fn tiny_choice(
     label: &str,
     selected: bool,
     tint: Color,
-    on_press: impl Fn(&mut AppState) + 'static,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let mut cell = row()
         .key(key)
@@ -445,7 +458,7 @@ fn tiny_choice(
     headless::Button::new(cell.child(face))
         .label(label.to_owned())
         .pressed(selected)
-        .on_press(on_press)
+        .on_press_tx(on_press)
         .build()
 }
 
@@ -466,6 +479,10 @@ fn choice_rows(s: &AppState, k: &Kit, values: &[&'static str], width: usize, kin
     }
     grid
 }
+
+/// A key/meter cell's press handler: it changes the document, so it marks the edit like the
+/// other Song Details fields.
+type ChoicePress = Box<dyn Fn(&mut AppState, &mut Tx) + 'static>;
 
 #[derive(Clone, Copy)]
 enum Choice {
@@ -488,10 +505,16 @@ impl Choice {
         }
     }
 
-    fn press(self, value: &'static str) -> Box<dyn Fn(&mut AppState) + 'static> {
+    fn press(self, value: &'static str) -> ChoicePress {
         match self {
-            Self::Key => Box::new(move |s: &mut AppState| set_key(s, Some(value))),
-            Self::Meter => Box::new(move |s: &mut AppState| set_meter(s, Some(value))),
+            Self::Key => Box::new(move |s: &mut AppState, tx: &mut Tx| {
+                set_key(s, Some(value));
+                mark_details_edit(s, tx);
+            }),
+            Self::Meter => Box::new(move |s: &mut AppState, tx: &mut Tx| {
+                set_meter(s, Some(value));
+                mark_details_edit(s, tx);
+            }),
         }
     }
 }
@@ -585,10 +608,11 @@ pub fn details_body(s: &AppState, k: &Kit) -> El {
         .on_edit(|s: &mut AppState| &mut s.details.name)
         .on_change(|s: &mut AppState, tx: &mut Tx| {
             change_name(s);
-            crate::ui::save::flush(s, tx);
+            mark_details_edit(s, tx);
         })
         .on_submit(|s: &mut AppState, tx: &mut Tx| {
             commit_name(s);
+            mark_details_edit(s, tx);
             crate::ui::save::flush(s, tx);
         })
         .build(k)
@@ -608,10 +632,11 @@ pub fn details_body(s: &AppState, k: &Kit) -> El {
         .on_edit(|s: &mut AppState| &mut s.details.artist)
         .on_change(|s: &mut AppState, tx: &mut Tx| {
             change_artist(s);
-            crate::ui::save::flush(s, tx);
+            mark_details_edit(s, tx);
         })
         .on_submit(|s: &mut AppState, tx: &mut Tx| {
             commit_artist(s);
+            mark_details_edit(s, tx);
             crate::ui::save::flush(s, tx);
         })
         .build(k)
@@ -636,13 +661,16 @@ pub fn details_body(s: &AppState, k: &Kit) -> El {
                 .on_edit(|s: &mut AppState| &mut s.details.bpm)
                 .on_change(|s: &mut AppState, tx: &mut Tx| {
                     let raw = s.details.bpm.text.clone();
-                    change_bpm(s, &raw);
-                    crate::ui::save::flush(s, tx);
+                    if change_bpm(s, &raw).is_some() {
+                        mark_details_edit(s, tx);
+                    }
                 })
                 .on_submit(|s: &mut AppState, tx: &mut Tx| {
                     let raw = s.details.bpm.text.clone();
-                    apply_bpm(s, &raw);
-                    crate::ui::save::flush(s, tx);
+                    if apply_bpm(s, &raw).is_some() {
+                        mark_details_edit(s, tx);
+                        crate::ui::save::flush(s, tx);
+                    }
                 })
                 .build(k)
                 .key("details-bpm"),
@@ -661,13 +689,16 @@ pub fn details_body(s: &AppState, k: &Kit) -> El {
                 .on_edit(|s: &mut AppState| &mut s.details.capo)
                 .on_change(|s: &mut AppState, tx: &mut Tx| {
                     let raw = s.details.capo.text.clone();
-                    change_capo(s, &raw);
-                    crate::ui::save::flush(s, tx);
+                    if change_capo(s, &raw).is_some() {
+                        mark_details_edit(s, tx);
+                    }
                 })
                 .on_submit(|s: &mut AppState, tx: &mut Tx| {
                     let raw = s.details.capo.text.clone();
-                    apply_capo(s, &raw);
-                    crate::ui::save::flush(s, tx);
+                    if apply_capo(s, &raw).is_some() {
+                        mark_details_edit(s, tx);
+                        crate::ui::save::flush(s, tx);
+                    }
                 })
                 .build(k)
                 .key("details-capo"),
@@ -698,6 +729,7 @@ pub fn details_body(s: &AppState, k: &Kit) -> El {
                     .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
                         commit_name(s);
                         commit_artist(s);
+                        mark_details_edit(s, tx);
                         crate::ui::save::flush(s, tx);
                         s.overlays.close();
                     })
@@ -972,6 +1004,55 @@ mod tests {
             "a blank artist is stored as no credit at all"
         );
         assert_eq!(s.details.artist.text, "", "the field is left clean");
+    }
+
+    #[test]
+    fn details_edits_reach_the_sidebar_row_and_autosave() {
+        let root = TempRoot::new("details-sidebar-sync");
+        let song = fixtures::small_song();
+        let mut s = state_with(&root, song.clone());
+        // The launch scan's projection: built before any details editing.
+        s.library.songs = vec![crate::store::SongSummary::from_song(&song)];
+        s.selection = Selection::Song(song.id);
+        let mut rt = runtime(s);
+
+        // Start from a clean field so the assertion sees exactly what was typed.
+        rt.update(|s, _| s.details.artist = TextEdit::new(""));
+        rt.update(|_, tx| tx.focus("details-artist", true));
+        rt.frame(0.0);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text("Low Tide".to_owned()),
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.0);
+
+        assert_eq!(
+            rt.state
+                .doc
+                .song
+                .as_ref()
+                .and_then(|song| song.artist.clone()),
+            Some("Low Tide".to_owned()),
+            "the typed credit reaches the document"
+        );
+        assert_eq!(
+            rt.state.library.songs[0].artist.as_deref(),
+            Some("Low Tide"),
+            "the sidebar row follows the document without a relaunch"
+        );
+        assert!(
+            rt.state.save.is_busy(),
+            "a details edit is a document change: the debounce is armed"
+        );
+
+        // Clearing the field removes the subheading again.
+        rt.update(|s, tx| {
+            s.details.artist = TextEdit::new("   ");
+            commit_artist(s);
+            mark_details_edit(s, tx);
+        });
+        rt.frame(0.0);
+        assert_eq!(rt.state.library.songs[0].artist, None);
     }
 
     #[test]
