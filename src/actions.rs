@@ -92,8 +92,11 @@ fn write_export(s: &mut AppState, path: std::path::PathBuf, content: String) {
     }
 }
 
-pub fn toggle_record(s: &mut AppState, _tx: &mut Tx) {
+pub fn toggle_record(s: &mut AppState, tx: &mut Tx) {
     to_workspace(s);
+    if crate::ui::console::cancel_countdown(s, tx) {
+        return;
+    }
     if s.console.capture.is_busy() {
         crate::ui::console::stop_recording(s);
     } else {

@@ -13,7 +13,7 @@ use crate::domain::{Song, next_take_number};
 use crate::store::Store;
 
 use super::document::take_file;
-use super::machine::{Capture, Review, TakePlan};
+use super::machine::{COUNTDOWN_SECONDS, Capture, Review, StartStage, TakePlan};
 
 // --- scene backend ----------------------------------------------------------
 
@@ -207,18 +207,37 @@ pub fn scene_armed(s: &mut AppState) {
     s.console.click = false;
 }
 
-/// Scene `console-recording`: a live take with meter and waveform (fake backend, no disk).
-pub fn scene_recording(s: &mut AppState) {
-    let song = scene_song(s);
+fn scene_plan(song: &Song) -> TakePlan {
     // The default recording is song-wide: no section anchor, `Entire song` snapshot.
-    let plan = TakePlan {
+    TakePlan {
         song: song.id,
         section: None,
         section_title: crate::domain::ENTIRE_SONG.to_string(),
-        number: next_take_number(&song),
-        file: take_file(next_take_number(&song), "2026-12-08T16-30-00"),
+        number: next_take_number(song),
+        file: take_file(next_take_number(song), "2026-12-08T16-30-00"),
         created_at: "2026-12-08T16:30:00Z".to_string(),
+    }
+}
+
+/// Scene `console-countdown`: the countdown before audio capture.
+pub fn scene_countdown(s: &mut AppState) {
+    let song = scene_song(s);
+    seed_pinned_waveform(s, &song);
+    s.console.record_countdown = true;
+    s.console.capture = Capture::Starting {
+        attempt: 1,
+        plan: scene_plan(&song),
+        stage: StartStage::Countdown {
+            deadline: None,
+            seconds: COUNTDOWN_SECONDS,
+        },
     };
+}
+
+/// Scene `console-recording`: a live take with meter and waveform (fake backend, no disk).
+pub fn scene_recording(s: &mut AppState) {
+    let song = scene_song(s);
+    let plan = scene_plan(&song);
     s.console.capture = Capture::Recording {
         attempt: 1,
         started: 0.0,

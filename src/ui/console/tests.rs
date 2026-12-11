@@ -63,6 +63,7 @@ fn started(attempt: u64) -> Capture {
         Event::Permission {
             attempt,
             permission: MicPermission::Granted,
+            countdown: false,
         },
     );
     let _ = machine::step(&mut capture, Event::Started { attempt });
@@ -151,6 +152,7 @@ fn machine_never_skips_from_armed_to_review() {
         Event::Permission {
             attempt: 1,
             permission: MicPermission::Granted,
+            countdown: false,
         },
         Event::Started { attempt: 1 },
         Event::TrimChanged {
@@ -191,6 +193,7 @@ fn every_transition_and_late_result_is_fenced() {
         Event::Permission {
             attempt: 99,
             permission: MicPermission::Granted,
+            countdown: false,
         },
     );
     assert!(effects.is_empty());
@@ -201,6 +204,7 @@ fn every_transition_and_late_result_is_fenced() {
         Event::Permission {
             attempt: 1,
             permission: MicPermission::Granted,
+            countdown: false,
         },
     );
     assert_eq!(effects, vec![Effect::StartCapture { attempt: 1 }]);
@@ -211,6 +215,7 @@ fn every_transition_and_late_result_is_fenced() {
             Event::Permission {
                 attempt: 1,
                 permission: MicPermission::Granted,
+                countdown: false,
             }
         )
         .is_empty()
@@ -289,6 +294,7 @@ fn denied_permission_fails_without_a_take() {
         Event::Permission {
             attempt: 1,
             permission: MicPermission::Denied,
+            countdown: true,
         },
     );
     assert!(matches!(
@@ -618,6 +624,49 @@ impl Backend for TestBackend {
     fn peaks(&self) -> &Peaks {
         &self.peaks
     }
+}
+
+#[test]
+fn record_countdown_holds_the_microphone_until_zero_and_can_be_canceled() {
+    let root = TempRoot::new("record-countdown");
+    let mut state = app_with(song_in(&root), &root);
+    state.console.record_countdown = true;
+    let part = root.path().join("take.part");
+    let (backend, shared) = TestBackend::new(part.clone(), root.path().join("take.m4a"));
+    state.audio.capture.set_backend(Box::new(backend));
+    let mut rt = render(state);
+    let tick = |rt: &mut Runtime<AppState>, now| {
+        rt.update(|s, tx| {
+            app_poll(s, now, tx);
+        });
+        rt.frame(now);
+    };
+
+    rt.click("record-key");
+    for (now, seconds) in [(0.0, 3), (1.0, 2), (2.0, 1)] {
+        tick(&mut rt, now);
+        assert_eq!(rt.state.console.capture.countdown_seconds(), Some(seconds));
+        assert!(rt.find("recording-countdown-seconds").is_some());
+        assert!(!part.exists(), "no audio is captured during the countdown");
+    }
+    rt.click("record-key");
+    tick(&mut rt, 3.1);
+    assert_eq!(rt.state.console.capture, Capture::Armed);
+    assert!(
+        !shared.lock().unwrap().canceled,
+        "the backend had not been started"
+    );
+
+    rt.click("record-key");
+    tick(&mut rt, 4.0);
+    tick(&mut rt, 6.99);
+    assert!(!part.exists());
+    assert_eq!(rt.state.console.capture.countdown_seconds(), Some(1));
+    tick(&mut rt, 7.0);
+    assert!(rt.state.console.capture.is_recording());
+    assert!(part.exists());
+    assert!(rt.find("recording-countdown").is_none());
+    cancel_recording(&mut rt.state);
 }
 
 #[test]

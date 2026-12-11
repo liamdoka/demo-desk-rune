@@ -5,6 +5,7 @@
 //! take was recorded, trimmed or deleted.
 
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use rune::{TextEdit, Tx, WakeKey};
 use uuid::Uuid;
@@ -20,13 +21,14 @@ use crate::domain::{
 use crate::store::{Store, StoreError};
 
 use super::document::{take_file, trash_take};
-use super::machine::{Capture, Event, TakePlan};
+use super::machine::{COUNTDOWN_SECONDS, Capture, Event, StartStage, TakePlan};
 use super::{MiniWaveform, PinnedWaveform, TakeInfo, handle, metronome};
 
 /// The wake that keeps `poll` running while a take plays. Keyed so stopping playback can
 /// cancel the last deadline instead of letting one stale tick fire.
 pub(super) const PLAYBACK_WAKE: WakeKey = WakeKey::new(0x4445_4D4F_504C_4159);
 const CAPTURE_WAKE: WakeKey = WakeKey::new(0x4445_4D4F_5245_4321);
+const COUNTDOWN_WAKE: WakeKey = WakeKey::new(0x4445_4D4F_434F_554E);
 
 /// Per-frame work the console owns: poll capture (which advances the live trace and returns the
 /// elapsed clock), catch a backend interruption, and poll the one player.
@@ -96,7 +98,7 @@ pub fn poll(s: &mut AppState, _now: f64) -> bool {
 
 /// Poll capture and playback, then queue pending saves.
 pub fn app_poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
-    let changed = poll(s, now);
+    let changed = poll_countdown(s, now, tx) | poll(s, now);
     refresh_pinned_waveform(s);
     refresh_take_waveforms(s);
     if s.console.capture.is_recording() {
@@ -114,6 +116,45 @@ pub fn app_poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.cancel_wake(PLAYBACK_WAKE);
     }
     flush_pending(s, tx);
+    changed
+}
+
+fn poll_countdown(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
+    let Capture::Starting {
+        attempt,
+        stage: StartStage::Countdown { deadline, seconds },
+        ..
+    } = &mut s.console.capture
+    else {
+        tx.cancel_wake(COUNTDOWN_WAKE);
+        return false;
+    };
+    let first_tick = deadline.is_none();
+    let remaining = *deadline.get_or_insert(now + f64::from(COUNTDOWN_SECONDS)) - now;
+    if remaining <= 0.0 {
+        let attempt = *attempt;
+        tx.cancel_wake(COUNTDOWN_WAKE);
+        let changed = handle(s, Event::CountdownElapsed { attempt });
+        if changed {
+            announce_capture(s, tx);
+        }
+        return changed;
+    }
+    let next = remaining.ceil() as u8;
+    let changed = next != *seconds;
+    *seconds = next;
+    if first_tick || changed {
+        let announcement = if first_tick {
+            format!("Recording starts in {next} seconds")
+        } else {
+            next.to_string()
+        };
+        tx.announce(announcement, rune::LiveRegion::Polite);
+    }
+    tx.wake_after_key(
+        COUNTDOWN_WAKE,
+        Duration::from_secs_f64(remaining - f64::from(next - 1)),
+    );
     changed
 }
 
@@ -612,6 +653,14 @@ pub fn announce_capture(s: &AppState, tx: &mut Tx) {
 /// The small cancel on a starting/finishing take. Returns whether it transitioned.
 pub fn cancel_recording(s: &mut AppState) -> bool {
     handle(s, Event::CancelPressed)
+}
+
+pub fn cancel_countdown(s: &mut AppState, tx: &mut Tx) -> bool {
+    if s.console.capture.countdown_seconds().is_none() {
+        return false;
+    }
+    tx.cancel_wake(COUNTDOWN_WAKE);
+    cancel_recording(s)
 }
 
 /// Open a take row in review. Peaks are decoded on a worker when the app has a handle.
@@ -1478,6 +1527,7 @@ pub fn sync_bpm(s: &mut AppState) {
 /// Restore recording choices on launch. The picker reports modes unavailable on this backend.
 pub fn restore_preferences(s: &mut AppState, prefs: &crate::store::Prefs) {
     s.console.click = prefs.click_enabled();
+    s.console.record_countdown = prefs.record_countdown();
     if let Some(mode) = prefs
         .channel_mode()
         .and_then(|value| ChannelMode::from_pref(&value))

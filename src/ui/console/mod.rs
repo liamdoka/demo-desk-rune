@@ -103,6 +103,7 @@ pub struct Console {
     record_target_open: bool,
     /// Metronome switch. The click is a user preference, so it survives a take.
     pub click: bool,
+    pub record_countdown: bool,
     /// Persisted channel mode (`stereo` / `mix` / `left` / `right`); loudness edits affect
     /// the **next** take. A stored mode the installed backend cannot honour is kept as-is
     /// and explained by `channel_mode_note`, never silently rewritten (#50).
@@ -168,6 +169,7 @@ impl Default for Console {
             record_target: None,
             record_target_open: false,
             click: false,
+            record_countdown: false,
             channels: ChannelMode::default(),
             channel_mode_error: None,
             device: None,
@@ -288,12 +290,16 @@ fn apply_one(s: &mut AppState, effect: Effect) {
             // Recording owns the output: never audition underneath a live take.
             s.audio.playback.pause();
             s.console.elapsed_text.set("0:00");
-            if s.console.click && !s.console.metronome.is_running() {
-                let _ = start_click(s);
-            }
         }
 
         Effect::CheckPermission { attempt } => check_permission(s, attempt),
+
+        Effect::ShowCountdown => {
+            s.overlays.console_pane.set_open(true);
+            s.focus_mode = false;
+            s.console.input_open = false;
+            s.console.metronome_open = false;
+        }
 
         Effect::StartCapture { attempt } => start_capture(s, attempt),
 
@@ -431,6 +437,7 @@ fn check_permission(s: &mut AppState, attempt: u64) {
                 Event::Permission {
                     attempt,
                     permission,
+                    countdown: s.console.record_countdown,
                 },
             );
         }
@@ -443,6 +450,7 @@ fn check_permission(s: &mut AppState, attempt: u64) {
                             Event::Permission {
                                 attempt,
                                 permission,
+                                countdown: s.console.record_countdown,
                             },
                         );
                     });
@@ -470,6 +478,9 @@ fn start_capture(s: &mut AppState, attempt: u64) {
     let Some(plan) = active_plan(&s.console.capture, attempt) else {
         return;
     };
+    if s.console.click && !s.console.metronome.is_running() {
+        let _ = start_click(s);
+    }
     let mut config = CaptureConfig::new(plan.song, plan.file.clone());
     config.device = s.console.device.clone();
     config.channels = s.console.channels;

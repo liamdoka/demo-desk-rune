@@ -56,6 +56,13 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.library.archive_write.is_some() {
         return true;
     }
+    if ev.key == Key::Escape
+        && ev.mods == Mods::default()
+        && !s.doc.edit.is_composing()
+        && crate::ui::console::cancel_countdown(s, tx)
+    {
+        return true;
+    }
     // Other text fields own their own history, and ⌘Z cancels a composition before undoing.
     if is_undo(ev)
         && tx.focused() == Some("lyrics")
