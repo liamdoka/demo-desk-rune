@@ -174,6 +174,16 @@ fn mark_details_edit(s: &mut AppState, tx: &mut Tx) {
     crate::ui::save::mark_dirty(s, tx);
 }
 
+/// Done, from the button or ⌘Return in any field: commit the free-text fields, put the edit on
+/// the save path, and close the popover.
+pub fn done(s: &mut AppState, tx: &mut Tx) {
+    commit_name(s);
+    commit_artist(s);
+    mark_details_edit(s, tx);
+    crate::ui::save::flush(s, tx);
+    s.overlays.close();
+}
+
 /// Save the notes field into the document (the caller flushes the sheet).
 pub fn sync_notes(s: &mut AppState) {
     let notes = s.details.notes.text.clone();
@@ -726,13 +736,8 @@ pub fn details_body(s: &AppState, k: &Kit) -> El {
                 Button::new("Done")
                     .variant(ButtonVariant::Submit)
                     .control_size(ControlSize::Small)
-                    .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
-                        commit_name(s);
-                        commit_artist(s);
-                        mark_details_edit(s, tx);
-                        crate::ui::save::flush(s, tx);
-                        s.overlays.close();
-                    })
+                    .on_press_tx(done)
+                    .help("Done (⌘↩)")
                     .build(k)
                     .default_button()
                     .key("details-done"),
