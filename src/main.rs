@@ -45,6 +45,7 @@ const SCENES: &[Scene] = &[
     ("chords-inline", ui::chords::scene_chords_inline),
     ("chords-popover", ui::chords::scene_chords_popover),
     ("console-armed", ui::console::scene_armed),
+    ("console-countdown", ui::console::scene_countdown),
     ("console-recording", ui::console::scene_recording),
     ("console-review", ui::console::scene_review),
     ("console-review-fresh", ui::console::scene_review_fresh),

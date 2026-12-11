@@ -654,41 +654,55 @@ fn recording(s: &AppState, k: &Kit) -> El {
         "Input channels",
         "Stereo keeps both sides; Mix folds them; Left or Right takes one side.",
         super::recording_controls::channel_picker(s, k, "settings-channels-control", Some(96.0)),
-        false,
+        true,
     )];
     if let Some(note) = &channel_note {
         let refused = s.console.channel_mode_error.is_some();
         rows.push(
-            row()
-                .key("channel-mode-note")
-                .w_full()
-                .py(space::S2)
-                .border_sides([0.0, 0.0, 0.5, 0.0], k.c.border_base)
-                .child(
-                    text(note.clone())
-                        .font(type_::label(k))
-                        .color(if refused {
-                            k.c.danger.fg
-                        } else {
-                            k.c.text_muted
-                        })
-                        .wrap()
-                        .w_full(),
-                ),
+            row().key("channel-mode-note").w_full().py(space::S2).child(
+                text(note.clone())
+                    .font(type_::label(k))
+                    .color(if refused {
+                        k.c.danger.fg
+                    } else {
+                        k.c.text_muted
+                    })
+                    .wrap()
+                    .w_full(),
+            ),
         );
     }
-    rows.push(setting_row(
-        k,
-        "Click on record",
-        "Start the metronome with every take.",
-        super::recording_controls::click_switch(s)
-            .build(k)
-            .label("Click on record")
-            .key("settings-click"),
-        click_error.is_none(),
-    ));
+    let mut start = vec![
+        setting_row(
+            k,
+            "Recording countdown",
+            "Show a three-second countdown before recording starts.",
+            Switch::new(s.console.record_countdown)
+                .label("Recording countdown")
+                .hide_label()
+                .on_toggle(|s: &mut AppState| {
+                    let on = !s.console.record_countdown;
+                    if s.console.prefs().set_record_countdown(on).is_ok() {
+                        s.console.record_countdown = on;
+                    }
+                })
+                .build(k)
+                .key("settings-record-countdown"),
+            false,
+        ),
+        setting_row(
+            k,
+            "Click on record",
+            "Start the metronome with every take.",
+            super::recording_controls::click_switch(s)
+                .build(k)
+                .label("Click on record")
+                .key("settings-click"),
+            click_error.is_none(),
+        ),
+    ];
     if let Some(error) = &click_error {
-        rows.push(
+        start.push(
             row().key("metronome-error").w_full().py(space::S2).child(
                 text(error.clone())
                     .font(type_::label(k))
@@ -698,7 +712,11 @@ fn recording(s: &AppState, k: &Kit) -> El {
             ),
         );
     }
-    section(k, "Input", rows)
+    col()
+        .w_full()
+        .gap(28.0)
+        .child(section(k, "Input", rows))
+        .child(section(k, "Take Start", start))
 }
 
 /// The shortcut page is the menu map, not a copy of it: groups and rows are generated from
@@ -1283,6 +1301,14 @@ mod tests {
         // Recording: channels and the click.
         rt.click("settings-tab-recording");
         rt.frame(0.0);
+        assert!(!rt.state.console.record_countdown);
+        rt.click("settings-record-countdown");
+        rt.frame(0.0);
+        assert!(rt.state.console.record_countdown);
+        assert!(
+            !rt.state.console.click,
+            "the countdown is independent of the click"
+        );
         rt.click("settings-channels-control/segment1");
         rt.frame(0.0);
         assert_eq!(rt.state.console.channels, ChannelMode::Mix);

@@ -164,27 +164,31 @@ pub fn flush_blocking(s: &mut AppState) {
 }
 
 /// `App::on_close`: every close path flushes before the window goes away.
-pub fn on_close(s: &mut AppState, _tx: &mut Tx) {
+pub fn on_close(s: &mut AppState, tx: &mut Tx) {
+    super::console::cancel_countdown(s, tx);
     remember_selection(s);
     flush_blocking(s);
 }
 
 /// `App::on_quit`: the process may end once the hook returns, so this one is synchronous.
-pub fn on_quit(s: &mut AppState, _tx: &mut Tx) {
+pub fn on_quit(s: &mut AppState, tx: &mut Tx) {
+    super::console::cancel_countdown(s, tx);
     remember_selection(s);
     flush_blocking(s);
 }
 
 /// `App::on_close_request`: flush, then let the window close.
-pub fn on_close_request(s: &mut AppState, _tx: &mut Tx) -> CloseResponse {
+pub fn on_close_request(s: &mut AppState, tx: &mut Tx) -> CloseResponse {
+    super::console::cancel_countdown(s, tx);
     remember_selection(s);
     flush_blocking(s);
     CloseResponse::Close
 }
 
 /// `App::on_power`: a sleeping machine can be killed, so save before it goes down.
-pub fn on_power(s: &mut AppState, event: rune::PowerEvent, _tx: &mut Tx) {
+pub fn on_power(s: &mut AppState, event: rune::PowerEvent, tx: &mut Tx) {
     if matches!(event, rune::PowerEvent::WillSleep) {
+        super::console::cancel_countdown(s, tx);
         remember_selection(s);
         flush_blocking(s);
     }

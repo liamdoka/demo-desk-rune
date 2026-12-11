@@ -106,6 +106,15 @@ impl Review {
     }
 }
 
+pub(super) const COUNTDOWN_SECONDS: u8 = 3;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum StartStage {
+    Permission,
+    Countdown { deadline: Option<f64>, seconds: u8 },
+    Backend,
+}
+
 /// Where capture is. `Failed` keeps the cause so the view can choose its callout.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Capture {
@@ -114,9 +123,7 @@ pub enum Capture {
     Starting {
         attempt: u64,
         plan: TakePlan,
-        /// Permission has been granted and `StartCapture` has been asked for. Guards against a
-        /// repeated `Permission(Granted)` starting the backend twice.
-        allowed: bool,
+        stage: StartStage,
     },
     Recording {
         attempt: u64,
@@ -145,9 +152,20 @@ impl Capture {
         matches!(self, Self::Recording { .. })
     }
 
+    pub fn countdown_seconds(&self) -> Option<u8> {
+        match self {
+            Self::Starting {
+                stage: StartStage::Countdown { seconds, .. },
+                ..
+            } => Some(*seconds),
+            _ => None,
+        }
+    }
+
     /// Whether the window is owned by an in-flight take and Focus Mode must be refused.
     pub fn is_busy(&self) -> bool {
-        matches!(self, Self::Recording { .. } | Self::Finishing { .. })
+        self.countdown_seconds().is_some()
+            || matches!(self, Self::Recording { .. } | Self::Finishing { .. })
     }
 
     pub fn review(&self) -> Option<&Review> {
@@ -182,6 +200,10 @@ pub enum Event {
     Permission {
         attempt: u64,
         permission: MicPermission,
+        countdown: bool,
+    },
+    CountdownElapsed {
+        attempt: u64,
     },
     Started {
         attempt: u64,
@@ -232,6 +254,7 @@ pub enum Effect {
     CheckPermission {
         attempt: u64,
     },
+    ShowCountdown,
     StartCapture {
         attempt: u64,
     },
@@ -276,7 +299,7 @@ pub fn step(state: &mut Capture, event: Event) -> Vec<Effect> {
             *state = Capture::Starting {
                 attempt,
                 plan,
-                allowed: false,
+                stage: StartStage::Permission,
             };
             vec![Effect::PausePlayback, Effect::CheckPermission { attempt }]
         }
@@ -285,56 +308,83 @@ pub fn step(state: &mut Capture, event: Event) -> Vec<Effect> {
             Capture::Starting {
                 attempt,
                 plan,
-                allowed,
+                stage: StartStage::Permission,
             },
             Event::Permission {
                 attempt: result,
                 permission,
+                countdown,
             },
-        ) if result == attempt => {
-            match permission {
-                MicPermission::Granted => {
-                    if allowed {
-                        // A repeated answer must not start the backend twice.
-                        return Vec::new();
-                    }
-                    *state = Capture::Starting {
-                        attempt,
-                        plan,
-                        allowed: true,
-                    };
-                    vec![Effect::StartCapture { attempt }]
-                }
-                MicPermission::Undetermined => {
-                    *state = Capture::Failed {
-                        error: AppError {
-                            kind: ErrorKind::MicDenied,
-                            detail: "Microphone access was not granted.".to_string(),
-                        },
-                        interrupted: false,
-                    };
-                    vec![Effect::CancelCapture]
-                }
-                MicPermission::Denied | MicPermission::Restricted => {
-                    *state = Capture::Failed {
-                        error: AppError {
-                            kind: ErrorKind::MicDenied,
-                            detail: if permission == MicPermission::Restricted {
-                                "Microphone access is restricted on this device.".to_string()
-                            } else {
-                                String::new()
-                            },
-                        },
-                        interrupted: false,
-                    };
-                    vec![Effect::CancelCapture]
-                }
+        ) if result == attempt => match permission {
+            MicPermission::Granted if countdown => {
+                *state = Capture::Starting {
+                    attempt,
+                    plan,
+                    stage: StartStage::Countdown {
+                        deadline: None,
+                        seconds: COUNTDOWN_SECONDS,
+                    },
+                };
+                vec![Effect::ShowCountdown]
             }
+            MicPermission::Granted => {
+                *state = Capture::Starting {
+                    attempt,
+                    plan,
+                    stage: StartStage::Backend,
+                };
+                vec![Effect::StartCapture { attempt }]
+            }
+            MicPermission::Undetermined => {
+                *state = Capture::Failed {
+                    error: AppError {
+                        kind: ErrorKind::MicDenied,
+                        detail: "Microphone access was not granted.".to_string(),
+                    },
+                    interrupted: false,
+                };
+                vec![Effect::CancelCapture]
+            }
+            MicPermission::Denied | MicPermission::Restricted => {
+                *state = Capture::Failed {
+                    error: AppError {
+                        kind: ErrorKind::MicDenied,
+                        detail: if permission == MicPermission::Restricted {
+                            "Microphone access is restricted on this device.".to_string()
+                        } else {
+                            String::new()
+                        },
+                    },
+                    interrupted: false,
+                };
+                vec![Effect::CancelCapture]
+            }
+        },
+
+        (
+            Capture::Starting {
+                attempt,
+                plan,
+                stage: StartStage::Countdown { .. },
+            },
+            Event::CountdownElapsed { attempt: result },
+        ) if result == attempt => {
+            *state = Capture::Starting {
+                attempt,
+                plan,
+                stage: StartStage::Backend,
+            };
+            vec![Effect::StartCapture { attempt }]
         }
 
-        (Capture::Starting { attempt, plan, .. }, Event::Started { attempt: result })
-            if result == attempt =>
-        {
+        (
+            Capture::Starting {
+                attempt,
+                plan,
+                stage: StartStage::Backend,
+            },
+            Event::Started { attempt: result },
+        ) if result == attempt => {
             *state = Capture::Recording {
                 attempt,
                 started: 0.0,
@@ -362,6 +412,17 @@ pub fn step(state: &mut Capture, event: Event) -> Vec<Effect> {
                 interrupted: false,
             };
             vec![Effect::RecoverCapture { attempt }, Effect::SelectTake(None)]
+        }
+
+        (
+            Capture::Starting {
+                stage: StartStage::Countdown { .. },
+                ..
+            },
+            Event::CancelPressed,
+        ) => {
+            *state = Capture::Armed;
+            vec![Effect::SelectTake(None)]
         }
 
         (
@@ -410,11 +471,6 @@ pub fn step(state: &mut Capture, event: Event) -> Vec<Effect> {
                 Effect::SelectTake(None),
                 Effect::DocumentChanged,
             ]
-        }
-
-        (Capture::Recording { attempt, .. }, Event::Permission { .. }) => {
-            let _ = attempt;
-            Vec::new()
         }
 
         (Capture::Review(review), Event::TrimChanged { start, end }) => {

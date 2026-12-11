@@ -123,10 +123,13 @@ pub fn view(s: &AppState, k: &Kit) -> El {
 
     // Starting/Finishing keep their transient busy card between the pinned take and the list;
     // Recording and Review live in the bottom sheet below instead.
-    if matches!(
-        s.console.capture,
-        Capture::Starting { .. } | Capture::Finishing { .. }
-    ) {
+    let countdown = s.console.capture.countdown_seconds();
+    if countdown.is_none()
+        && matches!(
+            s.console.capture,
+            Capture::Starting { .. } | Capture::Finishing { .. }
+        )
+    {
         pane = pane.child(busy(s, k));
     }
 
@@ -140,6 +143,7 @@ pub fn view(s: &AppState, k: &Kit) -> El {
     // while any review is open (no footer record key or chips under it), and the footer —
     // destination, record key, chips — while Armed/Failed or busy.
     pane = match &s.console.capture {
+        _ if let Some(seconds) = countdown => pane.child(countdown_sheet(s, k, seconds)),
         Capture::Recording { .. } => pane
             .child(recording_sheet(s, k))
             .child(console_footer(s, k, &mut layer)),
@@ -248,6 +252,11 @@ pub(super) fn record_key(s: &AppState, k: &Kit) -> El {
     let review_changed = s.console.reviewing().is_some_and(|review| review.changed());
     let (label, help) = if recording {
         (copy::STOP_RECORDING, copy::STOP_RECORDING)
+    } else if s.console.capture.countdown_seconds().is_some() {
+        (
+            "Cancel countdown",
+            "Cancel the countdown before recording starts",
+        )
     } else if busy {
         ("Cancel recording", "Cancel recording")
     } else if blocked {
@@ -297,7 +306,7 @@ pub(super) fn record_key(s: &AppState, k: &Kit) -> El {
     key = key
         .child(text(label).font(type_::title(k)).color(ink).a11y_hidden())
         .child(el().grow(1.0).a11y_hidden());
-    if !busy {
+    if !busy || s.console.capture.countdown_seconds().is_some() {
         // ⌘R as two physical caps in the button's own ink: near-black on Record take,
         // the danger ink on Stop recording.
         key = key.child(keycap::keycaps_on_ink(&["⌘", "R"], ink).key("record-key-shortcut"));
@@ -320,7 +329,7 @@ pub(super) fn record_key(s: &AppState, k: &Kit) -> El {
         let acted = if recording {
             stop_recording(s)
         } else if busy {
-            cancel_recording(s)
+            super::cancel_countdown(s, tx) || cancel_recording(s)
         } else {
             start_recording(s)
         };
@@ -333,6 +342,32 @@ pub(super) fn record_key(s: &AppState, k: &Kit) -> El {
 }
 
 // --- recording --------------------------------------------------------------
+
+fn countdown_sheet(s: &AppState, k: &Kit, seconds: u8) -> El {
+    col()
+        .key("recording-countdown")
+        .w_full()
+        .py(space::S3)
+        .gap(space::S3)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(space::S2)
+                .child(
+                    text("Recording in")
+                        .font(type_::title(k))
+                        .color(k.c.text_muted),
+                )
+                .child(
+                    text(seconds.to_string())
+                        .key("recording-countdown-seconds")
+                        .font(type_::elapsed(k))
+                        .color(k.c.text_base),
+                ),
+        )
+        .child(record_key(s, k))
+}
 
 /// The red live dot and its tracked label, shared by the recording and fresh-review sheets.
 pub(super) fn live_label(k: &Kit, label: &str) -> El {
