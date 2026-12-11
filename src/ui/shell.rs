@@ -919,6 +919,7 @@ mod tests {
         s.library.songs.push(crate::store::SongSummary {
             id,
             name: "A Chorus Line That Is Far Too Long For Any Toolbar".to_owned(),
+            artist: None,
             created_at: "2026-01-01T00:00:00Z".to_owned(),
             archived_at: None,
             section_count: 3,

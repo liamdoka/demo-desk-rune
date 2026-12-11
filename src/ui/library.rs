@@ -236,12 +236,13 @@ impl Library {
         sidebar.build(k)
     }
 
-    /// Active songs matching the search, newest first. Case-insensitive and name-only.
+    /// Active songs matching the search, newest first. Case-insensitive; the song title and
+    /// the artist both match, so typing an artist finds every song credited to them.
     fn filtered(&self) -> Vec<&SongSummary> {
         let query = self.search.text.trim().to_lowercase();
         self.songs
             .iter()
-            .filter(|row| name_matches(&row.name, &query))
+            .filter(|row| song_matches(&row.name, row.artist.as_deref(), &query))
             .collect()
     }
 }
@@ -333,8 +334,10 @@ pub fn dismiss_menu(s: &mut AppState) -> bool {
     s.library.menu.take().is_some()
 }
 
-fn name_matches(name: &str, query_lower: &str) -> bool {
-    query_lower.is_empty() || name.to_lowercase().contains(query_lower)
+fn song_matches(name: &str, artist: Option<&str>, query_lower: &str) -> bool {
+    query_lower.is_empty()
+        || name.to_lowercase().contains(query_lower)
+        || artist.is_some_and(|artist| artist.to_lowercase().contains(query_lower))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -718,6 +721,16 @@ fn song_row(library: &Library, k: &Kit, summary: &SongSummary, selected: Option<
         })
         .on_double_click(move |s: &mut AppState, tx: &mut Tx| begin_rename(s, tx, id))
         .trailing(row_menu_button(library, k, id, &summary.name));
+    // The artist is a second line only when the document has one, so uncredited songs keep
+    // the single-line row. The kit also folds it into the row's accessible name ("Title, Artist").
+    if let Some(artist) = summary
+        .artist
+        .as_deref()
+        .map(str::trim)
+        .filter(|artist| !artist.is_empty())
+    {
+        builder = builder.subtitle(artist);
+    }
     if library.renaming == Some(id) {
         builder = builder.renaming(
             &library.rename,
@@ -930,6 +943,7 @@ fn fixture_songs() -> Vec<SongSummary> {
     .map(|(id, name, created_at, section_count)| SongSummary {
         id: Uuid::from_u128(id),
         name: name.to_owned(),
+        artist: None,
         created_at: created_at.to_owned(),
         archived_at: None,
         section_count,
@@ -983,6 +997,7 @@ mod tests {
         SongSummary {
             id: Uuid::from_u128(id),
             name: name.to_owned(),
+            artist: None,
             created_at: created_at.to_owned(),
             archived_at: None,
             section_count: sections,
@@ -1002,13 +1017,20 @@ mod tests {
     }
 
     #[test]
-    fn search_is_case_insensitive_and_name_only() {
+    fn search_is_case_insensitive_across_the_name_and_artist() {
         let half = summary(1, "Half Light", "2026-12-01T00:00:00Z", 4);
         let night = summary(2, "Night Drive", "2026-12-02T00:00:00Z", 3);
         let chorus = summary(3, "Light Chorus", "2026-12-03T00:00:00Z", 2);
+        let mut credited = summary(4, "Static Bloom", "2026-12-04T00:00:00Z", 1);
+        credited.artist = Some("The Lantern Choir".to_owned());
 
         // Name matching, whatever the case.
-        let mut s = state_with(vec![half.clone(), night.clone(), chorus.clone()]);
+        let mut s = state_with(vec![
+            half.clone(),
+            night.clone(),
+            chorus.clone(),
+            credited.clone(),
+        ]);
         s.library.search.text = "LIGHT".to_owned();
         let rt = runtime(s);
         assert!(rt.find(&row_key(half.id)).is_some(), "Half Light matches");
@@ -1021,10 +1043,54 @@ mod tests {
             "Night Drive is filtered out"
         );
 
-        // Name only: a section title never pulls a song into the results.
-        assert!(name_matches("Half Light", "light"));
-        assert!(!name_matches("Static Bloom", "verse 1"));
-        assert!(name_matches("Static Bloom", ""));
+        // An artist search finds the credited song even when its title does not match.
+        let mut s = state_with(vec![
+            half.clone(),
+            night.clone(),
+            chorus.clone(),
+            credited.clone(),
+        ]);
+        s.library.search.text = "lantern".to_owned();
+        let rt = runtime(s);
+        assert!(
+            rt.find(&row_key(credited.id)).is_some(),
+            "the artist matches Static Bloom"
+        );
+        assert!(rt.find(&row_key(half.id)).is_none());
+
+        // Only name and artist: a section title never pulls a song into the results.
+        assert!(song_matches("Half Light", None, "light"));
+        assert!(!song_matches("Static Bloom", None, "verse 1"));
+        assert!(song_matches("Static Bloom", None, ""));
+        assert!(song_matches(
+            "Static Bloom",
+            Some("The Lantern Choir"),
+            "choir"
+        ));
+        assert!(!song_matches(
+            "Static Bloom",
+            Some("The Lantern Choir"),
+            "verse 1"
+        ));
+    }
+
+    #[test]
+    fn song_row_shows_the_artist_only_when_present() {
+        let mut s = state_with(vec![
+            summary(1, "Half Light", "2026-12-01T00:00:00Z", 4),
+            summary(2, "Static Bloom", "2026-12-02T00:00:00Z", 3),
+        ]);
+        s.library.songs[1].artist = Some("The Lantern Choir".to_owned());
+        let rt = runtime(s);
+        let artists = rt
+            .elements()
+            .into_iter()
+            .filter(|element| element.text.as_deref() == Some("The Lantern Choir"))
+            .count();
+        assert_eq!(
+            artists, 1,
+            "only the credited row draws an artist subheading"
+        );
     }
 
     #[test]

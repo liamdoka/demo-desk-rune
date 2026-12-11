@@ -170,6 +170,9 @@ pub struct Song {
     pub id: SongId,
     #[serde(default)]
     pub name: String,
+    /// Performing artist, when the user recorded one.
+    #[serde(default)]
+    pub artist: Option<String>,
     #[serde(default)]
     pub created_at: Timestamp,
     #[serde(default)]
@@ -207,6 +210,7 @@ impl Song {
             schema: SCHEMA,
             id,
             name: name.into(),
+            artist: None,
             created_at,
             archived_at: None,
             bpm: Some(88),
