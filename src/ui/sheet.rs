@@ -2869,8 +2869,14 @@ mod tests {
         assert_eq!(song.lines[1].lyrics, "gamma alpha beta");
         assert_eq!(
             song.lines[1].chords,
-            vec![Chord::new(0, "D"), Chord::new(6, "C"), Chord::new(12, "G")],
-            "the surviving prefix keeps its chord; the pasted segment shifts by the column"
+            vec![
+                Chord::new(0, "D"),
+                Chord::new(6, "A"),
+                Chord::new(6, "C"),
+                Chord::new(12, "G")
+            ],
+            "the surviving prefix keeps its chord; the chord at the paste point survives \
+             there too, fanning with the pasted segment's C at the same offset"
         );
         assert_eq!(song.lines[2].lyrics, "gamma deltaega");
         assert_eq!(
@@ -3526,9 +3532,11 @@ mod tests {
     }
 
     #[test]
-    fn partial_replace_still_drops_only_the_replaced_characters_chord() {
-        // #80 scope guard: replacing one character is not a whole-line replacement, so
-        // the chord on that character dies while the chord after it shifts normally.
+    fn partial_replace_keeps_the_chord_at_the_span_start() {
+        // Replacing one character is not a whole-line replacement, but the chord at the
+        // span's first byte stays anchored there (now on `X`) instead of silently dying —
+        // survival used to depend on the replacement's first character matching the old
+        // one. The chord after it is untouched.
         let root = TempRoot::new("sheet-line80-partial");
         let mut rt = headless(&root, Some(two_chord_song()));
 
@@ -3540,12 +3548,42 @@ mod tests {
         assert_eq!(song.lines[0].lyrics, "Xlpha beta");
         assert_eq!(
             song.lines[0].chords,
-            vec![Chord::new(6, "G")],
-            "C sat on the replaced `a`; G survives in place"
+            vec![Chord::new(0, "C"), Chord::new(6, "G")],
+            "C stays at the span start, now on `X`; G survives in place"
         );
         assert_eq!(
             song.lines[1].chords,
             vec![Chord::new(0, "D"), Chord::new(6, "A")]
+        );
+    }
+
+    #[test]
+    fn replacing_a_selection_keeps_the_chord_at_its_start() {
+        // The reported case: selecting "turn back now" and typing "got good news" over it
+        // silently removed the C pinned at the selection's first byte, because the
+        // replacement's first character ('g') differed from the old one ('t') and the
+        // rebase prefix stopped exactly at the chord. C now stays anchored at offset 7.
+        let root = TempRoot::new("sheet-replace-keeps-start-chord");
+        let mut song = fixtures::empty_song();
+        song.lines[0].lyrics = "If you turn back now, I might just turn away".to_string();
+        song.lines[0].chords = vec![Chord::new(7, "C"), Chord::new(24, "D"), Chord::new(40, "G")];
+        song.lines.push(Line::new("omega"));
+        let mut rt = headless(&root, Some(song));
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+
+        caret_at(&mut rt, starts[0] + 7);
+        select(&mut rt, starts[0] + 7, starts[0] + 20);
+        type_text(&mut rt, "got good news");
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(
+            song.lines[0].lyrics,
+            "If you got good news, I might just turn away"
+        );
+        assert_eq!(
+            song.lines[0].chords,
+            vec![Chord::new(7, "C"), Chord::new(24, "D"), Chord::new(40, "G")],
+            "C survives at the replacement's first byte; D and G are unmoved (same length)"
         );
     }
 

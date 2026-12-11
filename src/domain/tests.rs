@@ -735,19 +735,47 @@ fn rebase_deleting_the_chorded_character_clamps_to_the_deletion_point() {
 
 #[test]
 fn rebase_paste_over_a_range_drops_and_shifts() {
-    // Replace "ello" with "Eo": the first chord is inside the paste, the second is after it.
+    // Replace "ello" with "Eo": the chord at the paste's first byte stays anchored there
+    // (the replacement inherits it), the second chord is after the span and shifts.
     let rebased = rebase_chords("Hello world", "HEo world", &chords(&[(1, "E"), (6, "W")]));
-    assert_eq!(rebased, chords(&[(4, "W")]));
+    assert_eq!(rebased, chords(&[(1, "E"), (4, "W")]));
 }
 
 #[test]
-fn rebase_replace_a_line_drops_its_chords() {
+fn rebase_replace_a_line_keeps_only_its_first_chord() {
+    // At the domain layer a full replacement keeps only the chord at offset 0 (the span
+    // start); chords strictly inside die. (The sheet layer's whole-line rule above this
+    // keeps every name clamped — that bypasses the rebase entirely.)
     let rebased = rebase_chords(
         "old words here",
         "brand new text",
         &chords(&[(0, "Am"), (4, "C"), (10, "G")]),
     );
-    assert!(rebased.is_empty());
+    assert_eq!(rebased, chords(&[(0, "Am")]));
+}
+
+#[test]
+fn rebase_replacement_keeps_the_chord_at_its_first_character() {
+    // The reported case: selecting "turn back now" (C pinned at its first byte) and typing
+    // "got good news" over it silently dropped C, because the replacement's first character
+    // differed and the common prefix stopped exactly at the chord. Survival must not depend
+    // on that first-character match.
+    let marks = chords(&[(7, "C"), (24, "D"), (40, "G")]);
+    let rebased = rebase_chords(
+        "If you turn back now, I might just turn away",
+        "If you got good news, I might just turn away",
+        &marks,
+    );
+    assert_eq!(rebased, chords(&[(7, "C"), (24, "D"), (40, "G")]));
+
+    // Same first character ('t'): the prefix extends past the chord and it rode along
+    // before the fix too — both shapes now agree on keeping it (delta +1 shifts the rest).
+    let rebased = rebase_chords(
+        "If you turn back now, I might just turn away",
+        "If you took good news, I might just turn away",
+        &marks,
+    );
+    assert_eq!(rebased, chords(&[(7, "C"), (25, "D"), (41, "G")]));
 }
 
 #[test]
