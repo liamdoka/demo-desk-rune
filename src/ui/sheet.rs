@@ -3587,6 +3587,43 @@ mod tests {
         );
     }
 
+    #[test]
+    fn replacing_a_selection_stacks_its_inner_chords_on_the_first_replacement_character() {
+        // G sits strictly inside the replaced selection (not on its first byte): it used
+        // to die with the span even after the span-start fix. It now moves to the first
+        // character of the replacement text and anchors there; Em/Am after the span stay.
+        let root = TempRoot::new("sheet-replace-stacks-inner-chords");
+        let mut song = fixtures::empty_song();
+        song.lines[0].lyrics = "If you turn back now, I might carry you home".to_string();
+        song.lines[0].chords = vec![
+            Chord::new(9, "G"),
+            Chord::new(24, "Em"),
+            Chord::new(40, "Am"),
+        ];
+        song.lines.push(Line::new("omega"));
+        let mut rt = headless(&root, Some(song));
+        let starts = paragraph_starts(&rt.state.doc.edit.text);
+
+        caret_at(&mut rt, starts[0] + 7);
+        select(&mut rt, starts[0] + 7, starts[0] + 20);
+        type_text(&mut rt, "got good news");
+
+        let song = rt.state.doc.song.as_ref().expect("open");
+        assert_eq!(
+            song.lines[0].lyrics,
+            "If you got good news, I might carry you home"
+        );
+        assert_eq!(
+            song.lines[0].chords,
+            vec![
+                Chord::new(7, "G"),
+                Chord::new(24, "Em"),
+                Chord::new(40, "Am")
+            ],
+            "G moves to the replacement's first character; later chords unmoved"
+        );
+    }
+
     // --- #83: multiple distinct chords at one offset ---------------------------
 
     #[test]

@@ -742,16 +742,34 @@ fn rebase_paste_over_a_range_drops_and_shifts() {
 }
 
 #[test]
-fn rebase_replace_a_line_keeps_only_its_first_chord() {
-    // At the domain layer a full replacement keeps only the chord at offset 0 (the span
-    // start); chords strictly inside die. (The sheet layer's whole-line rule above this
-    // keeps every name clamped — that bypasses the rebase entirely.)
+fn rebase_replace_a_line_stacks_its_chords_at_the_start() {
+    // At the domain layer a full replacement stacks every chord on the first byte of the
+    // new text, in input order. (The sheet layer's whole-line rule above this instead
+    // keeps every name clamped over the new text — that bypasses the rebase entirely.)
     let rebased = rebase_chords(
         "old words here",
         "brand new text",
         &chords(&[(0, "Am"), (4, "C"), (10, "G")]),
     );
-    assert_eq!(rebased, chords(&[(0, "Am")]));
+    assert_eq!(rebased, chords(&[(0, "Am"), (0, "C"), (0, "G")]));
+}
+
+#[test]
+fn rebase_replacement_stacks_mid_span_chords_on_its_first_character() {
+    // The follow-up case: G sits strictly inside the replaced selection (not on its first
+    // byte), so keeping only the span-start chord still lost it. Inside chords now move
+    // to the replacement's first character and stack there in order; chords after the
+    // span shift by the delta as before.
+    let rebased = rebase_chords(
+        "If you turn back now, I might carry you home",
+        "If you got good news, I might carry you home",
+        &chords(&[(9, "G"), (13, "X"), (24, "Em"), (40, "Am")]),
+    );
+    assert_eq!(
+        rebased,
+        chords(&[(7, "G"), (7, "X"), (24, "Em"), (40, "Am")]),
+        "mid-span chords stack on the replacement's first byte, in order"
+    );
 }
 
 #[test]
