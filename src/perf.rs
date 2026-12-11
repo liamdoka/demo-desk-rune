@@ -155,6 +155,7 @@ mod tests {
             .map(|index| SongSummary {
                 id: uuid::Uuid::from_u128(0x1500 + index),
                 name: format!("Draft {index}"),
+                artist: None,
                 created_at: "2026-11-01T00:00:00Z".to_string(),
                 archived_at: None,
                 section_count: 3,

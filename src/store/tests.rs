@@ -343,17 +343,25 @@ fn v1_song_json_converts_to_flat_lines_on_read_without_rewriting() {
 fn v2_document_round_trips_through_the_store() {
     let temp = TempRoot::new("store-v2-roundtrip");
     let store = store_for(&temp);
-    let song = sample_song(uid(91), "Current", at(1_700_000_000));
+    let mut song = sample_song(uid(91), "Current", at(1_700_000_000));
+    song.artist = Some("The Lantern Choir".to_owned());
     ok(store.create(&song));
 
     let raw: serde_json::Value =
         serde_json::from_slice(&read_file(&store.song_file(song.id))).expect("v2 json");
     assert_eq!(raw["schema"], 2);
+    assert_eq!(raw["artist"], "The Lantern Choir");
     let lines = raw["lines"].as_array().expect("flat lines array");
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0]["section"]["kind"], "Verse");
     assert_eq!(lines[0]["lyrics"], "one two");
     assert_eq!(ok(store.load(song.id)), song);
+    let scan = ok(store.scan_report());
+    assert_eq!(
+        scan.songs[0].artist.as_deref(),
+        Some("The Lantern Choir"),
+        "the library projection carries the credit"
+    );
 }
 
 #[test]

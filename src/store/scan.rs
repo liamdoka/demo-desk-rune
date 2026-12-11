@@ -20,6 +20,8 @@ use super::{StoreError, paths, write};
 pub struct SongSummary {
     pub id: SongId,
     pub name: String,
+    /// Present only when the document carries one.
+    pub artist: Option<String>,
     pub created_at: Timestamp,
     pub archived_at: Option<Timestamp>,
     pub section_count: usize,
@@ -31,6 +33,7 @@ impl SongSummary {
         Self {
             id: song.id,
             name: song.name.clone(),
+            artist: song.artist.clone(),
             created_at: song.created_at.clone(),
             archived_at: song.archived_at.clone(),
             section_count: song.sections().len(),

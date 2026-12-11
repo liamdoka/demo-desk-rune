@@ -405,6 +405,7 @@ fn convert_song(legacy: LegacySong, takes: Vec<Take>, store: &Path) -> Result<So
         schema: SCHEMA,
         id,
         name: legacy.name.unwrap_or_default(),
+        artist: None,
         created_at,
         archived_at,
         bpm: legacy.bpm.and_then(bpm),

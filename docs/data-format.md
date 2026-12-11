@@ -91,6 +91,7 @@ A file whose `id` does not match its folder name is reported as corrupt and left
 | `schema` | Document schema. A bump needs a converter and a fixture; never reuse a number. |
 | `id` | Song UUID. Must equal the folder name (uppercase is only the folder's spelling). |
 | `name` | Display name. A blank name is committed as `Untitled Song` by the editor. |
+| `artist` | Optional performer credit. Absent or `null` means uncredited; the sidebar shows it as a subheading under the name and search matches it. |
 | `created_at` | RFC 3339 UTC, used for "Created 2 days ago" and ordering. |
 | `archived_at` | `null` for active songs. Archived songs are hidden and purged 30 days after this stamp. |
 | `bpm` | `40..=240` when present. |

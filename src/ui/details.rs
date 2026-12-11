@@ -53,6 +53,8 @@ pub struct SectionDraft {
 #[derive(Default)]
 pub struct DetailsUi {
     pub name: TextEdit,
+    /// Empty when the song carries no artist; [`commit_artist`] writes that back as `None`.
+    pub artist: TextEdit,
     pub notes: TextEdit,
     pub bpm: TextEdit,
     pub capo: TextEdit,
@@ -82,6 +84,7 @@ pub fn sync(s: &mut AppState) {
         return;
     };
     let name = song.name.clone();
+    let artist = song.artist.clone().unwrap_or_default();
     let notes = song.notes.clone();
     let bpm = song.bpm.unwrap_or(88);
     let capo = song.capo.unwrap_or(0);
@@ -89,6 +92,7 @@ pub fn sync(s: &mut AppState) {
     let meter = song.time_signature.clone();
 
     s.details.name = TextEdit::new(name);
+    s.details.artist = TextEdit::new(artist);
     s.details.notes = TextEdit::new(notes);
     s.details.bpm = TextEdit::new(bpm.to_string());
     s.details.capo = TextEdit::new(capo.to_string());
@@ -129,6 +133,31 @@ pub fn change_name(s: &mut AppState) {
     let clean = normalized_name(&s.details.name.text);
     if let Some(song) = song_mut(s) {
         song.name = clean;
+    }
+}
+
+/// The trimmed artist, or `None` when the field is blank: the song stays uncredited.
+pub fn normalized_artist(raw: &str) -> Option<String> {
+    let clean = raw.trim();
+    (!clean.is_empty()).then(|| clean.to_string())
+}
+
+/// Commit the artist field (Done, Return, or the live edit path): blanks clear the credit.
+pub fn commit_artist(s: &mut AppState) {
+    let clean = normalized_artist(&s.details.artist.text);
+    if s.details.artist.text != clean.as_deref().unwrap_or_default() {
+        s.details.artist = TextEdit::new(clean.clone().unwrap_or_default());
+    }
+    if let Some(song) = song_mut(s) {
+        song.artist = clean;
+    }
+}
+
+/// Live artist edits: save every keystroke so a closed popover cannot drop the credit.
+pub fn change_artist(s: &mut AppState) {
+    let clean = normalized_artist(&s.details.artist.text);
+    if let Some(song) = song_mut(s) {
+        song.artist = clean;
     }
 }
 
@@ -572,6 +601,29 @@ pub fn details_body(s: &AppState, k: &Kit) -> El {
             .key("details-name-field"),
     );
 
+    let artist = TextInput::new(&s.details.artist)
+        .label("Artist")
+        .width(None)
+        .placeholder("Add an artist")
+        .on_edit(|s: &mut AppState| &mut s.details.artist)
+        .on_change(|s: &mut AppState, tx: &mut Tx| {
+            change_artist(s);
+            crate::ui::save::flush(s, tx);
+        })
+        .on_submit(|s: &mut AppState, tx: &mut Tx| {
+            commit_artist(s);
+            crate::ui::save::flush(s, tx);
+        })
+        .build(k)
+        .key("details-artist");
+    body = body.child(
+        Field::new()
+            .label("Artist")
+            .control(artist)
+            .build(k)
+            .key("details-artist-field"),
+    );
+
     let key_grid = choice_rows(s, k, &KEYS, 4, Choice::Key);
     let tempo = row()
         .gap(6.0)
@@ -645,6 +697,7 @@ pub fn details_body(s: &AppState, k: &Kit) -> El {
                     .control_size(ControlSize::Small)
                     .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
                         commit_name(s);
+                        commit_artist(s);
                         crate::ui::save::flush(s, tx);
                         s.overlays.close();
                     })
@@ -894,6 +947,34 @@ mod tests {
     }
 
     #[test]
+    fn artist_is_optional_and_blanks_clear_it() {
+        let root = TempRoot::new("details-artist");
+        let mut s = state_with_song(&root);
+        assert_eq!(
+            song(&s).and_then(|song| song.artist.as_deref()),
+            Some("The Lantern Choir"),
+            "the fixture is credited"
+        );
+
+        s.details.artist = TextEdit::new("  Low Tide  ");
+        commit_artist(&mut s);
+        assert_eq!(
+            song(&s).and_then(|song| song.artist.clone()),
+            Some("Low Tide".to_owned())
+        );
+        assert_eq!(s.details.artist.text, "Low Tide");
+
+        s.details.artist = TextEdit::new("   ");
+        commit_artist(&mut s);
+        assert_eq!(
+            song(&s).and_then(|song| song.artist.clone()),
+            None,
+            "a blank artist is stored as no credit at all"
+        );
+        assert_eq!(s.details.artist.text, "", "the field is left clean");
+    }
+
+    #[test]
     fn blank_name_becomes_untitled_song() {
         let root = TempRoot::new("details-blank-name");
         let mut s = state_with_song(&root);
@@ -1020,6 +1101,7 @@ mod tests {
         let rt = runtime(state_with_song(&root));
         for key in [
             "details-name",
+            "details-artist",
             "details-bpm",
             "details-capo",
             "details-key-g",
@@ -1035,6 +1117,7 @@ mod tests {
             .filter_map(|element| element.label)
             .collect();
         assert!(labels.iter().any(|label| label == "Song name"));
+        assert!(labels.iter().any(|label| label == "Artist"));
         assert!(labels.iter().any(|label| label == "Notes"));
         let texts: Vec<String> = rt
             .elements()

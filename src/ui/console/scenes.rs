@@ -150,6 +150,7 @@ fn scene_song(s: &mut AppState) -> Song {
     s.library.songs = vec![crate::store::SongSummary {
         id: song.id,
         name: song.name.clone(),
+        artist: song.artist.clone(),
         created_at: song.created_at.clone(),
         archived_at: None,
         section_count: song.sections().len(),

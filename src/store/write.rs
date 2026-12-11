@@ -160,6 +160,7 @@ fn song_v1_to_v2(legacy: SongV1) -> Song {
         schema: SCHEMA,
         id: legacy.id,
         name: legacy.name,
+        artist: None,
         created_at: legacy.created_at,
         archived_at: legacy.archived_at,
         bpm: legacy.bpm,
