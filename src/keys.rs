@@ -7,6 +7,7 @@ use rune::{Key, KeyEvent, Mods, Tx};
 
 use crate::actions;
 use crate::app::{AppState, Selection};
+use crate::ui::overlays::OverlayKey;
 
 /// A bare-key row for Settings › Shortcuts.
 ///
@@ -61,6 +62,17 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         && !s.doc.edit.is_composing()
         && crate::ui::console::cancel_countdown(s, tx)
     {
+        return true;
+    }
+    // ⌘Return is Done from anywhere in Song Details, including inside a focused field.
+    // Checked before the typing guard below, which would otherwise hand it to the field.
+    if s.overlays.open == Some(OverlayKey::SongDetails)
+        && ev.key == Key::Enter
+        && ev.mods.cmd
+        && !ev.mods.ctrl
+        && !ev.mods.alt
+    {
+        crate::ui::details::done(s, tx);
         return true;
     }
     // Other text fields own their own history, and ⌘Z cancels a composition before undoing.
@@ -638,6 +650,67 @@ mod tests {
             rt.state.audio.playback.state(),
             PlaybackState::Idle,
             "the next Esc stops playback"
+        );
+    }
+
+    #[test]
+    fn cmd_return_is_done_from_inside_a_details_field() {
+        let root = TempRoot::new("keys-details-done");
+        let mut state = song_state(&root);
+        // A real store, so Done's flush can prove the commit reached disk.
+        state.doc.store = Some(Store::with_root(root.path().join("Songs")));
+        let mut rt = runtime(state);
+        rt.update(|s, _| crate::ui::details::open(s));
+        rt.frame(0.0);
+        rt.update(|s, _| {
+            s.details.artist = rune::TextEdit::new("Low Tide");
+            s.details.artist.set_caret(0);
+        });
+        rt.update(|_, tx| tx.focus("details-artist", true));
+        rt.frame(0.0);
+
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods {
+                cmd: true,
+                ..Mods::default()
+            },
+        });
+        rt.frame(0.0);
+
+        assert_eq!(rt.state.overlays.open, None, "⌘Return closes the popover");
+        assert_eq!(
+            rt.state
+                .doc
+                .song
+                .as_ref()
+                .and_then(|song| song.artist.clone()),
+            Some("Low Tide".to_owned()),
+            "the focused field is committed first"
+        );
+        assert!(
+            rt.state.doc.writes >= 1,
+            "Done flushes the committed edit before closing"
+        );
+        assert!(
+            !matches!(rt.state.save, SaveMachine::Dirty { .. }),
+            "nothing is left waiting behind the closed popover"
+        );
+
+        // Plain Return still submits only its own field and leaves the popover open.
+        rt.update(|s, _| crate::ui::details::open(s));
+        rt.frame(0.0);
+        rt.update(|_, tx| tx.focus("details-artist", true));
+        rt.frame(0.0);
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.overlays.open,
+            Some(OverlayKey::SongDetails),
+            "Return does not close details"
         );
     }
 
