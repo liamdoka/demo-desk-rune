@@ -1065,6 +1065,56 @@ fn same_offset_pills_mount_at_three_non_overlapping_rects() {
 }
 
 #[test]
+fn resolve_collisions_shifts_a_touching_chord_forward() {
+    // Chords on neighbouring glyphs paint overlapping pills (14 pt pill, one-glyph advance):
+    // resolution advances the later chord to the first boundary whose pill clears the
+    // earlier one by the collision pad, never moving the earlier chord.
+    let state = AppState::default();
+    let lyrics = "abcdefghij";
+    let mut chords = vec![Chord::new(0, "C"), Chord::new(1, "J")];
+    lane::resolve_collisions(
+        lyrics,
+        &mut chords,
+        lyric_style(),
+        lane::chord_style(&state),
+    );
+    assert_eq!(chords[0], Chord::new(0, "C"), "the earlier chord stays put");
+    assert!(
+        chords[1].at > 1,
+        "the touching chord shifted forward: {chords:?}"
+    );
+    let rects = lane::painted_rects(lyrics, &chords, lyric_style(), lane::chord_style(&state));
+    assert!(
+        rects[1].0 >= rects[0].1 + lane::COLLISION_PAD - 0.01,
+        "the resolved pills clear each other by the collision pad: {rects:?}"
+    );
+
+    // A same-offset cluster already fans clear of itself: resolution leaves it untouched.
+    let mut cluster = vec![Chord::new(0, "C"), Chord::new(0, "G"), Chord::new(0, "Am")];
+    lane::resolve_collisions(
+        lyrics,
+        &mut cluster,
+        lyric_style(),
+        lane::chord_style(&state),
+    );
+    assert_eq!(
+        cluster,
+        vec![Chord::new(0, "C"), Chord::new(0, "G"), Chord::new(0, "Am")],
+        "fanned clusters are not collision-shifted"
+    );
+
+    // A single chord paints exactly where it always did.
+    let mut single = vec![Chord::new(4, "C")];
+    lane::resolve_collisions(
+        lyrics,
+        &mut single,
+        lyric_style(),
+        lane::chord_style(&state),
+    );
+    assert_eq!(single, vec![Chord::new(4, "C")]);
+}
+
+#[test]
 fn empty_line_cluster_paints_from_the_line_start() {
     let mut s = AppState::default();
     let mut song = fixtures::empty_song();
