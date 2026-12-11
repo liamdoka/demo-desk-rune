@@ -175,8 +175,10 @@ pub fn common_suffix_bytes(a: &str, b: &str, prefix: usize) -> usize {
 /// The edit is the minimal byte-level prefix/suffix diff of the two texts:
 ///
 /// - chords entirely before the change are unchanged,
-/// - chords inside a replaced span (deleted text that other text takes the place of) are
-///   dropped,
+/// - chords strictly inside a replaced span (deleted text that other text takes the place
+///   of) are dropped, but a chord exactly at the span's start stays at that offset — the
+///   replacement text inherits its anchor, like a pure insertion at the chord — so keeping
+///   it does not depend on the replacement's first character matching the old one,
 /// - chords inside a pure deletion — no replacement text in the span — clamp to the deletion
 ///   point instead of dropping, so backspacing or forward-deleting a line empty leaves its
 ///   chords bunched at offset 0 rather than destroying them one character at a time; a clamped
@@ -311,11 +313,17 @@ fn rebase_inner(prev: &str, next: &str, chords: &[Chord], caret_rel: Option<usiz
         }
         let mapped = if at < prefix {
             at
-        } else if at == prefix && prev_end == prefix {
-            // Pure insertion exactly at the chord: the typed text inherits the anchor.
+        } else if at == prefix {
+            // Exactly at the change's start: the typed/replacement text inherits the
+            // anchor. (A pure deletion's chord at the point is `clamped` above and handled
+            // by the second pass; reaching here means text now starts at this offset.)
+            // Keeping it here makes survival independent of whether the replacement's
+            // first character happens to match the old one — with a match the common
+            // prefix extends past the chord and it survived anyway, with a different
+            // character it silently died.
             at
         } else if at < prev_end {
-            // Inside a replaced span: the chord dies with the text it sat on.
+            // Strictly inside a replaced span: the chord dies with the text it sat on.
             continue;
         } else {
             (at as i64 + delta).clamp(0, next.len() as i64) as usize
