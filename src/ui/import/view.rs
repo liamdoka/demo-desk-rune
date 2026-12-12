@@ -1,10 +1,10 @@
-use super::{Import, Phase, cancel, choose, confirm};
+use super::{Import, Phase, Stage, cancel, choose, confirm};
 use crate::app::AppState;
 use crate::theme::{self, metrics, type_};
 use crate::ui::{chords, chrome};
 use rune::{Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Progress};
 
 pub fn screen(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
     let phase = &s.import.phase;
@@ -30,6 +30,8 @@ pub fn screen(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
                 saving
                     || !s.import.valid_capo()
                     || s.library.scanning
+                    || s.library.archive_write.is_some()
+                    || super::library::capture_blocks_navigation(s)
                     || s.doc.pending_song.is_some()
                     || s.import.lines.is_empty(),
             )
@@ -38,38 +40,33 @@ pub fn screen(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
             .key("import-create"),
         );
         review(s, cx, k)
-    } else {
-        let failed = *phase == Phase::Failed;
+    } else if matches!(phase, Phase::Reading(_)) {
+        if s.import.stage == Stage::Preparing {
+            progress(&s.import, k).w_full()
+        } else {
+            review(s, cx, k)
+        }
+    } else if *phase == Phase::Failed {
         chrome::empty_state(
             k,
             chrome::EmptyState {
-                key: if failed {
-                    "import-error"
-                } else {
-                    "import-reading"
-                },
+                key: "import-error",
                 icon: None,
-                title: if failed {
-                    "Couldn’t import screenshot"
-                } else {
-                    "Reading screenshot…"
-                },
-                hint: s
-                    .import
-                    .error
-                    .as_deref()
-                    .unwrap_or("Recognizing lyrics and chords on this Mac."),
-                action: failed.then(|| {
+                title: "Couldn’t import screenshot",
+                hint: s.import.error.as_deref().unwrap_or_default(),
+                action: Some(
                     Button::new("Choose Another Image…")
                         .on_press(choose)
                         .build(k)
-                        .key("import-retry")
-                }),
+                        .key("import-retry"),
+                ),
             },
         )
         .w_full()
         .h_full()
         .fill(k.c.bg_base)
+    } else {
+        return el();
     };
     let toolbar = Toolbar::new()
         .center(
@@ -84,6 +81,40 @@ pub fn screen(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
         .flat_main(true)
         .build(k)
         .key("import-screen")
+}
+
+fn progress(d: &Import, k: &Kit) -> El {
+    let (label, value) = match d.stage {
+        Stage::Preparing => ("Preparing screenshot…", None),
+        Stage::Recognizing(value) => ("Recognizing lyrics and chords…", value),
+        Stage::Formatting => ("Formatting song…", None),
+    };
+    col()
+        .key("import-reading")
+        .grow(1.0)
+        .min_w(0.0)
+        .w(0.0)
+        .h_full()
+        .fill(k.c.bg_base)
+        .items_center()
+        .justify_center()
+        .child(
+            col()
+                .w(308.0)
+                .gap(12.0)
+                .child(
+                    Progress::new(value)
+                        .label(label)
+                        .show_value()
+                        .build(k)
+                        .key("import-progress"),
+                )
+                .child(
+                    text("Processing on this Mac")
+                        .font(type_::label(k))
+                        .color(k.c.text_muted),
+                ),
+        )
 }
 
 fn field(
@@ -178,6 +209,15 @@ fn review(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
                         ),
                 )
         });
+    let split = row()
+        .key("import-review")
+        .w_full()
+        .h_full()
+        .child(source)
+        .child(chrome::vline(k, scale));
+    if matches!(d.phase, Phase::Reading(_)) {
+        return split.child(progress(d, k));
+    }
     let mut draft = col()
         .key("import-draft")
         .w(0.0)
@@ -258,13 +298,7 @@ fn review(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
     } else {
         preview(s, k, dark)
     });
-    row()
-        .key("import-review")
-        .w_full()
-        .h_full()
-        .child(source)
-        .child(chrome::vline(k, scale))
-        .child(draft)
+    split.child(draft)
 }
 
 fn editor(d: &Import, k: &Kit) -> El {

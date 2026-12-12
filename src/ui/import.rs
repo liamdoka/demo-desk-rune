@@ -6,12 +6,81 @@ pub use view::screen;
 
 use crate::app::{AppState, Selection};
 use crate::domain::{Line, Song, format_timestamp};
-use crate::import::{self, Scan};
+use crate::import::{self, Scan, Update};
 use crate::store::{SongSummary, StoreError};
-use crate::ui::{details, library, save, settings, sheet};
+use crate::ui::{details, library, settings, sheet};
 use rune::{Key, KeyEvent, LiveRegion, Mods, Pixels, TextEdit, Tx};
+use std::sync::Arc;
 use time::OffsetDateTime;
 use uuid::Uuid;
+
+const WINDOW: &str = "screenshot-import";
+
+// Scenes and single-window headless scripts render the same view in the primary surface.
+pub fn inline(s: &AppState) -> bool {
+    s.import_window.is_none() && s.import.active()
+}
+
+pub fn owns_input(s: &AppState, tx: &Tx) -> bool {
+    inline(s) || tx.window_key() == Some(WINDOW)
+}
+
+fn open(s: &mut AppState, tx: &mut Tx) {
+    if s.import_window.is_some() || rune::is_headless() {
+        return;
+    }
+    let size = (1020.0, 680.0);
+    let mut spec =
+        rune::SharedWindowSpec::new(WINDOW, "Import Screenshot", size, |s: &AppState, cx| {
+            let kit = super::shell::kit_scaled(super::scheme(s), super::dark(s, cx), s.text_scale);
+            screen(s, cx, kit)
+        })
+        .centered()
+        .min_size((800.0, 480.0))
+        .macos_window(rune::MacWindowOptions::default().level(3)) // NSFloatingWindowLevel
+        .color_scheme(s.appearance)
+        .on_key_capture(on_key)
+        .on_close_request(|s, _| {
+            if matches!(s.import.phase, Phase::Saving(_)) {
+                rune::CloseResponse::Defer
+            } else {
+                rune::CloseResponse::Close
+            }
+        })
+        .on_close(|s, _| {
+            s.import_window = None;
+            s.import = Import::default();
+        });
+    if let Some(parent) = &s.workspace_placement {
+        let (x, y) = parent.logical_position();
+        let (w, h) = parent.logical_content_size();
+        let (mut left, mut top) = (
+            x + f64::from(w - size.0) / 2.0,
+            y + f64::from(h - size.1) / 2.0,
+        );
+        if let Some(((x, y), (w, h))) = parent.logical_work_area() {
+            left = left.clamp(x, x + f64::from((w - size.0).max(0.0)));
+            top = top.clamp(y, y + f64::from((h - size.1).max(0.0)));
+        }
+        spec = spec.logical_position((left, top));
+    }
+    s.import_window = Some(tx.open_shared_window(spec));
+}
+
+fn dismiss(s: &mut AppState) {
+    s.import = Import::default();
+    if let Some(window) = &s.import_window {
+        window.close();
+    }
+}
+
+#[derive(Default, PartialEq)]
+enum Stage {
+    #[default]
+    Preparing,
+    Recognizing(Option<f32>),
+    Formatting,
+}
 
 #[derive(Default, PartialEq)]
 enum Phase {
@@ -26,6 +95,8 @@ enum Phase {
 #[derive(Default)]
 pub struct Import {
     phase: Phase,
+    stage: Stage,
+    lifetime: Arc<()>,
     image: Pixels,
     title: TextEdit,
     capo: TextEdit,
@@ -39,6 +110,29 @@ pub struct Import {
 }
 
 impl Import {
+    fn update(&mut self, id: Uuid, update: Update) -> bool {
+        if self.phase != Phase::Reading(id) {
+            return false;
+        }
+        match update {
+            Update::Image(image) => {
+                self.image = image;
+                self.stage = Stage::Recognizing(None);
+            }
+            Update::Progress(value) => {
+                let Stage::Recognizing(ref mut fraction) = self.stage else {
+                    return false;
+                };
+                if !(value > fraction.unwrap_or(0.0) && value <= 1.0) {
+                    return false;
+                }
+                *fraction = Some(value);
+            }
+            Update::Formatting => self.stage = Stage::Formatting,
+        }
+        true
+    }
+
     pub fn active(&self) -> bool {
         self.phase != Phase::Closed
     }
@@ -64,10 +158,11 @@ impl Import {
 }
 
 pub fn choose(s: &mut AppState, tx: &mut Tx) {
-    if !matches!(s.import.phase, Phase::Closed | Phase::Failed)
-        || s.library.archive_write.is_some()
-        || !library::can_open_song(s, tx)
-    {
+    if s.import_window.is_some() && tx.window_key() != Some(WINDOW) {
+        tx.focus_window(WINDOW);
+        return;
+    }
+    if !matches!(s.import.phase, Phase::Closed | Phase::Failed) {
         return;
     }
     let options = rune::FileDialogOptions {
@@ -84,17 +179,13 @@ pub fn choose(s: &mut AppState, tx: &mut Tx) {
             let path = match result {
                 Ok(None) => return,
                 Err(error) => {
+                    open(s, tx);
                     fail(s, error.to_string());
                     return;
                 }
                 Ok(Some(path)) => path,
             };
-            if !library::can_open_song(s, tx) || s.library.archive_write.is_some() {
-                return;
-            }
-            settings::close(s);
-            settings::clear_workspace_transients(s);
-            save::flush(s, tx);
+            open(s, tx);
             let id = Uuid::new_v4();
             s.import = Import {
                 phase: Phase::Reading(id),
@@ -108,8 +199,15 @@ pub fn choose(s: &mut AppState, tx: &mut Tx) {
             tx.announce("Reading screenshot on this Mac", LiveRegion::Polite);
             // Vision's cold start can be slow. Keep it off the serial autosave queue.
             if let Some(handle) = s.handle.clone() {
+                let lifetime = Arc::downgrade(&s.import.lifetime);
                 if rune::task::spawn("screenshot-ocr", move || {
-                    let result = import::scan(&path);
+                    let result = import::scan(&path, |update| {
+                        if lifetime.strong_count() == 0 {
+                            return false;
+                        }
+                        handle.update_if(move |s, _| s.import.update(id, update));
+                        true
+                    });
                     handle.update_if(move |s, tx| land(s, tx, id, title, result));
                 })
                 .is_err()
@@ -117,7 +215,7 @@ pub fn choose(s: &mut AppState, tx: &mut Tx) {
                     fail(s, "Couldn’t start text recognition.".into());
                 }
             } else {
-                land(s, tx, id, title, import::scan(&path));
+                land(s, tx, id, title, import::scan(&path, |_| true));
             }
         },
     );
@@ -146,6 +244,7 @@ fn land(
         Ok(scan) => {
             s.import = Import {
                 phase: Phase::Review,
+                zoom: s.import.zoom,
                 image: scan.image,
                 title: TextEdit::new(title),
                 capo: TextEdit::new(scan.capo.map(|v| v.to_string()).unwrap_or_default()),
@@ -166,8 +265,8 @@ fn cancel(s: &mut AppState, tx: &mut Tx) {
     if matches!(s.import.phase, Phase::Saving(_)) {
         return;
     }
-    s.import = Import::default();
-    if s.doc.song.is_some() {
+    dismiss(s);
+    if s.import_window.is_none() && s.doc.song.is_some() {
         tx.focus_when_shown("lyrics", false);
     }
 }
@@ -198,6 +297,7 @@ fn confirm(s: &mut AppState, tx: &mut Tx) {
     if s.import.phase != Phase::Review
         || s.doc.pending_song.is_some()
         || s.library.scanning
+        || s.library.archive_write.is_some()
         || !library::can_open_song(s, tx)
     {
         return;
@@ -240,10 +340,18 @@ pub(super) fn finish_create(
     }
     match result {
         Ok(song) => {
-            s.import = Import::default();
+            dismiss(s);
+            s.library.songs.insert(0, SongSummary::from_song(song));
+            if s.doc.pending_song != Some(id)
+                || !library::can_open_song(s, tx)
+                || s.library.archive_write.is_some()
+            {
+                return true;
+            }
+            settings::close(s);
+            settings::clear_workspace_transients(s);
             s.library.search.clear();
             library::cancel_rename(s, tx);
-            s.library.songs.insert(0, SongSummary::from_song(song));
             s.selection = Selection::Song(id);
             tx.focus_when_shown("lyrics", false);
             false
@@ -256,21 +364,30 @@ pub(super) fn finish_create(
     }
 }
 
-pub fn scene_reading(s: &mut AppState) {
+pub fn scene_preparing(s: &mut AppState) {
     library::scene_empty(s);
     s.library.loaded = true;
     s.doc.store = Some(crate::store::Store::for_scene("import"));
     s.import.phase = Phase::Reading(Uuid::nil());
 }
-pub fn scene_error(s: &mut AppState) {
+pub fn scene_reading(s: &mut AppState) {
+    scene_preparing(s);
+    s.import.image = import::scene_image();
+    s.import.stage = Stage::Recognizing(Some(0.665));
+}
+pub fn scene_formatting(s: &mut AppState) {
     scene_reading(s);
+    s.import.stage = Stage::Formatting;
+}
+pub fn scene_error(s: &mut AppState) {
+    scene_preparing(s);
     fail(
         s,
         "No sheet text found. Try a clearer screenshot with larger type.".into(),
     );
 }
 pub fn scene(s: &mut AppState) {
-    scene_reading(s);
+    scene_preparing(s);
     let scan = Scan {
         image: import::scene_image(),
         markup: "{Intro}

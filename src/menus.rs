@@ -142,7 +142,7 @@ fn native_item(command: &Command, shortcut: Option<Shortcut>) -> MenuItem<AppSta
     // hands it to the menu; an unconsumed press still reaches the item as its fallback.
     let action = command.action;
     let mut item = MenuItem::with_action(command.title, move |s: &mut AppState, tx: &mut Tx| {
-        if !s.import.active() {
+        if !crate::ui::import::owns_input(s, tx) {
             action(s, tx);
         }
     })

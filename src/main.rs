@@ -34,7 +34,9 @@ const SCENES: &[Scene] = &[
     ("empty", ui::library::scene_empty),
     ("import-review", ui::import::scene),
     ("import-edit", ui::import::scene_edit),
+    ("import-preparing", ui::import::scene_preparing),
     ("import-reading", ui::import::scene_reading),
+    ("import-formatting", ui::import::scene_formatting),
     ("import-error", ui::import::scene_error),
     ("library", ui::library::scene_library),
     ("library-archived", ui::library::scene_library_archived),
@@ -218,6 +220,10 @@ fn main() -> std::process::ExitCode {
     // Required: our custom items replace the default bar, so the standard Edit menu (Undo,
     // Redo, Cut, Copy, Paste) must be installed explicitly for field-level editing.
     .standard_menus()
+    .on_placement(|s, placement, _| {
+        s.workspace_placement = Some(placement);
+        false
+    })
     .on_key_capture(keys::on_key_capture)
     .on_close(crate::ui::save::on_close)
     .on_quit(crate::ui::save::on_quit)

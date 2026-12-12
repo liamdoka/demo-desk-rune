@@ -31,7 +31,7 @@ const MORE_LABEL: &str = "More";
 /// returns to it.
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let k = kit_scaled(crate::ui::scheme(s), dark(s, cx), s.text_scale);
-    if s.import.active() {
+    if crate::ui::import::inline(s) {
         return crate::ui::import::screen(s, cx, k);
     }
 
