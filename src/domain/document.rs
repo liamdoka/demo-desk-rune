@@ -384,6 +384,58 @@ impl Song {
         Some(at)
     }
 
+    /// Duplicate section `id` immediately after itself. The caller supplies the new mark (with
+    /// its new section id and title) and a source of fresh line ids. Takes are intentionally not
+    /// copied: they belong to the original performance, not the duplicated text.
+    pub fn duplicate_section(
+        &mut self,
+        id: SectionId,
+        mark: SectionMark,
+        mut line_id: impl FnMut() -> LineId,
+    ) -> Option<SectionId> {
+        let (start, end) = {
+            let view = self.section(id)?;
+            (view.start, view.end)
+        };
+        let mut block = self.lines[start..end].to_vec();
+        for line in &mut block {
+            line.id = line_id();
+            line.section = None;
+        }
+        let first = block.first_mut()?;
+        let new_id = mark.id;
+        first.section = Some(mark);
+        self.lines.splice(end..end, block);
+        Some(new_id)
+    }
+
+    /// Move section `id` to final zero-based index `to` in the section order, carrying its whole
+    /// line block, marks and chord anchors with it. Returns whether anything moved.
+    pub fn move_section(&mut self, id: SectionId, to: usize) -> bool {
+        let views: Vec<(SectionId, usize, usize)> = self
+            .sections()
+            .into_iter()
+            .map(|view| (view.id, view.start, view.end))
+            .collect();
+        let Some(from) = views.iter().position(|(section, _, _)| *section == id) else {
+            return false;
+        };
+        let to = to.min(views.len().saturating_sub(1));
+        if from == to {
+            return false;
+        }
+        let (_, start, end) = views[from];
+        let block: Vec<Line> = self.lines.drain(start..end).collect();
+        let at = self
+            .sections()
+            .into_iter()
+            .nth(to)
+            .map(|view| view.start)
+            .unwrap_or(self.lines.len());
+        self.lines.splice(at..at, block);
+        true
+    }
+
     /// True when no line has lyrics and the notes are blank after trimming.
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {

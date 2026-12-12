@@ -39,6 +39,7 @@ const SCENES: &[Scene] = &[
     ("import-formatting", ui::import::scene_formatting),
     ("import-error", ui::import::scene_error),
     ("library", ui::library::scene_library),
+    ("section-menu", ui::library::scene_section_menu),
     ("confirm-archive", ui::overlays::scene_confirm_archive),
     (
         "library-launch-error",

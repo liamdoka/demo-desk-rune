@@ -52,6 +52,8 @@ pub const ANNOUNCE_SONG_OPEN_BLOCKED: &str = "Finish or cancel the take before o
 pub const ANNOUNCE_SETTINGS_OPEN_BLOCKED: &str =
     "Finish or cancel the take before opening Settings.";
 pub const ANNOUNCE_TAKE_SAVED: &str = "Take saved";
+pub const ANNOUNCE_SECTION_MOVED: &str = "Section moved";
+pub const ANNOUNCE_SECTION_DUPLICATED: &str = "Section duplicated";
 pub const ANNOUNCE_SAVE_FAILED: &str = "Could not save the song";
 pub const DELETING_SONG: &str = "Deleting song…";
 pub const ANNOUNCE_LIBRARY_EMPTY: &str = "No songs yet. Start a draft and it will appear here.";
