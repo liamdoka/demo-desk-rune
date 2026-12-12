@@ -8,6 +8,7 @@ use crate::app::AppState;
 use crate::domain::{SCHEMA, fixtures};
 use crate::store::{Store, paths};
 use crate::testsupport::TempRoot;
+use time::OffsetDateTime;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -58,6 +59,42 @@ fn launch_failed(s: &AppState) -> bool {
     s.library.loaded
         && s.library.launch.error.is_none()
         && s.library.launch.migration_error.is_some()
+}
+
+#[test]
+fn launch_keeps_deleted_songs_out_of_the_sidebar_and_in_recently_deleted() {
+    let root = TempRoot::new("library-launch-recently-deleted");
+    let store = Store::with_root(root.path().join("Songs"));
+    let active = fixtures::small_song();
+    let mut deleted = fixtures::empty_song();
+    deleted.name = "Deleted".to_owned();
+    deleted.archived_at = Some(crate::domain::format_timestamp(OffsetDateTime::now_utc()));
+    store.create(&active).expect("seed active song");
+    store.create(&deleted).expect("seed deleted song");
+    let mut rt = launch_runtime(store);
+
+    wait_for(&mut rt, |s| s.library.loaded);
+
+    assert!(
+        rt.state.library.songs.iter().any(|row| row.id == active.id),
+        "the active song is in the sidebar projection"
+    );
+    assert!(
+        !rt.state
+            .library
+            .songs
+            .iter()
+            .any(|row| row.id == deleted.id),
+        "the deleted song is not"
+    );
+    assert!(
+        rt.state
+            .library
+            .recently_deleted
+            .iter()
+            .any(|row| row.id == deleted.id),
+        "it waits in Recently Deleted"
+    );
 }
 
 #[test]

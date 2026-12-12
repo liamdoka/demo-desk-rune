@@ -384,7 +384,7 @@ fn failed_archive_keeps_the_row_and_unsaved_editor_and_can_be_retried() {
 
     assert_eq!(rt.state.doc.song_id(), Some(a));
     assert_eq!(rt.state.selection, Selection::Song(a));
-    assert_eq!(rt.state.library.archived, 0);
+    assert_eq!(rt.state.library.recently_deleted.len(), 0);
     assert!(rt.find(&format!("song-{a}")).is_some());
     assert!(rt.state.doc.edit.text.ends_with('!'));
     assert!(matches!(rt.state.save, save::SaveMachine::Dirty { .. }));
@@ -480,5 +480,5 @@ fn quit_during_archive_preserves_the_stamp_and_the_newer_selection() {
     assert!(last_lyric(&archived).ends_with('!'));
     wait_for(&mut rt, |s| s.doc.song_id() == Some(b));
     assert_eq!(rt.state.selection, Selection::Song(b));
-    assert_eq!(rt.state.library.archived, 1);
+    assert_eq!(rt.state.library.recently_deleted.len(), 1);
 }

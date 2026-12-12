@@ -93,7 +93,7 @@ A file whose `id` does not match its folder name is reported as corrupt and left
 | `name` | Display name. A blank name is committed as `Untitled Song` by the editor. |
 | `artist` | Optional performer credit. Absent or `null` means uncredited; the sidebar shows it as a subheading under the name and search matches it. |
 | `created_at` | RFC 3339 UTC, used for "Created 2 days ago" and ordering. |
-| `archived_at` | `null` for active songs. Archived songs are hidden and purged 30 days after this stamp. |
+| `archived_at` | `null` for active songs. A non-null stamp means the song is in **Recently Deleted**; it stays on disk for 30 days after this timestamp, then the launch sweep trashes it. |
 | `bpm` | `40..=240` when present. |
 | `key`, `capo`, `time_signature` | Song details; `capo` is `0..=12`, meter is one of the shipped values. |
 | `notes` | Free text. Notes are never part of the lyric flow and export once at the end. |
@@ -158,8 +158,8 @@ re-measured. Deleting all `.peaks.json` files loses no data.
 4. A quit or crash mid-record leaves `.part/recording.part`. The next launch sweep deletes every
    `*.part` (and crashed `*.tmp`), then removes an empty `.part/` folder.
 5. The launch sweep also quarantines song folders without `song.json` into `Songs/_orphaned/`, and
-   trashes songs archived more than 30 days ago. It is best-effort: a failure is recorded, never
-   fatal, and it never rewrites a document.
+   trashes songs that have been in Recently Deleted for more than 30 days. It is best-effort: a
+   failure is recorded, never fatal, and it never rewrites a document.
 
 ## SwiftData migration
 

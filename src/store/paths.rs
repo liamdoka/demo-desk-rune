@@ -37,7 +37,7 @@ pub const BACKUP_DIR: &str = "Backup";
 pub const MIGRATION_MARKER: &str = "migrated-v2.json";
 /// The SwiftData store the one-time import reads (never writes).
 pub const SOURCE_STORE: &str = "DemoDeskV2.store";
-/// Archived songs are purged this many days after `archived_at`.
+/// Recently Deleted songs are purged this many days after `archived_at`.
 pub const ARCHIVE_TTL_DAYS: i64 = 30;
 
 /// `<AppDirs::data>` for the app, from the process environment.

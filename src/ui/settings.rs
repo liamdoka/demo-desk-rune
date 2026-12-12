@@ -5,14 +5,19 @@ use rune_kit::shell::{SplitView, Toolbar};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Kit, SegmentedControl, ShortcutRecorder, Slider, Switch,
 };
+use time::OffsetDateTime;
 
 use crate::app::{AppState, Screen, SettingsTab};
 #[cfg(test)]
 use crate::audio::capture::ChannelMode;
-use crate::domain::LyricEditPolicy;
+use crate::domain::{LyricEditPolicy, format_timestamp, parse_timestamp};
+use crate::store::SongSummary;
+use crate::store::paths::ARCHIVE_TTL_DAYS;
 use crate::theme::{self, space, type_};
 use crate::ui::chrome;
 use crate::ui::keycap;
+use crate::ui::overlays::OverlayKey;
+use time::Duration;
 
 const RAIL_W: f32 = 224.0;
 const CONTENT_W: f32 = 720.0;
@@ -156,8 +161,9 @@ fn rail(s: &AppState, k: &Kit) -> El {
         .px(space::S3)
         .py(space::S3)
         .child(preferences)
-        // One spacer, so About sits on the rail's baseline instead of floating under the pages.
+        // One spacer, so the library tools and About sit on the rail's baseline.
         .child(el().grow(1.0))
+        .child(rail_item(s, k, SettingsTab::RecentlyDeleted))
         .child(rail_item(s, k, SettingsTab::About))
 }
 
@@ -212,6 +218,7 @@ fn tab_icon(tab: SettingsTab) -> &'static Icon {
         SettingsTab::Lyrics => &chrome::icons::LYRICS,
         SettingsTab::Recording => &chrome::icons::MIC,
         SettingsTab::Shortcuts => &chrome::icons::KEYBOARD,
+        SettingsTab::RecentlyDeleted => &chrome::icons::TRASH,
         SettingsTab::About => &chrome::icons::INFO,
     }
 }
@@ -269,6 +276,9 @@ fn description(tab: SettingsTab) -> &'static str {
         SettingsTab::Shortcuts => {
             "Menu commands you can rebind, plus the fixed bare keys the window handles."
         }
+        SettingsTab::RecentlyDeleted => {
+            "Songs you delete stay here for 30 days, then are permanently removed."
+        }
         SettingsTab::About => "Version, build and where your songs live.",
     }
 }
@@ -286,6 +296,7 @@ fn page(s: &AppState, k: &Kit) -> El {
         SettingsTab::Lyrics => page = page.child(lyrics(s, k)),
         SettingsTab::Recording => page = page.child(recording(s, k)),
         SettingsTab::Shortcuts => page = page.child(shortcuts(s, k)),
+        SettingsTab::RecentlyDeleted => page = page.child(recently_deleted(s, k)),
         SettingsTab::About => page = page.child(about(k)),
     }
     page
@@ -900,6 +911,157 @@ fn shortcut_row<S: AsRef<str>>(k: &Kit, label: &str, caps: &[S], last: bool) -> 
         .child(keycap::keycaps(k, caps))
 }
 
+fn recently_deleted(s: &AppState, k: &Kit) -> El {
+    let busy = s.library.recovery_write.is_some();
+    let mut page = col().key("settings-recently-deleted").w_full().gap(18.0);
+    if s.library.recently_deleted.is_empty() {
+        return page.child(recently_deleted_empty(k));
+    }
+    let last = s.library.recently_deleted.len().saturating_sub(1);
+    let rows = s
+        .library
+        .recently_deleted
+        .iter()
+        .enumerate()
+        .map(|(index, row)| recently_deleted_row(s, k, row, index == last))
+        .collect();
+    page = page.child(card_rows(k, rows)).child(
+        row()
+            .w_full()
+            .justify_between()
+            .center_y()
+            .gap(space::S3)
+            .child(
+                text("Emptying Recently Deleted cannot be undone.")
+                    .font(type_::meta(k))
+                    .color(k.c.text_muted),
+            )
+            .child(
+                Button::new("Empty Recently Deleted…")
+                    .variant(ButtonVariant::Danger)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut AppState| {
+                        s.overlays.open(OverlayKey::ConfirmEmptyRecentlyDeleted);
+                    })
+                    .disabled(busy)
+                    .build(k)
+                    .key("recently-deleted-empty"),
+            ),
+    );
+    page
+}
+
+fn recently_deleted_row(s: &AppState, k: &Kit, song: &SongSummary, last: bool) -> El {
+    let id = song.id;
+    let name = song.name.clone();
+    let meta = deleted_meta(s.library.now, song.archived_at.as_deref());
+    row()
+        .key(format!("recently-deleted-{id}"))
+        .role("group")
+        .label(format!("Deleted song {name}"))
+        .w_full()
+        .py(14.0)
+        .gap(space::S3)
+        .center_y()
+        .border_sides(
+            [0.0, 0.0, if last { 0.0 } else { 0.5 }, 0.0],
+            k.c.border_base,
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(
+                    text(song.name.clone())
+                        .font(type_::row_title(k))
+                        .color(k.c.text_base)
+                        .truncate(),
+                )
+                .child(text(meta).font(type_::meta(k)).color(k.c.text_muted)),
+        )
+        .child(
+            Button::new("Restore")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .help(format!("Restore “{name}”"))
+                .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
+                    crate::ui::library::restore_deleted(s, tx, id);
+                })
+                .disabled(s.library.recovery_write.is_some())
+                .build(k)
+                .key(format!("recently-deleted-restore-{id}")),
+        )
+}
+
+fn deleted_meta(now: OffsetDateTime, archived_at: Option<&str>) -> String {
+    let Some(at) = archived_at.and_then(parse_timestamp) else {
+        return "Deleted".to_owned();
+    };
+    let age = (now - at).whole_days().clamp(0, ARCHIVE_TTL_DAYS);
+    let left = (ARCHIVE_TTL_DAYS - age).max(0);
+    let when = match age {
+        0 => "today".to_owned(),
+        1 => "yesterday".to_owned(),
+        days => format!("{days} days ago"),
+    };
+    match left {
+        0 => format!("Deleted {when} · permanently deleted today"),
+        1 => format!("Deleted {when} · 1 day left"),
+        days => format!("Deleted {when} · {days} days left"),
+    }
+}
+
+fn recently_deleted_empty(k: &Kit) -> El {
+    col()
+        .key("recently-deleted-empty")
+        .w_full()
+        .items_center()
+        .py(56.0)
+        .gap(space::S2)
+        .child(
+            icon(&chrome::icons::TRASH, 28.0)
+                .color(k.c.icon_faint)
+                .a11y_hidden(),
+        )
+        .child(
+            text("No deleted songs")
+                .font(type_::title(k))
+                .color(k.c.text_base),
+        )
+        .child(
+            text("Songs you delete will appear here.")
+                .font(type_::label(k))
+                .color(k.c.text_muted)
+                .align(Align::Center),
+        )
+}
+
+/// `--scene settings-recently-deleted`: two rows with their remaining retention window.
+pub fn scene_recently_deleted(s: &mut AppState) {
+    let now = OffsetDateTime::now_utc();
+    let mut first = crate::domain::fixtures::small_song();
+    first.name = "Half Light".to_owned();
+    first.artist = Some("The Lantern Choir".to_owned());
+    let mut second = crate::domain::fixtures::empty_song();
+    second.name = "Long Way Down".to_owned();
+    second.artist = Some("Ada".to_owned());
+    let mut first = SongSummary::from_song(&first);
+    first.archived_at = Some(format_timestamp(now - Duration::days(2)));
+    let mut second = SongSummary::from_song(&second);
+    second.archived_at = Some(format_timestamp(now - Duration::days(27)));
+    s.library.recently_deleted = vec![first, second];
+    s.library.now = now;
+    let _ = open(s, &mut rune::Tx::default());
+    s.settings_tab = SettingsTab::RecentlyDeleted;
+}
+
+/// `--scene settings-recently-deleted-empty`: the page with no deleted songs.
+pub fn scene_recently_deleted_empty(s: &mut AppState) {
+    let _ = open(s, &mut rune::Tx::default());
+    s.settings_tab = SettingsTab::RecentlyDeleted;
+}
+
 fn about(k: &Kit) -> El {
     col()
         .key("settings-about")
@@ -1236,8 +1398,85 @@ mod tests {
         assert_ne!(
             rt.presented_focus_key(),
             Some("settings-tab-lyrics"),
-            "the radiogroup is one Tab stop, not five"
+            "the radiogroup is one Tab stop, not one per page"
         );
+    }
+
+    #[test]
+    fn recently_deleted_rows_restore_to_the_library() {
+        let root = crate::testsupport::TempRoot::new("settings-restore-deleted");
+        let store = crate::store::Store::with_root(root.path());
+        let mut song = crate::domain::fixtures::empty_song();
+        song.name = "Half Light".to_owned();
+        song.archived_at = Some(crate::domain::format_timestamp(OffsetDateTime::now_utc()));
+        store.create(&song).expect("seed deleted song");
+
+        let mut s = AppState::default();
+        s.doc.store = Some(store.clone());
+        s.library.recently_deleted = vec![SongSummary::from_song(&song)];
+        s.library.now = OffsetDateTime::now_utc();
+        let mut rt = runtime(s);
+        rt.update(crate::actions::open_settings);
+        rt.frame(0.0);
+        rt.click("settings-tab-recently-deleted");
+        rt.frame(0.0);
+
+        let row = format!("recently-deleted-{}", song.id);
+        let restore = format!("recently-deleted-restore-{}", song.id);
+        assert!(rt.find(&row).is_some(), "the deleted row is listed");
+        rt.click(&restore);
+        rt.frame(0.0);
+
+        assert!(rt.state.library.recently_deleted.is_empty());
+        assert_eq!(rt.state.library.songs.len(), 1, "the row returns");
+        assert!(store.load(song.id).expect("restored").archived_at.is_none());
+        assert!(
+            rt.find("recently-deleted-empty").is_some(),
+            "the page shows its empty state"
+        );
+    }
+
+    #[test]
+    fn emptying_recently_deleted_needs_confirmation_and_clears_the_rows() {
+        let root = crate::testsupport::TempRoot::new("settings-empty-deleted");
+        let store = crate::store::Store::with_root(root.path());
+        let mut first = crate::domain::fixtures::empty_song();
+        first.name = "First".to_owned();
+        first.archived_at = Some(crate::domain::format_timestamp(OffsetDateTime::now_utc()));
+        let mut second = crate::domain::fixtures::small_song();
+        second.name = "Second".to_owned();
+        second.archived_at = Some(crate::domain::format_timestamp(OffsetDateTime::now_utc()));
+        store.create(&first).expect("seed first");
+        store.create(&second).expect("seed second");
+
+        let mut s = AppState::default();
+        s.doc.store = Some(store.clone());
+        s.library.recently_deleted = vec![
+            SongSummary::from_song(&first),
+            SongSummary::from_song(&second),
+        ];
+        s.library.now = OffsetDateTime::now_utc();
+        let mut rt = runtime(s);
+        rt.update(crate::actions::open_settings);
+        rt.frame(0.0);
+        rt.click("settings-tab-recently-deleted");
+        rt.frame(0.0);
+
+        rt.click("recently-deleted-empty");
+        rt.frame(0.0);
+        assert!(rt.find("confirm-empty-recently-deleted-dialog").is_some());
+        assert_eq!(
+            rt.state.library.recently_deleted.len(),
+            2,
+            "opening the confirm deletes nothing"
+        );
+
+        rt.click("confirm-empty-recently-deleted-accept");
+        rt.frame(0.0);
+        assert!(rt.state.library.recently_deleted.is_empty());
+        assert!(!store.song_dir(first.id).exists());
+        assert!(!store.song_dir(second.id).exists());
+        assert!(rt.find("recently-deleted-empty").is_some());
     }
 
     #[test]

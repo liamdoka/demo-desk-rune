@@ -1,4 +1,5 @@
-//! Launch housekeeping: `.part` leftovers, crash temp files, orphan folders and archive expiry.
+//! Launch housekeeping: `.part` leftovers, crash temp files, orphan folders and Recently Deleted
+//! expiry.
 //!
 //! Housekeeping records failures and continues scanning. Missing take files are counted while
 //! their rows stay in the song document.
@@ -24,7 +25,7 @@ pub struct SweepReport {
     pub temp_files_deleted: usize,
     /// Folders without `song.json` moved into `Songs/_orphaned/`.
     pub orphans_quarantined: usize,
-    /// Archived songs older than 30 days moved to the Trash (or deleted).
+    /// Recently Deleted songs older than 30 days moved to the Trash (or deleted).
     pub archived_expired: usize,
     /// Takes whose audio file is gone. Counted, never rewritten.
     pub missing_takes: usize,
@@ -32,7 +33,7 @@ pub struct SweepReport {
     pub problems: Vec<String>,
 }
 
-/// Sweep the songs root at `now` (injected, so archive expiry is testable).
+/// Sweep the songs root at `now` (injected, so Recently Deleted expiry is testable).
 pub fn sweep(root: &Path, now: OffsetDateTime) -> SweepReport {
     let mut report = SweepReport::default();
 
@@ -114,7 +115,8 @@ pub fn sweep(root: &Path, now: OffsetDateTime) -> SweepReport {
     report
 }
 
-/// True when the song is archived and `now` is more than [`paths::ARCHIVE_TTL_DAYS`] later.
+/// True when the song is in Recently Deleted and `now` is more than
+/// [`paths::ARCHIVE_TTL_DAYS`] later.
 ///
 /// An unparseable `archived_at` keeps the folder: never destroy data on a date we cannot read.
 pub fn is_expired(song: &Song, now: OffsetDateTime) -> bool {

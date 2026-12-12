@@ -412,6 +412,42 @@ fn archive_sets_the_timestamp_without_touching_audio() {
 }
 
 #[test]
+fn restore_clears_the_deleted_stamp_without_touching_audio() {
+    let temp = TempRoot::new("store-restore");
+    let store = store_for(&temp);
+    let song = sample_song(uid(22), "Restore me", at(1_700_000_000));
+    ok(store.create(&song));
+    write_file(&store.take_path(song.id, "Takes/Take_1.m4a"), b"audio");
+    ok(store.archive(song.id, format_timestamp(at(1_800_000_000))));
+
+    let restored = ok(store.restore(song.id));
+
+    assert_eq!(restored.archived_at, None);
+    assert_eq!(ok(store.load(song.id)).archived_at, None);
+    assert!(store.take_path(song.id, "Takes/Take_1.m4a").is_file());
+}
+
+#[test]
+fn empty_recently_deleted_trashes_only_deleted_songs() {
+    let temp = TempRoot::new("store-empty-recently-deleted");
+    let store = store_for(&temp);
+    let active = sample_song(uid(23), "Keep me", at(1_700_000_000));
+    let deleted = sample_song(uid(24), "Delete me", at(1_700_000_000));
+    ok(store.create(&active));
+    ok(store.create(&deleted));
+    write_file(&store.take_path(deleted.id, "Takes/Take_1.m4a"), b"audio");
+    ok(store.archive(deleted.id, format_timestamp(at(1_800_000_000))));
+
+    let report = ok(store.empty_recently_deleted());
+
+    assert_eq!(report.deleted, vec![deleted.id]);
+    assert!(report.problems.is_empty(), "{report:?}");
+    assert!(!store.song_dir(deleted.id).exists());
+    assert!(store.song_dir(active.id).is_dir());
+    assert!(ok(store.load(active.id)).archived_at.is_none());
+}
+
+#[test]
 fn prepare_part_makes_the_folder_and_clears_a_stale_recording() {
     let temp = TempRoot::new("store-part");
     let store = store_for(&temp);

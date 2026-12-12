@@ -41,7 +41,7 @@ impl SongSummary {
         }
     }
 
-    /// Archived songs stay in the projection; the sidebar hides them behind its footer.
+    /// Soft-deleted songs stay in the projection; Settings lists them under Recently Deleted.
     pub fn is_archived(&self) -> bool {
         self.archived_at.is_some()
     }

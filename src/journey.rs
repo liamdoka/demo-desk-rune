@@ -1,11 +1,11 @@
 //! The scripted end-to-end journey, run headlessly by `cargo test`.
 //!
 //! One temp root, one app: create a song → type lyrics → add a section → add a chord → record two
-//! seconds from the fake microphone → trim → save a version → rename → export `.txt` → archive.
+//! seconds from the fake microphone → trim → save a version → rename → export `.txt` → delete.
 //! Every write goes to the temp root; the real container is never touched.
 //!
 //! `tests/scripts/journey.json` is the same flow expressed for Rune's `--script` runner (through
-//! the keyed UI); it stops at the export because an archive button's key carries the new song's
+//! the keyed UI); it stops at the export because a delete button's key carries the new song's
 //! UUID, which a static script cannot know.
 
 #[cfg(test)]
@@ -274,7 +274,7 @@ mod tests {
     }
 
     #[test]
-    fn create_record_review_save_export_archive() {
+    fn create_record_review_save_export_delete() {
         let root = TempRoot::new("journey");
         let songs = root.path().join("Songs");
         let store = Store::with_root(songs.clone());
@@ -481,8 +481,8 @@ mod tests {
             "the file is exactly the plain-text projection"
         );
 
-        // 8. Archive the song through the row's overflow menu: the row leaves the library, stays
-        // on disk with `archived_at`.
+        // 8. Delete the song through the row's overflow menu: the row leaves the library and
+        // waits in Recently Deleted on disk with `archived_at`.
         rt.click(&format!("song-{id}-menu"));
         rt.frame(0.0);
         assert!(
@@ -494,19 +494,23 @@ mod tests {
         assert!(rt.find("confirm-archive-dialog").is_some());
         rt.click("confirm-archive-accept");
         rt.frame(0.0);
-        assert!(rt.state.library.songs.is_empty(), "the row was archived");
-        assert_eq!(rt.state.library.archived, 1);
+        assert_eq!(rt.state.library.songs.len(), 0, "the row was deleted");
+        assert_eq!(
+            rt.state.library.recently_deleted.len(),
+            1,
+            "the row waits in Recently Deleted"
+        );
         assert_eq!(rt.state.selection, Selection::None);
         let archived = store
             .load(id)
-            .unwrap_or_else(|error| panic!("the archived document is still readable: {error}"));
+            .unwrap_or_else(|error| panic!("the deleted document is still readable: {error}"));
         assert!(
             archived.archived_at.is_some(),
-            "archive stamps the document"
+            "delete stamps `archived_at`"
         );
         assert!(
             store.song_file(id).is_file(),
-            "archive never deletes the file"
+            "delete never removes the file"
         );
     }
 }

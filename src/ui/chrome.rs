@@ -292,6 +292,12 @@ pub mod icons {
         view: 16.0,
         body: r#"<circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M8 7.4v3.3M8 5.3h.01" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/>"#,
     };
+    /// A bin, for Recently Deleted and the take row's destructive action.
+    pub static TRASH: Icon = Icon {
+        name: "demo-desk-trash",
+        view: 16.0,
+        body: r#"<path d="M2.8 4.2H13.2M6.2 4.2V2.6H9.8V4.2M4 4.2L4.7 13.4H11.3L12 4.2M6.5 6.4V11.4M9.5 6.4V11.4" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+    };
 }
 
 /// One **physical** pixel in layout points at the window's `scale`.

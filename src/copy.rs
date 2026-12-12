@@ -53,7 +53,7 @@ pub const ANNOUNCE_SETTINGS_OPEN_BLOCKED: &str =
     "Finish or cancel the take before opening Settings.";
 pub const ANNOUNCE_TAKE_SAVED: &str = "Take saved";
 pub const ANNOUNCE_SAVE_FAILED: &str = "Could not save the song";
-pub const ARCHIVING_SONG: &str = "Archiving song…";
+pub const DELETING_SONG: &str = "Deleting song…";
 pub const ANNOUNCE_LIBRARY_EMPTY: &str = "No songs yet. Start a draft and it will appear here.";
 pub const CAPTURE_ENCODE_FAILED: &str = "Could not encode the recording";
 pub const CAPTURE_OVERFLOW: &str = "Audio writer could not keep up";

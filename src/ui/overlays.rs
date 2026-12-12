@@ -22,6 +22,7 @@ pub enum OverlayKey {
     ConfirmArchive,
     ConfirmDeleteSection,
     ConfirmDeleteTake,
+    ConfirmEmptyRecentlyDeleted,
     /// Recording over an unsaved review trim draft asks first (#51).
     ConfirmRecordOverDraft,
 }
@@ -35,6 +36,7 @@ impl OverlayKey {
             Self::ConfirmArchive => "confirm-archive",
             Self::ConfirmDeleteSection => "confirm-delete-section",
             Self::ConfirmDeleteTake => "confirm-delete-take",
+            Self::ConfirmEmptyRecentlyDeleted => "confirm-empty-recently-deleted",
             Self::ConfirmRecordOverDraft => "confirm-record-over-draft",
         }
     }
@@ -46,6 +48,7 @@ impl OverlayKey {
             Self::SongDetails => "toolbar-details",
             Self::SectionEditor => "library-add-section",
             Self::ConfirmArchive | Self::ConfirmDeleteSection => "sidebar",
+            Self::ConfirmEmptyRecentlyDeleted => "settings-rail",
             Self::ConfirmDeleteTake | Self::ConfirmRecordOverDraft => "console",
         }
     }
@@ -55,9 +58,10 @@ impl OverlayKey {
         match self {
             Self::SongDetails => "Song details",
             Self::SectionEditor => "Section",
-            Self::ConfirmArchive => "Archive song?",
+            Self::ConfirmArchive => "Delete song?",
             Self::ConfirmDeleteSection => "Delete section?",
             Self::ConfirmDeleteTake => "Delete take?",
+            Self::ConfirmEmptyRecentlyDeleted => "Empty Recently Deleted?",
             Self::ConfirmRecordOverDraft => "Start a new take?",
         }
     }
@@ -69,6 +73,7 @@ impl OverlayKey {
             Self::ConfirmArchive
                 | Self::ConfirmDeleteSection
                 | Self::ConfirmDeleteTake
+                | Self::ConfirmEmptyRecentlyDeleted
                 | Self::ConfirmRecordOverDraft
         )
     }
@@ -90,18 +95,25 @@ impl OverlayKey {
     /// The confirm's primary button label.
     fn accept_label(self) -> &'static str {
         match self {
-            Self::ConfirmDeleteSection | Self::ConfirmDeleteTake => "Delete",
+            Self::ConfirmArchive | Self::ConfirmDeleteSection | Self::ConfirmDeleteTake => "Delete",
+            Self::ConfirmEmptyRecentlyDeleted => "Delete All",
             Self::ConfirmRecordOverDraft => "Record",
-            _ => "Archive",
+            _ => "Continue",
         }
     }
 
     /// The confirm's body line.
     fn message(self) -> &'static str {
         match self {
+            Self::ConfirmArchive => {
+                "It moves to Recently Deleted for 30 days. You can restore it from Settings."
+            }
             Self::ConfirmDeleteSection => "Its lyrics and chords are deleted with it.",
             Self::ConfirmDeleteTake => {
                 "The audio moves to the Trash only after this song is saved."
+            }
+            Self::ConfirmEmptyRecentlyDeleted => {
+                "Permanently delete every song in Recently Deleted? This cannot be undone."
             }
             Self::ConfirmRecordOverDraft => "Your unsaved trim changes will be discarded.",
             _ => "It leaves the library but stays on disk.",
@@ -248,7 +260,7 @@ impl Overlays {
     }
 
     /// Pushes `key` as a confirm dialog: Cancel and Escape dismiss it, and the primary button runs
-    /// [`accept`]. A press outside does not answer it (an accident must not archive a song).
+    /// [`accept`]. A press outside does not answer it (an accident must not delete a song).
     pub fn confirm(&self, k: &Kit, layer: &mut Vec<El>, key: OverlayKey) {
         let body = col().key(format!("{}-body", key.key())).gap(6.0).child(
             text(key.message())
@@ -352,8 +364,8 @@ pub fn scene_export_saved(s: &mut AppState) {
 pub fn layer(s: &AppState, k: &Kit) -> Vec<El> {
     let mut layer = Vec::new();
     if s.library.archive_write.is_some() {
-        // Keep the draft visible but stop interaction until its archived snapshot is committed.
-        Dialog::new("archive-progress", crate::copy::ARCHIVING_SONG)
+        // Keep the draft visible but stop interaction until its deleted snapshot is committed.
+        Dialog::new("archive-progress", crate::copy::DELETING_SONG)
             .open(true)
             .fit()
             .width(360.0)
@@ -441,6 +453,9 @@ pub fn accept(s: &mut AppState, tx: &mut Tx, key: OverlayKey) {
         }
         OverlayKey::ConfirmDeleteTake => {
             crate::ui::console::confirm_delete_take(s, tx);
+        }
+        OverlayKey::ConfirmEmptyRecentlyDeleted => {
+            crate::ui::library::empty_recently_deleted(s, tx);
         }
         OverlayKey::ConfirmRecordOverDraft => {
             crate::ui::console::confirm_record_over_draft(s, tx);

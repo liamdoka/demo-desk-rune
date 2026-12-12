@@ -8,8 +8,8 @@
 #
 # The headless journey drives the recorder with a fake microphone.
 #
-# Archive is the one step a static script cannot press: its key carries the new song's UUID.
-# `src/journey.rs` runs the same journey (plus rename and archive) as a normal `cargo test`.
+# Delete is the one step a static script cannot press: its key carries the new song's UUID.
+# `src/journey.rs` runs the same journey (plus rename and delete) as a normal `cargo test`.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
