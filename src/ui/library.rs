@@ -499,7 +499,7 @@ fn select_song(s: &mut AppState, tx: &mut Tx, id: SongId) -> bool {
     true
 }
 
-fn capture_blocks_navigation(s: &AppState) -> bool {
+pub(super) fn capture_blocks_navigation(s: &AppState) -> bool {
     let capture = &s.console.capture;
     capture.is_busy() || matches!(capture, crate::ui::console::Capture::Starting { .. })
 }

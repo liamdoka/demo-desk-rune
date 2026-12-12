@@ -9,7 +9,10 @@ create new takes that share the original audio file, and menu shortcuts can be r
 ## Import a screenshot
 
 Choose **File → Import Screenshot…** (⇧⌘I) or use the **More** menu. Pick a single-column
-chord sheet with chords above the lyrics. Recognition runs locally on your Mac. Compare the
+chord sheet with chords above the lyrics. A resizable window opens over the workspace, so
+you can keep editing while recognition runs on your Mac. The bar shows a percentage when
+Apple Vision reports progress and animates without a percentage otherwise. Use ⇧⌘I again
+to bring the window forward. Closing it discards the draft. Compare the
 original with the preview, zoom in as needed, and check the proposed chord positions.
 
 Use **Edit Sheet** to correct the transcription. Write `{Verse}` on a separate line and put

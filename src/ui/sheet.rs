@@ -268,11 +268,14 @@ fn land_load(
     edit_attempt: u64,
     outcome: Result<Song, StoreError>,
 ) -> bool {
+    // Navigation can supersede a load while the separate import window is saving.
+    // Still publish a successful creation without replacing the newer selection.
+    let handled = crate::ui::import::finish_create(s, tx, id, &outcome);
     if s.doc.load_attempt != attempt || s.doc.pending_song != Some(id) {
-        return false;
+        return handled;
     }
     s.doc.pending_song = None;
-    if crate::ui::import::finish_create(s, tx, id, &outcome) {
+    if handled {
         return true;
     }
     match outcome {

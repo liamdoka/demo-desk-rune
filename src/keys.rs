@@ -49,7 +49,10 @@ pub const BARE_KEYS: &[BareKey] = &[
 ///
 /// Undo a chord when no field has focus. Redo is owned by the text editor.
 pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    !s.import.active() && is_undo(ev) && !tx.text_focused() && crate::ui::chords::undo(s, tx)
+    !crate::ui::import::owns_input(s, tx)
+        && is_undo(ev)
+        && !tx.text_focused()
+        && crate::ui::chords::undo(s, tx)
 }
 
 fn is_undo(ev: &KeyEvent) -> bool {
@@ -58,7 +61,7 @@ fn is_undo(ev: &KeyEvent) -> bool {
 
 /// `App::on_key_capture`: sheet chord undo and bare keys, before anything with focus sees them.
 pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.import.active() {
+    if crate::ui::import::owns_input(s, tx) {
         return crate::ui::import::on_key(s, ev, tx);
     }
     if s.library.archive_write.is_some() {

@@ -19,7 +19,13 @@ pub struct Scan {
     pub inferred: Vec<usize>,
 }
 
-pub fn scan(path: &Path) -> Result<Scan, String> {
+pub enum Update {
+    Image(Pixels),
+    Progress(f32),
+    Formatting,
+}
+
+pub fn scan(path: &Path, report: impl Fn(Update) -> bool + Sync) -> Result<Scan, String> {
     const LIMIT: u64 = 32 * 1024 * 1024;
     let mut bytes = Vec::new();
     std::fs::File::open(path)
@@ -28,12 +34,15 @@ pub fn scan(path: &Path) -> Result<Scan, String> {
     if bytes.len() as u64 > LIMIT {
         return Err("Choose a screenshot smaller than 32 MB.".into());
     }
-    let (image, words) = native::read(&bytes, true)?;
+    let (image, words) = native::read(&bytes, Some(&report))?;
+    if !report(Update::Formatting) {
+        return Err("Import cancelled".into());
+    }
     normalize(image, words)
 }
 
 pub fn scene_image() -> Pixels {
-    native::read(include_bytes!("fixture.png"), false)
+    native::read(include_bytes!("fixture.png"), None)
         .map(|(image, _)| image)
         .unwrap_or_default()
 }

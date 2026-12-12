@@ -3,15 +3,33 @@
 
 // Both the preview and recognition see the same upright, bounded image. The caller
 // owns the input; the callback copies the output before the autorelease pool drains.
-typedef void (*Receiver)(void *, const void *, size_t, const void *, size_t, size_t);
+typedef bool (*Receiver)(void *, const void *, size_t, size_t);
+typedef bool (*Progress)(void *, double);
+typedef void (*Finish)(void *, const void *, size_t);
 
-static NSArray *words(CGImageRef image, NSError **error) {
+static NSArray *words(CGImageRef image, NSError **error, void *context, Progress progress) {
     VNRecognizeTextRequest *request = [VNRecognizeTextRequest new];
     request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
     request.usesLanguageCorrection = NO;
     request.recognitionLanguages = @[@"en-US"];
     VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
-    if (![handler performRequests:@[request] error:error]) return nil;
+    // Vision may call on a different queue. Drain in-flight callbacks and fence
+    // late ones before returning the borrowed Rust context to the caller.
+    NSObject *gate = [NSObject new];
+    __block BOOL active = YES;
+    request.progressHandler = ^(VNRequest *current, double fraction, NSError *failure) {
+        BOOL cancel = NO;
+        @synchronized (gate) {
+            if (active && !failure) {
+                cancel = !progress(context, ((VNRecognizeTextRequest *)current).indeterminate
+                                             ? 0 : fraction);
+            }
+        }
+        if (cancel) [current cancel];
+    };
+    BOOL ok = [handler performRequests:@[request] error:error];
+    @synchronized (gate) { active = NO; }
+    if (!ok) return nil;
     NSMutableArray *result = [NSMutableArray array];
     NSCharacterSet *space = NSCharacterSet.whitespaceAndNewlineCharacterSet;
     for (VNRecognizedTextObservation *hit in request.results) {
@@ -32,7 +50,8 @@ static NSArray *words(CGImageRef image, NSError **error) {
     return result;
 }
 
-void dd_recognize(const void *bytes, size_t length, bool recognize, void *context, Receiver receive) {
+void dd_recognize(const void *bytes, size_t length, bool recognize, void *context,
+                  Receiver preview, Progress progress, Finish finish) {
     @autoreleasepool {
         NSData *data = [NSData dataWithBytesNoCopy:(void *)bytes length:length freeWhenDone:NO];
         CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
@@ -56,11 +75,12 @@ void dd_recognize(const void *bytes, size_t length, bool recognize, void *contex
             CGContextFillRect(canvas, rect);
             CGContextDrawImage(canvas, rect, image);
             NSError *error = nil;
-            NSArray *tokens = recognize ? words(image, &error) : @[];
+            BOOL proceed = preview(context, CGBitmapContextGetData(canvas), w, h);
+            NSArray *tokens = recognize && proceed ? words(image, &error, context, progress) : @[];
             NSDictionary *result = tokens ? @{@"words":tokens}
                 : @{@"error":error.localizedDescription ?: @"Text recognition failed."};
             NSData *json = [NSJSONSerialization dataWithJSONObject:result options:0 error:nil];
-            if (json) receive(context, json.bytes, json.length, CGBitmapContextGetData(canvas), w, h);
+            if (json) finish(context, json.bytes, json.length);
             CGContextRelease(canvas);
         }
         CGImageRelease(image);
