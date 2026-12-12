@@ -17,6 +17,8 @@ pub mod metrics {
     pub const CONSOLE_MAX_W: f32 = 460.0;
     pub const WINDOW_MIN: (f32, f32) = (1140.0, 640.0);
     pub const HAIRLINE: f32 = 1.0;
+    /// The shell error banner stays a centred card rather than stretching with the window.
+    pub const ERROR_BANNER_MAX_W: f32 = 560.0;
 
     // Console.
     pub const CONSOLE_PAD: f32 = 18.0;
