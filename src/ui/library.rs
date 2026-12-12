@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use rune::{Cx, El, Icon, Key, PointerPress, TextEdit, Tx, col, el, row, text};
+use rune::{Cx, El, Icon, Key, PointerPress, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::shell::{Sidebar, SidebarRow};
 use rune_kit::{
     Button, ButtonVariant, Callout, ControlSize, IconButton, IconButtonVariant, Kit, Menu,
@@ -42,6 +42,8 @@ const SECTION_MENU: &str = "library-section-context";
 
 /// Points between rows in the sidebar list (rows carry their own 44/40 pt height).
 const ROW_GAP: f32 = 2.0;
+/// The tallest the bottom-aligned section outline grows before it scrolls.
+const SECTIONS_MAX_H: f32 = 320.0;
 /// The tracked section header row's height.
 const HEADER_H: f32 = 22.0;
 /// The "+ Add section" row's height.
@@ -232,10 +234,22 @@ impl Library {
         }
 
         // The outline is the loaded document's, and only while it is the selected song's.
+        // It lives in the sidebar footer, so the section list stays bottom-aligned instead of
+        // floating directly under a short song list.
         let doc = s.doc.song.as_ref().filter(|song| Some(song.id) == selected);
         if let Some(song) = doc {
             let sections = song.sections();
-            sidebar = sidebar
+            let mut outline = col()
+                .key("library-sections")
+                .role("list")
+                .label(copy::SECTIONS_HEADER)
+                .focus_group()
+                .focus_follows()
+                .w_full()
+                .gap(ROW_GAP)
+                // A long outline scrolls instead of crowding the songs out of the sidebar.
+                .max_h(SECTIONS_MAX_H)
+                .scroll(ScrollSpec::default())
                 .child(chrome::hairline(k, scale).key("library-songs-rule"))
                 .child(list_header(
                     k,
@@ -245,9 +259,9 @@ impl Library {
                     sections.len(),
                 ));
             for section in &sections {
-                sidebar = sidebar.child(section_row(s, k, song.id, section));
+                outline = outline.child(section_row(s, k, song.id, section));
             }
-            sidebar = sidebar.child(add_section(k));
+            sidebar = sidebar.footer(outline.child(add_section(k)));
         }
 
         sidebar.build(k)
@@ -1260,6 +1274,31 @@ mod tests {
         assert!(
             selected.is_some_and(|el| el.item_selected),
             "the selected song row is announced as selected"
+        );
+    }
+
+    #[test]
+    fn sections_outline_is_pinned_to_the_sidebar_bottom() {
+        let mut s = AppState::default();
+        scene_library(&mut s);
+        let rt = runtime(s);
+
+        let ([_, sidebar_y, _, sidebar_h], _) =
+            rt.presented("sidebar").expect("the sidebar is mounted");
+        let ([_, header_y, _, _], _) = rt
+            .presented("library-sections-header")
+            .expect("the sections header is mounted");
+        let ([_, add_y, _, add_h], _) = rt
+            .presented("library-add-section")
+            .expect("Add section is mounted");
+
+        assert!(
+            header_y > sidebar_y + sidebar_h / 2.0,
+            "the outline sits in the lower half of the sidebar"
+        );
+        assert!(
+            sidebar_y + sidebar_h - (add_y + add_h) <= 8.5,
+            "the outline ends at the sidebar's bottom padding"
         );
     }
 
