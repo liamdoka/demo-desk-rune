@@ -64,8 +64,8 @@ scripts/journey.sh out
 Builds with `--no-default-features` to use the headless recorder,
 creates a song, types lyrics, adds a section and a chord, records two seconds from the fake
 microphone, trims, saves a version and exports `out/journey-lyrics.txt`, then checks its content.
-`cargo test` runs the same journey (`src/journey.rs`) plus rename and archive, where a static script
-cannot press the UUID-keyed archive button.
+`cargo test` runs the same journey (`src/journey.rs`) plus rename and delete, where a static script
+cannot press the UUID-keyed delete button.
 
 ## Performance checks
 

@@ -10,7 +10,7 @@ use time::OffsetDateTime;
 
 use crate::app::{AppState, Selection};
 use crate::copy;
-use crate::domain::{SectionId, SongId};
+use crate::domain::{SectionId, SongId, parse_timestamp};
 use crate::store::{ScanReport, Store, StoreError};
 use crate::ui::sheet;
 
@@ -129,12 +129,15 @@ fn land(s: &mut AppState, tx: &mut Tx, generation: u64, outcome: LaunchOutcome) 
     s.library.launch = outcome.health;
 
     if let Some(report) = outcome.scan {
-        s.library.archived = report.songs.iter().filter(|row| row.is_archived()).count();
-        s.library.songs = report
-            .songs
-            .into_iter()
-            .filter(|row| row.archived_at.is_none())
-            .collect();
+        let (mut deleted, active): (Vec<_>, Vec<_>) =
+            report.songs.into_iter().partition(|row| row.is_archived());
+        deleted.sort_by(|left, right| {
+            deleted_key(right)
+                .cmp(&deleted_key(left))
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        s.library.recently_deleted = deleted;
+        s.library.songs = active;
         s.library.now = OffsetDateTime::now_utc();
         // Relaunch restores the song (and section) selected at quit.
         if s.selection == Selection::None
@@ -158,6 +161,15 @@ fn land(s: &mut AppState, tx: &mut Tx, generation: u64, outcome: LaunchOutcome) 
         tx.announce(copy::ANNOUNCE_LIBRARY_EMPTY, rune::LiveRegion::Polite);
     }
     true
+}
+
+/// Recently Deleted reads newest deletion first; an unparseable stamp sorts last, stably by id.
+fn deleted_key(row: &crate::store::SongSummary) -> i128 {
+    row.archived_at
+        .as_deref()
+        .and_then(parse_timestamp)
+        .map(|at| at.unix_timestamp_nanos())
+        .unwrap_or(i128::MIN)
 }
 
 /// A user-facing summary of every launch problem, or `None` when the launch was clean.

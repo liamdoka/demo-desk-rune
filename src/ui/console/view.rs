@@ -43,11 +43,7 @@ static MIC: Icon = Icon {
     body: r#"<rect x="5.8" y="1.8" width="4.4" height="8" rx="2.2" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/>"#,
 };
 
-pub(super) static TRASH: Icon = Icon {
-    name: "console-trash",
-    view: 16.0,
-    body: r#"<path d="M2.8 4.2H13.2M6.2 4.2V2.6H9.8V4.2M4 4.2L4.7 13.4H11.3L12 4.2M6.5 6.4V11.4M9.5 6.4V11.4" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
-};
+pub(super) use crate::ui::chrome::icons::TRASH;
 
 mod input;
 mod metronome;

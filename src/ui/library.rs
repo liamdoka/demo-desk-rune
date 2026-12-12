@@ -28,12 +28,12 @@ use crate::ui::{save, sheet};
 #[path = "library/archive.rs"]
 mod archive;
 use archive::{ArchiveWrite, archive_song};
+pub use archive::{empty_recently_deleted, restore_deleted};
 
 mod launch;
 
 const SEARCH_PLACEHOLDER: &str = "Search songs";
-const ARCHIVED: &str = "Archived";
-const ARCHIVE_SONG: &str = "Archive song";
+const DELETE_SONG: &str = "Delete song…";
 
 /// The two row context menus the sidebar owns. Their keys identify the menu in the tree; the
 /// trigger and item keys are built from them.
@@ -46,8 +46,6 @@ const ROW_GAP: f32 = 2.0;
 const HEADER_H: f32 = 22.0;
 /// The "+ Add section" row's height.
 const ADD_SECTION_H: f32 = 30.0;
-/// The "Archived N" footer line's height.
-const FOOTER_H: f32 = 20.0;
 
 /// A plus glyph for the two "new" affordances (Rune's kit ships chrome glyphs, not this one).
 static PLUS: Icon = Icon {
@@ -108,20 +106,29 @@ pub struct LaunchHealth {
     pub error: Option<String>,
 }
 
+/// A restore or empty Recently Deleted action running through the document queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryWrite {
+    Restore(SongId),
+    Empty,
+}
+
 /// What the sidebar renders from.
 ///
-/// `songs` holds the **active** rows only, newest first (the store scan's order); `archived`
-/// counts the hidden ones for the footer.
+/// `songs` holds the **active** rows only, newest first (the store scan's order);
+/// `recently_deleted` holds the soft-deleted rows for Settings.
 pub struct Library {
     pub songs: Vec<SongSummary>,
-    pub archived: usize,
+    pub recently_deleted: Vec<SongSummary>,
     pub search: TextEdit,
     /// The live inline-rename field; `SidebarRow::renaming` edits it in place.
     pub rename: TextEdit,
     /// The song whose name is being edited, if any.
     pub renaming: Option<SongId>,
-    /// The song a confirm dialog will archive when accepted.
+    /// The song a confirm dialog will move to Recently Deleted when accepted.
     pub pending_archive: Option<SongId>,
+    /// A restore or empty action in Recently Deleted, so buttons cannot double-fire.
+    pub recovery_write: Option<RecoveryWrite>,
     pub(crate) archive_write: Option<ArchiveWrite>,
     /// The song or section row whose context menu is open.
     pub menu: Option<RowMenu>,
@@ -141,11 +148,12 @@ impl Default for Library {
     fn default() -> Self {
         Self {
             songs: Vec::new(),
-            archived: 0,
+            recently_deleted: Vec::new(),
             search: TextEdit::default(),
             rename: TextEdit::default(),
             renaming: None,
             pending_archive: None,
+            recovery_write: None,
             archive_write: None,
             menu: None,
             now: OffsetDateTime::now_utc(),
@@ -242,9 +250,6 @@ impl Library {
             sidebar = sidebar.child(add_section(k));
         }
 
-        if self.archived > 0 {
-            sidebar = sidebar.footer(archived_footer(k, self.archived));
-        }
         sidebar.build(k)
     }
 
@@ -270,7 +275,7 @@ pub fn layer(s: &AppState, k: &Kit) -> Vec<El> {
     let Some(menu) = s.library.menu else {
         return Vec::new();
     };
-    // The row can leave the projection while the menu is open (archive, a scan landing). A stale
+    // The row can leave the projection while the menu is open (delete, a scan landing). A stale
     // target renders nothing rather than a menu acting on a row that is gone.
     let valid = match menu.target {
         RowTarget::Song(id) => s.library.songs.iter().any(|row| row.id == id),
@@ -303,7 +308,7 @@ pub fn layer(s: &AppState, k: &Kit) -> Vec<El> {
                         }),
                 )
                 .item(
-                    MenuItem::new(ARCHIVE_SONG)
+                    MenuItem::new(DELETE_SONG)
                         .key("song-context-archive")
                         .danger(true)
                         .on_select(move |s: &mut AppState| {
@@ -464,7 +469,7 @@ pub fn cancel_rename(s: &mut AppState, _tx: &mut Tx) {
     s.library.rename.focused = false;
 }
 
-/// Records the row to archive and raises the shared confirmation dialog.
+/// Records the row to delete and raises the shared confirmation dialog.
 pub fn request_archive(s: &mut AppState, id: SongId) {
     if s.library.archive_write.is_some() || !s.library.songs.iter().any(|row| row.id == id) {
         return;
@@ -863,21 +868,6 @@ fn add_section(k: &Kit) -> El {
         .h(ADD_SECTION_H)
 }
 
-fn archived_footer(k: &Kit, count: usize) -> El {
-    row()
-        .key("library-archived")
-        .w_full()
-        .h(FOOTER_H)
-        .px(space::S1)
-        .center_y()
-        .child(
-            text(format!("{ARCHIVED} {count}"))
-                .key("library-archived-count")
-                .font(theme::type_::meta(k))
-                .color(k.c.text_faint),
-        )
-}
-
 fn no_results(k: &Kit, query: &str) -> El {
     text(format!("No songs match “{}”", query.trim()))
         .key("library-no-results")
@@ -903,18 +893,11 @@ pub fn scene_library(s: &mut AppState) {
     let doc = crate::domain::fixtures::small_song();
     s.library = Library {
         songs: fixture_songs(),
-        archived: 0,
         now: scene_now(),
         ..Library::default()
     };
     s.selection = Selection::Song(doc.id);
     s.doc.open(doc);
-}
-
-/// `--scene library-archived`: the same six with two archived (footer only).
-pub fn scene_library_archived(s: &mut AppState) {
-    scene_library(s);
-    s.library.archived = 2;
 }
 
 /// `--scene library-launch-error`: a failed launch with its sidebar callout and Retry action.
@@ -1176,7 +1159,7 @@ mod tests {
     }
 
     #[test]
-    fn archive_removes_from_list_and_updates_footer() {
+    fn archive_removes_from_list_and_keeps_it_in_recently_deleted() {
         let kept = summary(2, "Night Drive", "2026-12-02T00:00:00Z", 3);
         let mut s = state_with(vec![
             summary(1, "Half Light", "2026-12-01T00:00:00Z", 4),
@@ -1196,19 +1179,20 @@ mod tests {
         archive_pending(&mut s, &mut Tx::default());
 
         assert_eq!(s.library.songs.len(), 1, "the row leaves the list");
-        assert_eq!(s.library.archived, 1, "the footer counts it");
+        assert_eq!(
+            s.library.recently_deleted.len(),
+            1,
+            "the row waits in Recently Deleted"
+        );
         assert_eq!(s.selection, Selection::None);
 
         let rt = runtime(s);
         assert!(rt.find(&row_key(archived)).is_none());
         assert!(rt.find(&row_key(kept.id)).is_some());
-        assert!(rt.find("library-archived").is_some());
-        let count = rt
-            .elements()
-            .into_iter()
-            .find(|el| el.key.as_deref() == Some("library-archived-count"))
-            .and_then(|el| el.text);
-        assert_eq!(count.as_deref(), Some("Archived 1"));
+        assert!(
+            rt.find("library-archived").is_none(),
+            "the sidebar has no deleted-count footer"
+        );
     }
 
     #[test]
@@ -1280,16 +1264,15 @@ mod tests {
     }
 
     #[test]
-    fn archived_scene_shows_the_footer_and_empty_scene_the_chrome() {
+    fn recently_deleted_songs_never_show_in_the_sidebar() {
         let mut s = AppState::default();
-        scene_library_archived(&mut s);
+        scene_library(&mut s);
+        s.library.recently_deleted = vec![summary(99, "Deleted", "2026-12-01T00:00:00Z", 1)];
         let rt = runtime(s);
-        let footer = rt
-            .elements()
-            .into_iter()
-            .find(|el| el.key.as_deref() == Some("library-archived-count"))
-            .and_then(|el| el.text);
-        assert_eq!(footer.as_deref(), Some("Archived 2"));
+        assert!(
+            rt.find("library-archived").is_none(),
+            "the sidebar has no deleted section or count"
+        );
 
         let mut s = AppState::default();
         scene_empty(&mut s);
@@ -1328,10 +1311,10 @@ mod tests {
 
     /// The end-to-end right-click: a secondary click on a song row selects it and mounts the
     /// song menu in the root overlay layer with both items.
-    /// The row's overflow button is "more", not "archive": it raises the same menu as a
+    /// The row's overflow button is "more", not "delete": it raises the same menu as a
     /// secondary press and stages nothing until an item is chosen.
     #[test]
-    fn the_row_overflow_button_opens_the_song_menu_instead_of_archiving() {
+    fn the_row_overflow_button_opens_the_song_menu_instead_of_deleting() {
         let mut s = AppState::default();
         scene_library(&mut s);
         let target = s.library.songs[0].id;
@@ -1362,7 +1345,7 @@ mod tests {
         );
         assert!(
             rt.state.library.pending_archive.is_none(),
-            "opening the menu stages no archive"
+            "opening the menu stages no delete"
         );
         assert!(
             !rt.state.overlays.is_open(OverlayKey::ConfirmArchive),
@@ -1413,7 +1396,7 @@ mod tests {
         }
         assert!(
             rt.state.library.songs.iter().any(|row| row.id == target),
-            "the menu never archives on open"
+            "the menu never deletes on open"
         );
     }
 
@@ -1453,9 +1436,9 @@ mod tests {
         }
     }
 
-    /// The menu truants: Rename focuses the row's inline field, Archive goes through the confirm.
+    /// The menu truants: Rename focuses the row's inline field, Delete goes through the confirm.
     #[test]
-    fn song_menu_items_rename_and_archive_through_their_flows() {
+    fn song_menu_items_rename_and_delete_through_their_flows() {
         let mut s = AppState::default();
         scene_library(&mut s);
         let target = s.library.songs[0].id;
@@ -1487,7 +1470,7 @@ mod tests {
         assert_eq!(rt.state.library.pending_archive, Some(target));
         assert!(
             rt.state.overlays.is_open(OverlayKey::ConfirmArchive),
-            "Archive raises the shared confirm, not an immediate delete"
+            "Delete raises the shared confirm, not an immediate delete"
         );
     }
 

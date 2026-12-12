@@ -39,7 +39,6 @@ const SCENES: &[Scene] = &[
     ("import-formatting", ui::import::scene_formatting),
     ("import-error", ui::import::scene_error),
     ("library", ui::library::scene_library),
-    ("library-archived", ui::library::scene_library_archived),
     ("confirm-archive", ui::overlays::scene_confirm_archive),
     (
         "library-launch-error",
@@ -123,6 +122,14 @@ const SCENES: &[Scene] = &[
         s.settings_tab = crate::app::SettingsTab::Shortcuts;
         s.shortcuts.recorder_mut("file.save").begin();
     }),
+    (
+        "settings-recently-deleted",
+        ui::settings::scene_recently_deleted,
+    ),
+    (
+        "settings-recently-deleted-empty",
+        ui::settings::scene_recently_deleted_empty,
+    ),
     ("settings-about", |s| {
         let _ = crate::ui::settings::open(s, &mut rune::Tx::default());
         s.settings_tab = crate::app::SettingsTab::About;

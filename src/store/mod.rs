@@ -30,6 +30,13 @@ pub use scan::{ScanProblem, ScanReport, SongSummary};
 pub use sweep::SweepReport;
 pub use write::{ExportWrite, write_export};
 
+/// What emptying Recently Deleted removed, and what it could not.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PurgeReport {
+    pub deleted: Vec<SongId>,
+    pub problems: Vec<String>,
+}
+
 /// Everything that can go wrong talking to the store, with the path that caused it.
 #[derive(Debug)]
 pub enum StoreError {
@@ -292,6 +299,31 @@ impl Store {
         self.save(&song)
     }
 
+    /// Restore a song from Recently Deleted by clearing its deletion stamp.
+    pub fn restore(&self, id: SongId) -> Result<SongSummary, StoreError> {
+        let mut song = self.load(id)?;
+        if song.archived_at.take().is_some() {
+            self.save(&song)?;
+        }
+        Ok(SongSummary::from_song(&song))
+    }
+
+    /// Permanently remove every song in Recently Deleted, one folder at a time.
+    ///
+    /// A failure leaves that song in place and the rest still go, so the caller can keep the
+    /// failed rows visible instead of losing track of them.
+    pub fn empty_recently_deleted(&self) -> Result<PurgeReport, StoreError> {
+        let scan = self.scan_report()?;
+        let mut report = PurgeReport::default();
+        for song in scan.songs.iter().filter(|song| song.is_archived()) {
+            match write::trash(&self.song_dir(song.id)) {
+                Ok(()) => report.deleted.push(song.id),
+                Err(error) => report.problems.push(format!("{}: {error}", song.name)),
+            }
+        }
+        Ok(report)
+    }
+
     /// Trash a take's audio file **only** when no remaining take in `song` references it.
     ///
     /// Call this after removing the version row from the projection: versions share one file, so
@@ -349,7 +381,8 @@ impl Store {
 
     // --- housekeeping -----------------------------------------------------
 
-    /// Launch sweep: `.part` files, crashed temp files, orphan folders, 30-day archive expiry.
+    /// Launch sweep: `.part` files, crashed temp files, orphan folders, 30-day Recently Deleted
+    /// expiry.
     /// Blocking and best-effort; see [`SweepReport`].
     pub fn sweep(&self) -> SweepReport {
         self.sweep_at(OffsetDateTime::now_utc())

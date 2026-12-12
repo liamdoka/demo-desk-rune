@@ -49,16 +49,18 @@ pub enum SettingsTab {
     Lyrics,
     Recording,
     Shortcuts,
+    RecentlyDeleted,
     About,
 }
 
 impl SettingsTab {
     #[cfg(test)]
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Appearance,
         Self::Lyrics,
         Self::Recording,
         Self::Shortcuts,
+        Self::RecentlyDeleted,
         Self::About,
     ];
 
@@ -75,6 +77,7 @@ impl SettingsTab {
             SettingsTab::Lyrics => "Lyrics",
             SettingsTab::Recording => "Recording",
             SettingsTab::Shortcuts => "Shortcuts",
+            SettingsTab::RecentlyDeleted => "Recently Deleted",
             SettingsTab::About => "About",
         }
     }
@@ -86,6 +89,7 @@ impl SettingsTab {
             SettingsTab::Lyrics => "lyrics",
             SettingsTab::Recording => "recording",
             SettingsTab::Shortcuts => "shortcuts",
+            SettingsTab::RecentlyDeleted => "recently-deleted",
             SettingsTab::About => "about",
         }
     }

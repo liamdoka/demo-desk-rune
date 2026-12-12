@@ -497,7 +497,7 @@ mod tests {
     }
 
     /// Settings' rail and theme picker are groups of radios with one checked selection each,
-    /// not five unrelated buttons. This is the tree VoiceOver reads (issue #49).
+    /// not unrelated buttons. This is the tree VoiceOver reads (issue #49).
     #[test]
     fn settings_rail_and_theme_grid_announce_their_selection() {
         use crate::app::SettingsTab;
@@ -516,7 +516,7 @@ mod tests {
 
         let tree = rt.accessibility_json();
         let rail = node(&tree, "settings-rail").expect("the rail is in the tree");
-        assert_eq!(rail["role"], "radio-group", "the five pages are one group");
+        assert_eq!(rail["role"], "radio-group", "the pages are one group");
         assert_eq!(name(rail), "Settings pages");
 
         let selected = node(&tree, "settings-tab-appearance").expect("the selected page");
