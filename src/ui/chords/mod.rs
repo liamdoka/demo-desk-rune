@@ -6,6 +6,7 @@
 
 mod editor;
 mod lane;
+pub(super) use lane::content_width;
 #[cfg(test)]
 mod tests;
 
@@ -678,8 +679,15 @@ pub fn set_near(s: &mut AppState, caret: usize, name: &str) -> Option<usize> {
     let target = if lane::is_placement_free(s, line, rel as u32, name, -1) {
         Some(rel)
     } else {
-        lane::nearest_free(s, line, &lyrics, rel, name, -1)
-            .map(|abs| abs.saturating_sub(slot.lyrics_start))
+        lane::nearest_free(
+            s,
+            &lyrics,
+            lane::VisualRow::whole(line, &lyrics),
+            rel,
+            name,
+            -1,
+        )
+        .map(|abs| abs.saturating_sub(slot.lyrics_start))
     }?;
     set_chord(s, line, target as u32, name).then_some(line)
 }
@@ -932,7 +940,7 @@ fn anchor_edit(s: &AppState, line: usize, index: Option<usize>, at: u32, tx: &mu
             }),
         None => 0.0,
     };
-    let x = lane::chip_x(lyrics, rel, lane::lyric_style(s)) + fan;
+    let style = lane::lyric_style(s);
     let expected_index = index.unwrap_or(NEW_CHIP);
     let abs = slot.lyrics_start + rel;
     let y_in_lane = (metrics::LANE_OFFSET - metrics::CHIP_H) * 0.5;
@@ -946,6 +954,14 @@ fn anchor_edit(s: &AppState, line: usize, index: Option<usize>, at: u32, tx: &mu
         if edit.line != line || edit.at != at || edit.index != expected_index {
             return;
         }
+        let start = rect.start.max(slot.lyrics_start);
+        let x = s
+            .doc
+            .edit
+            .text
+            .get(start..abs)
+            .map_or(0.0, |prefix| lane::chip_x(prefix, prefix.len(), style))
+            + fan;
         edit.anchor = Some([
             rect.rect[0] + x,
             rect.rect[1] - metrics::LANE_OFFSET + y_in_lane - 3.0,

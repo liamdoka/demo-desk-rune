@@ -588,6 +588,11 @@ fn prefs_round_trip_the_last_selection_and_display_choices() {
         ok(prefs.set_chord_text_size(0.9));
         ok(prefs.set_focus_mode(true));
         ok(prefs.set_mono_lyrics(false));
+        assert!(
+            prefs.wrap_lyrics(),
+            "word wrap is the default for existing preferences"
+        );
+        ok(prefs.set_wrap_lyrics(false));
         ok(prefs.set_click_enabled(true));
         ok(prefs.set_record_countdown(true));
         ok(prefs.set_appearance("dark"));
@@ -599,6 +604,7 @@ fn prefs_round_trip_the_last_selection_and_display_choices() {
     let prefs = Prefs::at(&path);
     assert_eq!(prefs.lyric_edit_policy(), policy);
     assert!(!prefs.mono_lyrics(), "mono lyrics round-trips");
+    assert!(!prefs.wrap_lyrics(), "horizontal scrolling round-trips");
     assert!(prefs.click_enabled(), "click round-trips");
     assert!(prefs.record_countdown(), "countdown round-trips");
     assert_eq!(
