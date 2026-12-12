@@ -1,6 +1,7 @@
 //! Application state shared by the workspace, Settings and audio controls.
 
 use crate::audio::AudioState;
+use crate::shortcuts::Shortcuts;
 use crate::ui::chords::ChordUi;
 use crate::ui::console::Console;
 use crate::ui::details::DetailsUi;
@@ -148,6 +149,8 @@ pub struct AppState {
     /// The chord-chip text scale (0.8–1.3 from Settings #84); chips only, never the lyrics.
     pub chord_scale: f32,
     pub lyric_edit_policy: crate::domain::LyricEditPolicy,
+    /// User overrides of the menu shortcuts and their Settings recorders.
+    pub shortcuts: Shortcuts,
     pub error: Option<AppError>,
 }
 
@@ -174,6 +177,7 @@ impl Default for AppState {
             text_scale: 1.0,
             chord_scale: 1.0,
             lyric_edit_policy: crate::domain::LyricEditPolicy::default(),
+            shortcuts: Shortcuts::default(),
             error: None,
         }
     }

@@ -599,6 +599,10 @@ fn prefs_round_trip_the_last_selection_and_display_choices() {
         ok(prefs.set_theme("tokyonight"));
         ok(prefs.set_sidebar_width(268.0));
         ok(prefs.set_console_width(404.0));
+        ok(prefs.set_shortcuts(&std::collections::BTreeMap::from([(
+            "file.save".to_owned(),
+            "shift+mod+s".to_owned(),
+        )])));
     }
 
     let prefs = Prefs::at(&path);
@@ -620,8 +624,18 @@ fn prefs_round_trip_the_last_selection_and_display_choices() {
     assert!(prefs.focus_mode());
     assert_eq!(prefs.sidebar_width(), Some(268.0));
     assert_eq!(prefs.console_width(), Some(404.0));
+    assert_eq!(
+        prefs.shortcuts().get("file.save").map(String::as_str),
+        Some("shift+mod+s"),
+        "shortcut overrides round-trip"
+    );
 
     let mut prefs = Prefs::at(&path);
+    ok(prefs.set_shortcuts(&std::collections::BTreeMap::new()));
+    assert!(
+        Prefs::at(&path).shortcuts().is_empty(),
+        "clearing the map removes the pref key"
+    );
     ok(prefs.set_last_song(None));
     assert_eq!(Prefs::at(&path).last_song(), None);
     assert!(Prefs::memory().last_song().is_none());

@@ -14,6 +14,7 @@ mod write;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -383,6 +384,7 @@ const KEY_APPEARANCE: &str = "appearance";
 const KEY_THEME: &str = "theme";
 const KEY_SIDEBAR_WIDTH: &str = "sidebar_width";
 const KEY_CONSOLE_WIDTH: &str = "console_width";
+const KEY_SHORTCUTS: &str = "shortcuts";
 
 /// The app's small settings, via [`rune::prefs::Prefs`].
 ///
@@ -579,6 +581,23 @@ impl Prefs {
 
     pub fn set_console_width(&mut self, width: f32) -> Result<(), StoreError> {
         self.set(KEY_CONSOLE_WIDTH, &width)
+    }
+
+    /// Menu-command shortcut overrides, keyed by command id. `"none"` means unbound; an
+    /// absent command uses its shipped shortcut.
+    pub fn shortcuts(&self) -> BTreeMap<String, String> {
+        self.inner.get(KEY_SHORTCUTS).unwrap_or_default()
+    }
+
+    pub fn set_shortcuts(
+        &mut self,
+        shortcuts: &BTreeMap<String, String>,
+    ) -> Result<(), StoreError> {
+        if shortcuts.is_empty() {
+            self.inner.remove(KEY_SHORTCUTS).map_err(settings_error)
+        } else {
+            self.set(KEY_SHORTCUTS, shortcuts)
+        }
     }
 
     fn set<T: Serialize + ?Sized>(&mut self, key: &str, value: &T) -> Result<(), StoreError> {

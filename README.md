@@ -2,7 +2,7 @@
 
 Demo Desk is a native macOS app for writing songs and recording rough takes. The workspace brings
 together a song library, a continuous lyric and chord sheet, and a capture console. Trim edits
-create new takes that share the original audio file.
+create new takes that share the original audio file, and menu shortcuts can be rebound in Settings.
 
 ![Demo Desk workspace](docs/artifacts/app.png)
 
