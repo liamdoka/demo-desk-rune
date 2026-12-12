@@ -16,6 +16,7 @@ tooling = ["rune/tooling"]
 native-file-dialog = ["rune/native-file-dialog"]
 
 [dependencies]
+unicode-segmentation = "1"
 rune = { git = "https://github.com/anomalyco/rune", rev = "bb17370ef225a824520c0a49044f45fda749a068", features = ["audio-decode", "tooling", "native-file-dialog"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "bb17370ef225a824520c0a49044f45fda749a068", default-features = false }
 serde = { version = "1", features = ["derive"] }
@@ -40,6 +41,9 @@ sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "bb17370ef225a
 parley_engine = { git = "https://github.com/anomalyco/rune", rev = "bb17370ef225a824520c0a49044f45fda749a068" }
 wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "bb17370ef225a824520c0a49044f45fda749a068" }
 naga = { git = "https://github.com/anomalyco/rune", rev = "bb17370ef225a824520c0a49044f45fda749a068" }
+
+[build-dependencies]
+cc = "1"
 
 [profile.dev]
 debug = "line-tables-only"

@@ -6,6 +6,18 @@ create new takes that share the original audio file, and menu shortcuts can be r
 
 ![Demo Desk workspace](docs/artifacts/app.png)
 
+## Import a screenshot
+
+Choose **File → Import Screenshot…** (⇧⌘I) or use the **More** menu. Pick a single-column
+chord sheet with chords above the lyrics. Recognition runs locally on your Mac. Compare the
+original with the preview, zoom in as needed, and check the proposed chord positions.
+
+Use **Edit Sheet** to correct the transcription. Write `{Verse}` on a separate line and put
+chords before the syllables they belong to, e.g. `[G]Hall [D/F#]light`. A line like
+`[G][C][D/F#][G]` keeps an instrumental passage. Use **Preview** to check the result.
+**Create Song** saves a new editable song; **Cancel** discards the draft. The original screenshot
+isn’t stored in the library.
+
 ## Run locally
 
 Requires macOS 14 or newer and the Xcode command-line tools.

@@ -387,6 +387,14 @@ fn more_menu(s: &AppState, k: &Kit) -> Vec<El> {
         .open(true)
         .on_close(|s: &mut AppState| s.overlays.more = false)
         .item(
+            rune_kit::MenuItem::new("Import Screenshot…")
+                .key("more-import")
+                .on_select_tx(|s: &mut AppState, tx: &mut rune::Tx| {
+                    s.overlays.more = false;
+                    crate::ui::import::choose(s, tx);
+                }),
+        )
+        .item(
             rune_kit::MenuItem::new("Export Lyrics…")
                 .key("more-export")
                 .shortcut("⌘E")

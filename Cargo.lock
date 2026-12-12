@@ -753,6 +753,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 name = "demo-desk"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-audio-toolbox",
@@ -765,6 +766,7 @@ dependencies = [
  "serde_json",
  "time",
  "trash",
+ "unicode-segmentation",
  "uuid",
 ]
 

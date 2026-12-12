@@ -48,6 +48,13 @@ pub const COMMANDS: &[Command] = &[
         action: crate::actions::new_song,
     },
     Command {
+        id: "file.import-screenshot",
+        title: "Import Screenshot…",
+        menu: Some("File"),
+        shortcut: "shift+cmd+i",
+        action: crate::ui::import::choose,
+    },
+    Command {
         id: "file.save",
         title: "Save",
         menu: Some("File"),
@@ -133,9 +140,14 @@ pub fn command(title: &str) -> Option<&'static Command> {
 fn native_item(command: &Command, shortcut: Option<Shortcut>) -> MenuItem<AppState> {
     // `keys_first` is what lets a focused shortcut recorder capture a Cmd chord before AppKit
     // hands it to the menu; an unconsumed press still reaches the item as its fallback.
-    let mut item = MenuItem::new(command.title, command.action)
-        .id(command.id)
-        .keys_first();
+    let action = command.action;
+    let mut item = MenuItem::with_action(command.title, move |s: &mut AppState, tx: &mut Tx| {
+        if !s.import.active() {
+            action(s, tx);
+        }
+    })
+    .id(command.id)
+    .keys_first();
     if let Some(menu) = command.menu {
         item = item.menu(menu);
     }
@@ -173,6 +185,12 @@ mod tests {
     /// The table, verbatim: menu, title, command id, shortcut, in menu order.
     const SHIPPED: &[(&str, &str, &str, &str)] = &[
         ("File", "New Song", "file.new-song", "cmd+n"),
+        (
+            "File",
+            "Import Screenshot…",
+            "file.import-screenshot",
+            "shift+cmd+i",
+        ),
         ("File", "Save", "file.save", "cmd+s"),
         ("App", "Settings…", "app.settings", "cmd+,"),
         ("File", "Export Lyrics…", "file.export-lyrics", "cmd+e"),
