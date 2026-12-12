@@ -5,7 +5,7 @@
 
 use std::ops::ControlFlow;
 
-use rune::{El, Tx, col, row, task, text};
+use rune::{El, Tx, WakeKey, col, row, task, text};
 use rune_kit::shell::PaneState;
 use rune_kit::{Button, ButtonVariant, Callout, ControlSize, Dialog, Kit, Popover, Toast};
 
@@ -125,11 +125,18 @@ impl OverlayKey {
 /// and the open surface is keyed `{key}-menu`.
 pub const MORE_MENU: &str = "toolbar-more";
 
+/// How long a toast stays up before it dismisses itself.
+const TOAST_TTL: f64 = 4.0;
+/// The keyed wake that expires toasts even when nothing else is animating.
+const TOAST_WAKE: WakeKey = WakeKey::new(0x544F_4153_5400);
+
 /// A toast waiting in the region.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ToastNote {
     pub id: u64,
     pub text: String,
+    /// The app-clock deadline assigned by the first poll after it was queued.
+    due: Option<f64>,
 }
 
 pub enum ExportNotice {
@@ -223,12 +230,32 @@ impl Overlays {
         self.toasts.push(ToastNote {
             id,
             text: text.into(),
+            due: None,
         });
         id
     }
 
     pub fn dismiss_toast(&mut self, id: u64) {
         self.toasts.retain(|t| t.id != id);
+    }
+
+    /// Assigns each toast its deadline on first sight and drops the expired ones.
+    fn poll_toasts(&mut self, now: f64) -> (bool, Option<f64>) {
+        let mut changed = false;
+        let mut next: Option<f64> = None;
+        for note in &mut self.toasts {
+            let due = *note.due.get_or_insert(now + TOAST_TTL);
+            if now >= due {
+                changed = true;
+            } else {
+                next = Some(next.map_or(due, |earliest| earliest.min(due)));
+            }
+        }
+        if changed {
+            self.toasts
+                .retain(|note| note.due.is_none_or(|due| now < due));
+        }
+        (changed, next)
     }
 
     /// Pushes the open popover into `layer`: anchored at `anchor`, titled by `key`, with `body`.
@@ -316,6 +343,16 @@ impl Overlays {
         });
         layer.push(chrome::toast_region(k, toasts));
     }
+}
+
+/// Expires toasts on the app clock and arms the wake for the next one.
+pub fn toast_poll(s: &mut AppState, tx: &mut Tx) -> bool {
+    let (changed, next) = s.overlays.poll_toasts(tx.clock());
+    match next {
+        Some(due) => tx.wake_at_key(TOAST_WAKE, due),
+        None => tx.cancel_wake(TOAST_WAKE),
+    }
+    changed
 }
 
 pub fn export_callout(s: &AppState, k: &Kit) -> Option<El> {
@@ -582,6 +619,25 @@ mod tests {
         o.dismiss_toast(first);
         assert_eq!(o.toasts.len(), 1);
         assert_eq!(o.toasts[0].text, "Exported");
+    }
+
+    #[test]
+    fn toasts_expire_after_their_ttl() {
+        let mut o = Overlays::default();
+        o.toast("Saved");
+
+        let (changed, next) = o.poll_toasts(10.0);
+        assert!(!changed, "queuing a deadline is not a visible change");
+        assert_eq!(next, Some(10.0 + TOAST_TTL));
+
+        let (changed, _) = o.poll_toasts(10.0 + TOAST_TTL - 0.01);
+        assert!(!changed);
+        assert_eq!(o.toasts.len(), 1);
+
+        let (changed, next) = o.poll_toasts(10.0 + TOAST_TTL);
+        assert!(changed, "the expired toast is removed");
+        assert!(o.toasts.is_empty());
+        assert_eq!(next, None);
     }
 
     #[test]

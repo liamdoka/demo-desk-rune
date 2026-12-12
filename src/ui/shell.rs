@@ -359,6 +359,21 @@ mod tests {
         }
     }
 
+    /// A song with takes and a failed player, so the shared strip is mounted without decoding
+    /// audio for tests that only need its presence or layout.
+    fn state_with_failed_transport() -> AppState {
+        let mut state = AppState::default();
+        let song = crate::domain::fixtures::small_song();
+        state.selection = Selection::Song(song.id);
+        state.doc.song = Some(song);
+        state
+            .audio
+            .playback
+            .audition(std::path::Path::new("/nonexistent-take.m4a"), (0.0, 0.0))
+            .expect_err("missing audio fails");
+        state
+    }
+
     /// Mono 16-bit WAV; `AudioClip` decodes it without a codec feature.
     fn write_wav(path: &std::path::Path, seconds: f64) -> std::io::Result<()> {
         const RATE: u32 = 8_000;
@@ -548,27 +563,21 @@ mod tests {
 
     #[test]
     fn strip_renders_a_failed_player_instead_of_silence() {
-        let mut state = AppState::default();
-        state
-            .audio
-            .playback
-            .audition(std::path::Path::new("/nonexistent-take.m4a"), (0.0, 0.0))
-            .expect_err("missing audio fails");
-        let rt = runtime(state);
+        let rt = runtime(state_with_failed_transport());
         assert!(rt.find("strip-failure").is_some());
         assert_eq!(label_of(&rt, "strip-play").as_deref(), Some(PLAY_LABEL));
     }
 
     #[test]
-    fn strip_play_without_a_take_reports_instead_of_no_op() {
-        let mut rt = runtime(AppState::default());
-        rt.click("strip-play");
-        rt.frame(0.0);
-        assert!(
-            matches!(&rt.state.error, Some(error) if error.kind == crate::app::ErrorKind::NothingToPlay),
-            "the hint replaced the silent no-op"
-        );
-        assert_eq!(rt.state.audio.playback.state(), PlaybackState::Idle);
+    fn strip_does_not_mount_without_a_take() {
+        let mut state = AppState::default();
+        let song = crate::domain::fixtures::empty_song();
+        state.selection = Selection::Song(song.id);
+        state.doc.song = Some(song);
+        let rt = runtime(state);
+        assert!(rt.find("strip").is_none(), "no transport without a take");
+        assert!(rt.find("strip-play").is_none());
+        assert!(rt.find("strip-progress").is_none());
     }
 
     /// The shell view directly, not `ui::view`: the swatch scene's process-global flag is
@@ -596,7 +605,7 @@ mod tests {
 
     #[test]
     fn strip_mounts_above_the_console_footer_inside_its_padding() {
-        let rt = runtime(AppState::default());
+        let rt = runtime(state_with_failed_transport());
         let strips: Vec<_> = rt
             .elements()
             .into_iter()
@@ -642,15 +651,16 @@ mod tests {
     fn chrome_type_scales_to_both_grid_extremes_without_leaving_the_window() {
         for scale in [0.8, 1.3] {
             for settings in [false, true] {
-                let state = AppState {
-                    text_scale: scale,
-                    screen: if settings {
-                        crate::app::Screen::Settings
-                    } else {
-                        crate::app::Screen::Workspace
-                    },
-                    ..AppState::default()
+                let mut state = if settings {
+                    AppState {
+                        text_scale: scale,
+                        screen: crate::app::Screen::Settings,
+                        ..AppState::default()
+                    }
+                } else {
+                    state_with_failed_transport()
                 };
+                state.text_scale = scale;
                 let rt = runtime(state);
                 for element in rt.elements() {
                     let [x, y, w, h] = element.visible;
@@ -793,7 +803,7 @@ mod tests {
 
     #[test]
     fn focus_mode_collapses_both_panes_and_restores_them() {
-        let mut rt = runtime(AppState::default());
+        let mut rt = runtime(state_with_failed_transport());
         assert!(rt.state.overlays.sidebar_pane.is_open());
         assert!(rt.state.overlays.console_pane.is_open());
 
@@ -855,7 +865,7 @@ mod tests {
 
     #[test]
     fn shell_mounts_every_piece_with_resizable_panes() {
-        let rt = runtime(AppState::default());
+        let rt = runtime(state_with_failed_transport());
         for key in [
             "sidebar",
             "sheet",

@@ -150,14 +150,14 @@ pub fn view(s: &AppState, k: &Kit) -> El {
 
 /// The shared strip is the supplementary player for auditions outside the pinned take. It
 /// never competes with the recording sheet, and every review carries its own transport inside
-/// the sheet, so the strip stays out of both.
+/// the sheet, so the strip stays out of both. A song with nothing playable has no transport at
+/// all; the takes list's empty state already says to record the first take.
 fn shows_strip(s: &AppState, pinned_id: Option<crate::domain::TakeId>) -> bool {
     match &s.console.capture {
         Capture::Starting { .. } | Capture::Recording { .. } | Capture::Finishing { .. } => false,
         Capture::Review(_) => false,
         _ => {
-            pinned_id.is_none()
-                || matches!(s.audio.playback.state(), PlaybackState::Failed(_))
+            (pinned_id.is_some() && matches!(s.audio.playback.state(), PlaybackState::Failed(_)))
                 || (s.audio.playback.is_active() && s.console.auditioned_take != pinned_id)
         }
     }
