@@ -2,7 +2,10 @@
 
 use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text};
 use rune_kit::headless;
-use rune_kit::{Button, ButtonVariant, ControlSize, Field, Kit, TextInput};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, Field, IconButton, IconButtonVariant, Kit, TextInput,
+    glyphs,
+};
 
 use crate::app::{AppState, Selection};
 use crate::domain::{self, SectionKind, SectionMark, Song};
@@ -17,6 +20,8 @@ pub const METERS: [&str; 5] = ["4/4", "3/4", "6/8", "12/8", "2/4"];
 
 pub const BPM_MIN: u16 = 40;
 pub const BPM_MAX: u16 = 240;
+pub const TRANSPOSE_MIN: i8 = -12;
+pub const TRANSPOSE_MAX: i8 = 12;
 
 pub const CAPO_MIN: u8 = 0;
 pub const CAPO_MAX: u8 = 12;
@@ -257,6 +262,34 @@ pub fn change_capo(s: &mut AppState, raw: &str) -> Option<u8> {
     Some(capo)
 }
 
+/// Nudge the chart transpose by `delta` semitones and save through the details debounce.
+pub fn nudge_transpose(s: &mut AppState, delta: i8, tx: &mut Tx) {
+    let Some(song) = song_mut(s) else {
+        return;
+    };
+    let next = (i16::from(song.transpose) + i16::from(delta))
+        .clamp(i16::from(TRANSPOSE_MIN), i16::from(TRANSPOSE_MAX)) as i8;
+    if song.transpose == next {
+        return;
+    }
+    song.transpose = next;
+    crate::ui::chords::realign_for_display(s);
+    mark_details_edit(s, tx);
+}
+
+/// Reset the chart to its written key.
+pub fn reset_transpose(s: &mut AppState, tx: &mut Tx) {
+    let Some(song) = song_mut(s) else {
+        return;
+    };
+    if song.transpose == 0 {
+        return;
+    }
+    song.transpose = 0;
+    crate::ui::chords::realign_for_display(s);
+    mark_details_edit(s, tx);
+}
+
 /// Pick a key (or `None` to clear it).
 pub fn set_key(s: &mut AppState, key: Option<&str>) {
     let value = key.map(str::to_owned);
@@ -264,6 +297,7 @@ pub fn set_key(s: &mut AppState, key: Option<&str>) {
     if let Some(song) = song_mut(s) {
         song.key = value;
     }
+    crate::ui::chords::realign_for_display(s);
 }
 
 /// Pick a meter (or `None` to clear it).
@@ -597,6 +631,62 @@ fn type_grid(s: &AppState, k: &Kit) -> El {
     grid
 }
 
+/// The transpose stepper: down, the value (click to reset), up.
+fn transpose_control(s: &AppState, k: &Kit) -> El {
+    let value = song(s).map_or(0, |song| song.transpose);
+    let label = if value == 0 {
+        "Original".to_owned()
+    } else {
+        format!("{value:+}")
+    };
+    row()
+        .gap(2.0)
+        .center_y()
+        .child(
+            IconButton::new(&glyphs::MINUS)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Mini)
+                .label("Transpose down")
+                .on_press(|s: &mut AppState, tx: &mut Tx| nudge_transpose(s, -1, tx))
+                .build(k)
+                .key("details-transpose-down"),
+        )
+        .child(
+            Button::new(label)
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press(reset_transpose)
+                .help("Reset to the written key")
+                .build(k)
+                .key("details-transpose-reset"),
+        )
+        .child(
+            IconButton::new(&glyphs::PLUS)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Mini)
+                .label("Transpose up")
+                .on_press(|s: &mut AppState, tx: &mut Tx| nudge_transpose(s, 1, tx))
+                .build(k)
+                .key("details-transpose-up"),
+        )
+}
+
+/// The sounding key after transpose, when a written key is set.
+fn played_key(s: &AppState, k: &Kit) -> El {
+    let value = song(s)
+        .and_then(|song| {
+            song.key.as_deref().map(|key| {
+                domain::transpose_key(key, song.transpose).unwrap_or_else(|| key.to_owned())
+            })
+        })
+        .unwrap_or_else(|| "—".to_owned());
+    let empty = value == "—";
+    text(value)
+        .key("details-played-key")
+        .font(type_::row_title(k))
+        .color(if empty { k.c.text_faint } else { k.c.text_base })
+}
+
 /// The Song Details popover body: name, the facts grid, notes, Done.
 ///
 /// `w_full`: the surface pins [`DETAILS_W`] and [`POPOVER_PAD`], so the body fills the content box
@@ -720,7 +810,7 @@ pub fn details_body(s: &AppState, k: &Kit) -> El {
             row()
                 .w_full()
                 .gap(14.0)
-                .child(fact_cell(k, "details-key", "KEY", key_grid))
+                .child(fact_cell(k, "details-key", "WRITTEN KEY", key_grid))
                 .child(fact_cell(k, "details-tempo", "TEMPO", tempo)),
         )
         .child(
@@ -729,6 +819,18 @@ pub fn details_body(s: &AppState, k: &Kit) -> El {
                 .gap(14.0)
                 .child(fact_cell(k, "details-capo-cell", "CAPO", capo))
                 .child(fact_cell(k, "details-time", "TIME", meter_grid)),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(14.0)
+                .child(fact_cell(
+                    k,
+                    "details-transpose",
+                    "TRANSPOSE",
+                    transpose_control(s, k),
+                ))
+                .child(fact_cell(k, "details-played", "PLAYS IN", played_key(s, k))),
         )
         .child(notes_editor(s, k))
         .child(
@@ -892,6 +994,14 @@ pub fn scene_details(s: &mut AppState) {
     s.doc.song = Some(crate::domain::fixtures::small_song());
     sync(s);
     s.overlays.open(OverlayKey::SongDetails);
+}
+
+/// `details-transpose`: the details surface with the chart two semitones above its written key.
+pub fn scene_details_transpose(s: &mut AppState) {
+    scene_details(s);
+    if let Some(song) = s.doc.song.as_mut() {
+        song.transpose = 2;
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1192,6 +1302,9 @@ mod tests {
             "details-capo",
             "details-key-g",
             "details-meter-4-4",
+            "details-transpose-down",
+            "details-transpose-up",
+            "details-played-key",
             "details-notes",
             "details-done",
         ] {
@@ -1210,7 +1323,7 @@ mod tests {
             .into_iter()
             .filter_map(|element| element.text)
             .collect();
-        assert!(texts.iter().any(|text| text == "KEY"));
+        assert!(texts.iter().any(|text| text == "WRITTEN KEY"));
     }
 
     #[test]
@@ -1353,6 +1466,32 @@ mod tests {
                 .as_ref()
                 .and_then(|song| song.time_signature.as_deref()),
             Some("3/4")
+        );
+    }
+
+    #[test]
+    fn transpose_stepper_edits_the_document_and_shows_the_played_key() {
+        let root = TempRoot::new("details-transpose");
+        let mut rt = runtime(state_with_song(&root));
+
+        rt.click("details-transpose-up");
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.doc.song.as_ref().map(|song| song.transpose),
+            Some(1)
+        );
+        let played = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("details-played-key"))
+            .and_then(|element| element.text);
+        assert_eq!(played.as_deref(), Some("F"), "E up one semitone is F");
+
+        rt.click("details-transpose-reset");
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.doc.song.as_ref().map(|song| song.transpose),
+            Some(0)
         );
     }
 

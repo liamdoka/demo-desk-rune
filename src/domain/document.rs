@@ -5,6 +5,7 @@
 //! exactly one owner, and the line that starts a section carries a [`SectionMark`]. The text
 //! buffer can therefore be authoritative — joining or splitting paragraphs inside a section never
 //! shifts a later section's lines, because there are no per-section line counts to rebuild.
+//! Schema v3 adds [`Song::transpose`]; chord names remain stored in the written key.
 //!
 //! Chord offsets are **UTF-8 byte** offsets into `Line::lyrics`, not UTF-16 code units.
 //! Conversions happen once, in the store migration (see [`super::chords`]).
@@ -25,7 +26,7 @@ pub type TakeId = Uuid;
 pub type Timestamp = String;
 
 /// Document schema version, written on every [`Song`]. A bump needs a converter and a fixture.
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
 
 /// Snapshot written on a take recorded for (or reassigned to) the whole song rather than one
 /// section. A `None` section anchor means "Entire song".
@@ -186,6 +187,10 @@ pub struct Song {
     /// 0..=12.
     #[serde(default)]
     pub capo: Option<u8>,
+    /// Semitones the chart is displayed above its written key. Stored chords stay in that
+    /// written key; this is applied at the view and input boundary.
+    #[serde(default)]
+    pub transpose: i8,
     /// `"4/4"`, `"3/4"`, `"6/8"`, `"12/8"`, `"2/4"`.
     #[serde(default)]
     pub time_signature: Option<String>,
@@ -216,6 +221,7 @@ impl Song {
             bpm: Some(88),
             key: None,
             capo: None,
+            transpose: 0,
             time_signature: Some("4/4".to_string()),
             notes: String::new(),
             main_take: None,

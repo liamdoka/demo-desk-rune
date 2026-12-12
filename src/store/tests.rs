@@ -268,7 +268,7 @@ fn v1_song_json_converts_to_flat_lines_on_read_without_rewriting() {
     write_file(&path, v1.as_bytes());
 
     let song = ok(store.load(id));
-    assert_eq!(song.schema, 2, "v1 converts in memory to schema 2");
+    assert_eq!(song.schema, 3, "v1 converts in memory to schema 3");
     assert_eq!(
         read_file(&path),
         v1.as_bytes(),
@@ -334,24 +334,26 @@ fn v1_song_json_converts_to_flat_lines_on_read_without_rewriting() {
     // The next save writes v2, and the conversion round-trips from there.
     ok(store.save(&song));
     let raw = String::from_utf8_lossy(&read_file(&path)).into_owned();
-    assert!(raw.contains("\"schema\":2"), "{raw}");
+    assert!(raw.contains("\"schema\":3"), "{raw}");
     assert!(raw.contains("\"lines\""), "{raw}");
     assert!(!raw.contains("\"sections\""), "{raw}");
     assert_eq!(ok(store.load(id)), song);
 }
 
 #[test]
-fn v2_document_round_trips_through_the_store() {
+fn v3_document_round_trips_through_the_store() {
     let temp = TempRoot::new("store-v2-roundtrip");
     let store = store_for(&temp);
     let mut song = sample_song(uid(91), "Current", at(1_700_000_000));
     song.artist = Some("The Lantern Choir".to_owned());
+    song.transpose = -2;
     ok(store.create(&song));
 
     let raw: serde_json::Value =
-        serde_json::from_slice(&read_file(&store.song_file(song.id))).expect("v2 json");
-    assert_eq!(raw["schema"], 2);
+        serde_json::from_slice(&read_file(&store.song_file(song.id))).expect("v3 json");
+    assert_eq!(raw["schema"], 3);
     assert_eq!(raw["artist"], "The Lantern Choir");
+    assert_eq!(raw["transpose"], -2);
     let lines = raw["lines"].as_array().expect("flat lines array");
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0]["section"]["kind"], "Verse");
@@ -366,33 +368,48 @@ fn v2_document_round_trips_through_the_store() {
 }
 
 #[test]
-fn schema_three_is_refused_and_left_untouched() {
+fn schema_three_loads_a_transpose_offset_without_rewriting() {
     let temp = TempRoot::new("store-schema-three");
     let store = store_for(&temp);
     let id = uid(93);
+    let mut song = sample_song(id, "Transposed", at(1_700_000_000));
+    song.transpose = -2;
     let path = store.song_file(id);
-    let bytes = br#"{"schema":3,"id":"00000000-0000-0000-0000-00000000005d","lines":[]}"#;
-    write_file(&path, bytes);
+    let bytes = serde_json::to_vec(&song).expect("encode schema-three document");
+    write_file(&path, &bytes);
 
-    let error = store.load(id).expect_err("schema 3 must refuse");
-    assert!(
-        matches!(
-            error,
-            StoreError::FutureSchema {
-                found: 3,
-                supported: 2,
-                ..
-            }
-        ),
-        "{error:?}"
-    );
+    let loaded = ok(store.load(id));
+    assert_eq!(loaded.schema, SCHEMA);
+    assert_eq!(loaded.transpose, -2);
     assert_eq!(
         read_file(&path),
         bytes,
-        "the future document is never rewritten"
+        "reading never rewrites the document"
     );
-    assert!(ok(store.scan_report()).songs.is_empty());
-    assert_eq!(read_file(&path), bytes);
+}
+
+#[test]
+fn schema_two_without_transpose_loads_at_zero_without_rewriting() {
+    let temp = TempRoot::new("store-schema-two");
+    let store = store_for(&temp);
+    let id = uid(94);
+    let song = sample_song(id, "Old document", at(1_700_000_000));
+    let mut value = serde_json::to_value(&song).expect("encode old document");
+    let object = value.as_object_mut().expect("song object");
+    object.insert("schema".to_owned(), serde_json::Value::from(2));
+    object.remove("transpose");
+    let bytes = serde_json::to_vec(&value).expect("encode schema-two document");
+    let path = store.song_file(id);
+    write_file(&path, &bytes);
+
+    let loaded = ok(store.load(id));
+    assert_eq!(loaded.schema, SCHEMA);
+    assert_eq!(loaded.transpose, 0);
+    assert_eq!(
+        read_file(&path),
+        bytes,
+        "reading never rewrites the document"
+    );
 }
 
 #[test]
@@ -1014,7 +1031,7 @@ fn migrate_imports_fixture_store() {
         Some(1_794_000_000)
     );
 
-    assert_eq!(song.schema, SCHEMA, "the migration writes v2 documents");
+    assert_eq!(song.schema, SCHEMA, "the migration writes v3 documents");
     assert_eq!(song.sections().len(), 1);
     let sections = song.sections();
     let section = &sections[0];
@@ -1036,12 +1053,12 @@ fn migrate_imports_fixture_store() {
     assert!(song.lines[1].section.is_none());
     let raw = String::from_utf8_lossy(&read_file(&store.song_file(song.id))).into_owned();
     assert!(
-        raw.contains("\"schema\":2"),
-        "song.json on disk is schema 2: {raw}"
+        raw.contains("\"schema\":3"),
+        "song.json on disk is schema 3: {raw}"
     );
     assert!(
         !raw.contains("\"sections\""),
-        "v2 documents have no sections container"
+        "v3 documents have no sections container"
     );
 
     assert_eq!(song.takes.len(), 2);

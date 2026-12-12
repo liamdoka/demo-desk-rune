@@ -31,14 +31,15 @@ the migration and any future re-import rely on.
 
 ## `song.json`
 
-One document per song. `schema` is `2`; every other field has a serde default, so an older or
+One document per song. `schema` is `3`; every other field has a serde default, so an older or
 hand-edited document loads even when a field is missing. Schema v1 documents (the `sections`
-container tree) convert to the flat-line shape in memory on read and are never rewritten by a read.
+container tree) and schema 2 documents (without `transpose`) convert in memory on read and are
+never rewritten by a read.
 A file whose `id` does not match its folder name is reported as corrupt and left untouched.
 
 ```json
 {
-  "schema": 2,
+  "schema": 3,
   "id": "00000000-0000-0000-0000-0000000000a0",
   "name": "Half Light",
   "created_at": "2026-11-30T12:16:07Z",
@@ -46,6 +47,7 @@ A file whose `id` does not match its folder name is reported as corrupt and left
   "bpm": 88,
   "key": "E",
   "capo": 3,
+  "transpose": 0,
   "time_signature": "4/4",
   "notes": "Capo 3. Let the last line hang.",
   "main_take": "00000000-0000-0000-0000-0000000000b2",
@@ -95,12 +97,16 @@ A file whose `id` does not match its folder name is reported as corrupt and left
 | `created_at` | RFC 3339 UTC, used for "Created 2 days ago" and ordering. |
 | `archived_at` | `null` for active songs. A non-null stamp means the song is in **Recently Deleted**; it stays on disk for 30 days after this timestamp, then the launch sweep trashes it. |
 | `bpm` | `40..=240` when present. |
-| `key`, `capo`, `time_signature` | Song details; `capo` is `0..=12`, meter is one of the shipped values. |
+| `key`, `capo`, `transpose`, `time_signature` | Song details; `capo` is `0..=12`, `transpose` is the display offset in semitones (`-12..=12`), and meter is one of the shipped values. Stored chords remain in the written key. |
 | `notes` | Free text. Notes are never part of the lyric flow and export once at the end. |
 | `main_take` | A take id, or `null`. The derived main-take rule falls back to the earliest take. |
-| `lines[]` | Flat lyric paragraphs in document order (schema v2). At least one line, and the first line always carries a section mark (`Verse 1` is synthesized when a document has none). Empty strings are **real lines**; an empty section is a marked empty line. Schema v1 documents (`sections[]` containers) convert to this shape in memory on read and are never rewritten by a read. |
+| `lines[]` | Flat lyric paragraphs in document order (schema v2 and later). At least one line, and the first line always carries a section mark (`Verse 1` is synthesized when a document has none). Empty strings are **real lines**; an empty section is a marked empty line. Schema v1 documents (`sections[]` containers) convert to this shape in memory on read and are never rewritten by a read. |
 | `lines[].section` | Optional section mark, present on exactly the line that starts a section: `{id, kind, title}`. `kind` is `Intro`, `Verse`, `Pre-Chorus` (aliases accepted), `Chorus`, `Bridge`, `Outro`, `Custom`. A section runs from its marked line to the line before the next mark. |
 | `lines[].chords[]` | Chord anchors. `at` is a **UTF-8 byte offset** into `lines[].lyrics`, clamped to the line. Chords at one offset keep their order. Additional occurrences with the same offset and symbol carry `"repeated": true` so they survive save/reopen. Legacy unmarked duplicates (`at` plus case-insensitive `name`) are normalized away. |
+
+Chord names are stored in the song's written key. `transpose` is a display/input offset: the UI
+renders names shifted by it and converts typed chord names back before saving. Transposing does not
+rewrite the stored chord names.
 | `takes[]` | Recording versions. `section` is nullable: a `null` section means the take covers the **entire song** (`section_snapshot` is `"Entire song"`). Deleting a section also drops the anchor to `null` but keeps the old `section_snapshot`, so the display name survives. |
 | `takes[].name` | Optional custom display name. Absent or blank means the derived name: the row title is `Take N`, and menus/accessibility say `"<section_snapshot> (take N)"`. Normalized on write: trimmed, internal whitespace collapsed, control characters removed, at most 80 characters. Renaming never rewrites `section_snapshot` or the audio file. |
 | `takes[].number` | Song-wide order, `max + 1`; gaps are never reused. |

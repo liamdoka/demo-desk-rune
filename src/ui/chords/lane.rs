@@ -7,6 +7,7 @@ use rune::text::{RichLayoutOptions, measure, measure_lines_with};
 use rune::{Color, Cx, El, TextHighlight, TextStyle, col, el, row, text};
 
 use crate::app::AppState;
+use crate::domain::ChordDisplay;
 use crate::theme::{self, metrics};
 
 use super::DragState;
@@ -276,6 +277,17 @@ pub(in crate::ui) fn painted_rects(
     style: TextStyle,
     chord_style: TextStyle,
 ) -> Vec<(f32, f32)> {
+    painted_rects_with(lyrics, chords, style, chord_style, ChordDisplay::identity())
+}
+
+/// [`painted_rects`] with the song's displayed chord spellings.
+fn painted_rects_with(
+    lyrics: &str,
+    chords: &[crate::domain::Chord],
+    style: TextStyle,
+    chord_style: TextStyle,
+    display: ChordDisplay,
+) -> Vec<(f32, f32)> {
     let mut rects = Vec::with_capacity(chords.len());
     // One fan cursor per offset group, so interleaved (unnormalized) input still fans by
     // offset rather than restarting at the anchor.
@@ -285,7 +297,8 @@ pub(in crate::ui) fn painted_rects(
         let cursor = cursors
             .entry(bound)
             .or_insert_with(|| chip_x(lyrics, bound, style));
-        let (left, right) = rect(*cursor, &chord.name, chord_style);
+        let name = display.name(&chord.name);
+        let (left, right) = rect(*cursor, &name, chord_style);
         rects.push((left, right));
         *cursor = right + CLUSTER_GAP;
     }
@@ -294,11 +307,12 @@ pub(in crate::ui) fn painted_rects(
 
 /// How far right of its anchor the chord at `index` paints, from the widths of the earlier
 /// chords sharing its offset. Zero for a single chord (and for a cluster's first pill).
-pub(super) fn cluster_offset(
+pub(super) fn cluster_offset_with(
     lyrics: &str,
     chords: &[crate::domain::Chord],
     index: usize,
     chord_style: TextStyle,
+    display: ChordDisplay,
 ) -> f32 {
     let Some(target) = chords.get(index) else {
         return 0.0;
@@ -307,7 +321,8 @@ pub(super) fn cluster_offset(
     let mut offset = 0.0;
     for chord in &chords[..index] {
         if bounded_rel(lyrics, chord.at as usize) == bound {
-            offset += chip_width(&chord.name, chord_style) + CLUSTER_GAP;
+            let name = display.name(&chord.name);
+            offset += chip_width(&name, chord_style) + CLUSTER_GAP;
         }
     }
     offset
@@ -317,11 +332,12 @@ pub(super) fn cluster_offset(
 /// character (or append slot) that clears the previous pill by the collision pad.
 /// If none fits, join the preceding fan: this keeps the pills separate and in order
 /// even when the remaining lyrics are too short to fit another anchor.
-pub(super) fn resolve_collisions(
+pub(super) fn resolve_collisions_with(
     lyrics: &str,
     chords: &mut [crate::domain::Chord],
     style: TextStyle,
     chord_style: TextStyle,
+    display: ChordDisplay,
 ) {
     if chords.len() < 2 {
         return;
@@ -347,7 +363,8 @@ pub(super) fn resolve_collisions(
             }
         }
         chord.at = anchor as u32;
-        right = rect(left, &chord.name, chord_style).1;
+        let name = display.name(&chord.name);
+        right = rect(left, &name, chord_style).1;
         previous_source = Some(source);
     }
     crate::domain::mark_repeated(chords);
@@ -361,9 +378,15 @@ pub(in crate::ui) fn content_width(s: &AppState) -> f32 {
     };
     let style = lyric_style(s);
     let cstyle = chord_style(s);
+    let display = s
+        .doc
+        .song
+        .as_ref()
+        .map(ChordDisplay::for_song)
+        .unwrap_or_else(ChordDisplay::identity);
     song.lines
         .iter()
-        .flat_map(|line| painted_rects(&line.lyrics, &line.chords, style, cstyle))
+        .flat_map(|line| painted_rects_with(&line.lyrics, &line.chords, style, cstyle, display))
         .map(|(_, right)| right)
         .fold(0.0, f32::max)
 }
@@ -408,6 +431,12 @@ pub(super) fn is_placement_free(
     }
     let style = lyric_style(s);
     let chord = chord_style(s);
+    let display = s
+        .doc
+        .song
+        .as_ref()
+        .map(ChordDisplay::for_song)
+        .unwrap_or_else(ChordDisplay::identity);
     let Some(target) = s
         .doc
         .song
@@ -461,7 +490,7 @@ pub(super) fn is_placement_free(
             .unwrap_or(hypo.len());
         hypo.insert(candidate, crate::domain::Chord::new(at, name));
     }
-    let rects = painted_rects(lyrics, &hypo, style, chord);
+    let rects = painted_rects_with(lyrics, &hypo, style, chord, display);
     // The candidate group's painted extent: for a rename inside a cluster, a wider name also
     // pushes the following pills right, so the whole repacked group is what must stay clear.
     let (mut group_left, mut group_right) = rects[candidate];
@@ -697,6 +726,12 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
         )
         .map(move |visual| (slot, visual))
     });
+    let display = s
+        .doc
+        .song
+        .as_ref()
+        .map(ChordDisplay::for_song)
+        .unwrap_or_else(ChordDisplay::identity);
     for (slot, visual) in rows {
         let Some(song) = s.doc.song.as_ref() else {
             continue;
@@ -739,9 +774,10 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
             // to the single-chord geometry, each next pill clears its predecessor by the gap.
             // Every cluster member's highlight covers the same glyph, so their layout x agrees
             // and the fan offset alone separates them into hit-testable pills.
-            let x = anchor_x + cluster_offset(lyrics, &line.chords, index, cstyle);
+            let x = anchor_x + cluster_offset_with(lyrics, &line.chords, index, cstyle, display);
+            let name = display.name(&chord.name);
             run_left = run_left.min(x);
-            run_right = run_right.max(x + chip_width(&chord.name, cstyle));
+            run_right = run_right.max(x + chip_width(&name, cstyle));
             let y = (metrics::LANE_OFFSET - metrics::CHIP_H) * 0.5;
             let selected = s.chords.selected == Some((paragraph, index));
             let hidden = hide_dragged(s, paragraph, index);
@@ -754,6 +790,7 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
                 paragraph,
                 index,
                 chord,
+                &name,
                 [x, y],
                 geometry,
                 paint,
@@ -986,10 +1023,12 @@ struct LanePaint {
     dark: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn pill(
     line: usize,
     index: usize,
     chord: &crate::domain::Chord,
+    display_name: &str,
     at: [f32; 2],
     geometry: FieldGeometry,
     paint: ChipPaint,
@@ -1002,8 +1041,7 @@ fn pill(
         style,
     } = paint;
     let [x, y] = at;
-    let name = chord.name.clone();
-    let width = chip_width(&name, style);
+    let width = chip_width(display_name, style);
     let accent = theme::accent(scheme, dark);
     let mut chip = row()
         .key(format!("chord-pill-{line}-{index}"))
@@ -1016,7 +1054,7 @@ fn pill(
         .fill(theme::chip_bg(dark))
         .cursor(rune::Cursor::Grab)
         .role("button")
-        .label(format!("Chord {name}, line {}", line + 1))
+        .label(format!("Chord {display_name}, line {}", line + 1))
         .checked(selected)
         .focusable(true);
     if hidden {
@@ -1040,7 +1078,7 @@ fn pill(
             super::begin_edit(s, line, index, None, tx);
         })
         .on_drag({
-            let drag_name = name.clone();
+            let drag_name = chord.name.clone();
             move |s: &mut AppState, drag: &mut rune::Drag, tx: &mut rune::Tx| {
                 super::editor::drag_chip(s, line, index, &drag_name, geometry, drag, tx);
             }
@@ -1060,7 +1098,7 @@ fn pill(
         })
         .on_key(move |s: &mut AppState, ev, tx| super::on_key(s, ev, tx))
         .child(
-            text(&name)
+            text(display_name)
                 .font(style)
                 .color(theme::kit(scheme, dark).c.text_base),
         );
@@ -1089,7 +1127,14 @@ pub(super) fn ghost(s: &AppState, dark: bool) -> Option<El> {
         return None;
     }
     let style = chord_style(s);
-    let width = chip_width(&drag.name, style);
+    let display = s
+        .doc
+        .song
+        .as_ref()
+        .map(ChordDisplay::for_song)
+        .unwrap_or_else(ChordDisplay::identity);
+    let name = display.name(&drag.name);
+    let width = chip_width(&name, style);
     let invalid = drag.target.is_none();
     let scheme = crate::ui::scheme(s);
     let outline = if invalid {
@@ -1113,7 +1158,7 @@ pub(super) fn ghost(s: &AppState, dark: bool) -> Option<El> {
             .border(1.0, outline)
             .a11y_hidden()
             .child(
-                text(&drag.name)
+                text(name)
                     .font(style)
                     .color(theme::kit(scheme, dark).c.text_base),
             ),
