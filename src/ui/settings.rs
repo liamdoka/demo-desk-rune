@@ -466,6 +466,21 @@ fn lyrics(s: &AppState, k: &Kit) -> El {
                         s.chord_scale,
                         set_chord_scale,
                     ),
+                    false,
+                ),
+                setting_row(
+                    k,
+                    "Wrap long lines",
+                    "Continue lyrics and chords on the next row. Turn off to scroll sideways.",
+                    Switch::new(s.wrap_lyrics)
+                        .label("Wrap long lines")
+                        .hide_label()
+                        .on_toggle(|s: &mut AppState| {
+                            s.wrap_lyrics = !s.wrap_lyrics;
+                            let _ = crate::store::Prefs::open().set_wrap_lyrics(s.wrap_lyrics);
+                        })
+                        .build(k)
+                        .key("settings-wrap-lyrics"),
                     true,
                 ),
             ],
@@ -1287,6 +1302,9 @@ mod tests {
         rt.click("settings-mono");
         rt.frame(0.0);
         assert_ne!(rt.state.mono_lyrics, mono, "the mono switch flips");
+        rt.click("settings-wrap-lyrics");
+        rt.frame(0.0);
+        assert!(!rt.state.wrap_lyrics, "long lines now scroll sideways");
         rt.click("settings-keep-replaced-chords");
         rt.frame(0.0);
         assert_eq!(

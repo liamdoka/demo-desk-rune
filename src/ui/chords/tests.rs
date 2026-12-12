@@ -572,7 +572,7 @@ fn drag_to_occupied_column_is_rejected() {
         moved: true,
     });
     // Byte 1 is on the fully occupied first line, at x 4 (inside its first character).
-    chords::editor::resolve_drag(&mut s, 1, 4.0);
+    chords::editor::resolve_drag(&mut s, Some(1), 4.0, None, None);
     let drag = match s.chords.drag.as_ref() {
         Some(drag) => drag,
         None => panic!("the drag is armed"),
@@ -837,6 +837,134 @@ fn offsets_of(s: &AppState, paragraph: usize) -> Vec<(String, u32)> {
         .into_iter()
         .map(|(_, chord)| (chord.name, chord.at))
         .collect()
+}
+
+fn wrap_runtime(lyrics: &str, chords: &[Chord]) -> Runtime<AppState> {
+    let mut state = AppState {
+        mono_lyrics: false,
+        ..AppState::default()
+    };
+    let mut song = fixtures::empty_song();
+    song.lines[0].lyrics = lyrics.into();
+    song.lines[0].chords = chords.to_vec();
+    song.lines.push(Line::new("A deliberate line break"));
+    state.doc.open(song);
+    let mut rt = Runtime::new(
+        state,
+        |s, cx| rune_kit::root(crate::ui::sheet::standalone(s, cx), chords::layer(s, cx)),
+        (310.0, 500.0),
+        Env::new(true, 2.0),
+    );
+    for _ in 0..4 {
+        rt.frame(0.0);
+    }
+    rt
+}
+
+const LONG_LYRIC: &str =
+    "By the café window we watched the evening sky turn violet and the last lantern flicker";
+
+#[test]
+fn continuation_rails_follow_real_lyric_rows_without_changing_the_song() {
+    let mut rt = wrap_runtime(
+        LONG_LYRIC,
+        &[Chord::new(0, "C"), Chord::new(LONG_LYRIC.len() as u32, "G")],
+    );
+    let song = rt.state.doc.song.clone();
+    let hard_break = LONG_LYRIC.len() + 1;
+    let mut row = rt.text_line("lyrics", 0).unwrap();
+    let first = row;
+    let mut continuations = 0;
+    while let Some(next) = row.next.filter(|&next| next < hard_break) {
+        let rail = rt.find(&format!("chord-strip-0-wrap-{next}")).unwrap();
+        row = rt.text_line("lyrics", next).unwrap();
+        assert!((rail.1 - (row.rect[1] - theme::metrics::LANE_OFFSET / 2.0)).abs() < 1.0);
+        continuations += 1;
+    }
+    assert!(continuations >= 2);
+    let append = rt.find("chord-pill-0-1").unwrap();
+    assert!((append.1 - (row.rect[1] - theme::metrics::LANE_OFFSET / 2.0)).abs() < 1.0);
+    assert_eq!(row.next, Some(hard_break));
+    assert!(rt.find("section-rule-1").is_none());
+    assert!(row.rect[1] > first.rect[1]);
+
+    rt.set_viewport((900.0, 500.0), 2.0);
+    for _ in 0..4 {
+        rt.frame(0.0);
+    }
+    assert_eq!(rt.text_line("lyrics", 0).unwrap().next, Some(hard_break));
+    assert!(
+        (rt.find("chord-pill-0-0").unwrap().1 - rt.find("chord-pill-0-1").unwrap().1).abs() < 1.0
+    );
+    assert_eq!(rt.state.doc.song, song, "reflow is never a document edit");
+}
+
+#[test]
+fn continuation_chords_can_be_dragged_and_edited_then_scrolled_horizontally() {
+    let mut rt = wrap_runtime(LONG_LYRIC, &[Chord::new(0, "C")]);
+    let first = rt.text_line("lyrics", 0).unwrap();
+    let start = first.next.unwrap();
+    let row = rt.text_line("lyrics", start).unwrap();
+    let lyrics = &LONG_LYRIC[start..row.next.unwrap()];
+    let (local, _) = lyrics.char_indices().nth(4).unwrap();
+    let target = char_centre(lyrics, row.rect, local, -8.0);
+    let pill = rt.find("chord-pill-0-0").unwrap();
+    drag(&mut rt, pill, target);
+    assert_eq!(
+        offsets_of(&rt.state, 0),
+        vec![("C".into(), (start + local) as u32)]
+    );
+
+    let (add_at, _) = lyrics.char_indices().nth(13).unwrap();
+    let (x, y) = char_centre(lyrics, row.rect, add_at, -8.0);
+    click(&mut rt, x, y);
+    assert!(rt.find("inline-chord-field").is_some());
+    key(&mut rt, Key::Text("Am".into()));
+    key(&mut rt, Key::Enter);
+    assert_eq!(
+        offsets_of(&rt.state, 0),
+        vec![
+            ("C".into(), (start + local) as u32),
+            ("Am".into(), (start + add_at) as u32)
+        ]
+    );
+
+    let song = rt.state.doc.song.clone();
+    rt.update(|s, _| s.wrap_lyrics = false);
+    for _ in 0..4 {
+        rt.frame(0.0);
+    }
+    assert_eq!(
+        rt.text_line("lyrics", 0).unwrap().next,
+        Some(LONG_LYRIC.len() + 1)
+    );
+    assert!(rt.find(&format!("chord-strip-0-wrap-{start}")).is_none());
+    let hard_line = rt.text_line("lyrics", LONG_LYRIC.len() + 1).unwrap();
+    let rail = rt.find("chord-strip-1").unwrap();
+    assert!((rail.1 - (hard_line.rect[1] - theme::metrics::LANE_OFFSET / 2.0)).abs() < 1.0);
+    let before = rt.text_line("lyrics", 0).unwrap();
+    rt.update(|_, tx| tx.scroll_to_instant("sheet-scroll-horizontal", 140.0, 0.0));
+    rt.frame(0.0);
+    let after = rt.text_line("lyrics", 0).unwrap();
+    assert!(
+        after.rect[0] < before.rect[0] - 100.0,
+        "the whole field scrolls"
+    );
+    let chord = rt.find("chord-pill-0-0").unwrap();
+    let expected_x = after.rect[0] + lane::chip_x(LONG_LYRIC, start + local, lyric_style());
+    let width = lane::chip_width("C", theme::chord_style(1.0));
+    assert!((chord.0 - width * 0.5 - expected_x).abs() < 1.0);
+    rt.update(|s, _| s.wrap_lyrics = true);
+    for _ in 0..4 {
+        rt.frame(0.0);
+    }
+    let wrapped_again = rt.text_line("lyrics", 0).unwrap();
+    assert!((wrapped_again.rect[0] - first.rect[0]).abs() < 1.0);
+    assert_eq!(wrapped_again.next, Some(start));
+    assert_eq!(
+        rt.state.doc.song, song,
+        "switching modes and scrolling never edit the song"
+    );
 }
 
 #[test]

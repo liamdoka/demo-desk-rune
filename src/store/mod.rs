@@ -375,6 +375,7 @@ const KEY_LYRICS_TEXT_SIZE: &str = "lyrics_text_size";
 const KEY_CHORD_TEXT_SIZE: &str = "chord_text_size";
 const KEY_FOCUS_MODE: &str = "focus_mode";
 const KEY_MONO_LYRICS: &str = "mono_lyrics";
+const KEY_WRAP_LYRICS: &str = "wrap_lyrics";
 const KEY_LYRIC_EDIT_POLICY: &str = "lyric_edit_policy";
 const KEY_CLICK: &str = "click_enabled";
 const KEY_RECORD_COUNTDOWN: &str = "record_countdown";
@@ -505,6 +506,14 @@ impl Prefs {
 
     pub fn set_mono_lyrics(&mut self, on: bool) -> Result<(), StoreError> {
         self.set(KEY_MONO_LYRICS, &on)
+    }
+
+    pub fn wrap_lyrics(&self) -> bool {
+        self.inner.get(KEY_WRAP_LYRICS).unwrap_or(true)
+    }
+
+    pub fn set_wrap_lyrics(&mut self, on: bool) -> Result<(), StoreError> {
+        self.set(KEY_WRAP_LYRICS, &on)
     }
 
     pub fn lyric_edit_policy(&self) -> crate::domain::LyricEditPolicy {

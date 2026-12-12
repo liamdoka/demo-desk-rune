@@ -5,7 +5,9 @@
 //! clipping panes. The inline field and popover are anchored from `Cx::window_layout` /
 //! `Cx::caret`, which include the sheet's scroll offset.
 
-use rune::{Cx, El, Key, PointerButton, PointerEvent, Tx, col, el, row, text, text_input};
+use std::{cell::Cell, rc::Rc};
+
+use rune::{Cx, El, Key, Pick, PointerButton, PointerEvent, Tx, col, el, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, ControlSize, MenuItem, Popover};
 
 use crate::app::AppState;
@@ -15,15 +17,13 @@ use crate::ui::chords::lane;
 use super::DragState;
 
 /// The drag gesture on a lane pill. Down arms, Move snaps to the nearest free character, Up
-/// commits. Escape/cancel leaves the chord where it was. `field_x` is the `lyrics` field's own
-/// origin captured in `decorate`: the pill lives in a lane element, so pointer x is converted into
-/// the field's space (`window_x - field_x`) before the column is resolved.
+/// commits. Escape/cancel leaves the chord where it was.
 pub(super) fn drag_chip(
     s: &mut AppState,
     line: usize,
     index: usize,
     name: &str,
-    field_x: f32,
+    geometry: lane::FieldGeometry,
     drag: &mut rune::Drag,
     tx: &mut rune::Tx,
 ) {
@@ -57,15 +57,28 @@ pub(super) fn drag_chip(
             if !state.moved {
                 return;
             }
-            let x = point[0] - field_x;
-            tx.text_offset_at(
-                "lyrics",
+            let x = point[0] - geometry.window_x;
+            // The text hit in a rail's gap can select the row above. Prefer the rail's row.
+            let picked_row = Rc::new(Cell::new(None));
+            let rail = Rc::clone(&picked_row);
+            tx.element_at_in_with(
+                "chord-decor",
                 point[0],
                 point[1],
+                Pick::new().interactive(true),
+                move |_: &mut AppState, hit, _| {
+                    rail.set(hit.and_then(|hit| hit.data::<lane::VisualRow>().copied()));
+                },
+            );
+            // Sample the row at its left edge in wrap mode, where a caret cannot be the
+            // shared boundary at the right edge of one row and the start of another.
+            let hit_x = geometry.wrap_width.map_or(point[0], |_| geometry.window_x);
+            tx.text_offset_at(
+                "lyrics",
+                hit_x,
+                point[1],
                 move |s: &mut AppState, offset, _| {
-                    if let Some(offset) = offset {
-                        resolve_drag(s, offset, x);
-                    }
+                    resolve_drag(s, offset, x, geometry.wrap_width, picked_row.get());
                 },
             );
         }
@@ -88,53 +101,58 @@ pub(super) fn drag_chip(
     }
 }
 
-/// Snap the drag to the nearest free column on the paragraph under the pointer. `x` is the pointer
-/// in the `lyrics` field's own points (`window_x - field_x`): `text_offset_at` only identifies the
-/// paragraph, while the column comes from the character actually under the pointer — for a
-/// bunched cluster member too, whose pill paints fanned right of its glyph: the drop indicator
-/// follows the cursor, and the departing-member placement exemption in
-/// [`lane::is_placement_free`] is what lets it land on a nearby glyph under the fan.
-pub(super) fn resolve_drag(s: &mut AppState, offset: usize, x: f32) {
-    let text = s.doc.edit.text.clone();
-    let line = lane::paragraph_of_byte(&text, offset);
-    let Some(slot) = lane::slot_for(s, line) else {
-        if let Some(drag) = s.chords.drag.as_mut() {
-            drag.target = None;
-        }
-        return;
-    };
-    let lyrics = lane::line_text(&text, &slot).to_string();
-    if lyrics.is_empty() {
-        if let Some(drag) = s.chords.drag.as_mut() {
-            drag.target = None;
-        }
-        return;
+/// Snap to the row under the pointer. The target remains a byte offset on the saved line.
+pub(super) fn resolve_drag(
+    s: &mut AppState,
+    offset: Option<usize>,
+    x: f32,
+    wrap_width: Option<f32>,
+    rail: Option<lane::VisualRow>,
+) {
+    let target = drag_target(s, offset, x, wrap_width, rail);
+    if let Some(drag) = s.chords.drag.as_mut() {
+        drag.target = target;
     }
-    let Some(drag) = s.chords.drag.as_ref() else {
-        return;
+}
+
+fn drag_target(
+    s: &AppState,
+    offset: Option<usize>,
+    x: f32,
+    wrap_width: Option<f32>,
+    rail: Option<lane::VisualRow>,
+) -> Option<(usize, u32)> {
+    let drag = s.chords.drag.as_ref()?;
+    let text = &s.doc.edit.text;
+    let line = rail
+        .map(|row| row.paragraph)
+        .or_else(|| offset.map(|offset| lane::paragraph_of_byte(text, offset)))?;
+    let slot = lane::slot_for(s, line)?;
+    let lyrics = lane::line_text(text, &slot);
+    if lyrics.is_empty() {
+        return None;
+    }
+    let style = lane::lyric_style(s);
+    let caret = offset
+        .unwrap_or(slot.lyrics_start)
+        .saturating_sub(slot.lyrics_start);
+    let row = rail.or_else(|| {
+        lane::visual_rows(line, lyrics, wrap_width, style)
+            .find(|row| row.contains(caret, lyrics.len()))
+    })?;
+    lyrics.get(row.start..row.end)?;
+    let rel = if rail.is_some() || wrap_width.is_some() {
+        row.column(lyrics, x, style)
+    } else {
+        row.start + lane::column_at(row.text(lyrics), x, caret - row.start, style)
     };
-    let name = drag.name.clone();
-    let source = drag.line;
-    let source_index = drag.index;
-    let rel = lane::column_at(
-        &lyrics,
-        x,
-        offset.saturating_sub(slot.lyrics_start),
-        lane::lyric_style(s),
-    );
-    let exclude = if source == line {
-        source_index as isize
+    let exclude = if drag.line == line {
+        drag.index as isize
     } else {
         -1
     };
-    let target = lane::nearest_free(s, line, &lyrics, rel, &name, exclude);
-    if let Some(drag) = s.chords.drag.as_mut() {
-        // `nearest_free` answers in sheet bytes; store the target the way `Chord::at` and
-        // `move_chord_at_index` address a line (relative to its lyrics). Keeping absolute bytes here made
-        // every drop below the first line clamp to that line's length — the end — because the
-        // offset was re-read as a line column.
-        drag.target = target.map(|abs| (line, (abs - slot.lyrics_start) as u32));
-    }
+    lane::nearest_free(s, lyrics, row, rel, &drag.name, exclude)
+        .map(|abs| (line, (abs - slot.lyrics_start) as u32))
 }
 
 /// Build floating chord editors and menus.

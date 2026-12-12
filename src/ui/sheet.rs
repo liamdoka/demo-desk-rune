@@ -1312,6 +1312,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
         .label("Lyrics")
         .disabled(s.library.archive_write.is_some())
         .w_full()
+        // Rune's line widgets require a wrapping field. In horizontal mode its parent lays
+        // it out at max-content width, so only explicit newlines break.
+        .wrap_anywhere()
         .color(k.c.text_base)
         .reveal_caret_on_focus(true)
         // Document, not chat: Return breaks the paragraph. The override is per frame because
@@ -1328,7 +1331,6 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
                 save::flush(s, tx);
             }
         });
-
     for (at, gap) in paragraph_gaps(s) {
         // The gap belongs to the sheet: a press there keeps the field focused and puts the caret
         // at the end of the paragraph above, as a text view's paragraph spacing does. Rune routes
@@ -1346,21 +1348,26 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
 
     let field = crate::ui::chords::decorate(s, cx, field);
 
-    let body = col()
+    let mut body = col()
         .key("sheet-body")
         .w_full()
         .px(metrics::TEXT_INSET.0)
         .py(metrics::TEXT_INSET.1)
         .child(field);
 
-    pane.child(
-        col()
-            .key("sheet-scroll")
-            .grow(1.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(body),
-    )
+    let scroll = col().grow(1.0).min_h(0.0);
+    let scroll = if s.wrap_lyrics {
+        scroll.key("sheet-scroll").scroll(ScrollSpec::default())
+    } else {
+        // Separate identities keep Rune from carrying the horizontal offset into wrap mode.
+        let viewport = cx
+            .layout_with("sheet-scroll-horizontal", |rect| rect[2])
+            .unwrap_or(0.0);
+        let chord_extent = crate::ui::chords::content_width(s) + 2.0 * metrics::TEXT_INSET.0;
+        body = body.min_w(viewport.max(chord_extent));
+        scroll.key("sheet-scroll-horizontal").scroll_xy()
+    };
+    pane.child(scroll.child(body))
 }
 
 /// The same view as a plain view function, for `Runtime`/headless tests.
@@ -1419,6 +1426,26 @@ pub fn scene_sheet_empty(s: &mut AppState) {
 /// `sheet-long`: fifty sections × forty lines, for the typing/paste benchmark.
 pub fn scene_sheet_long(s: &mut AppState) {
     let song = crate::domain::fixtures::long_song();
+    s.selection = Selection::Song(song.id);
+    s.doc.store = Some(scene_store());
+    s.doc.open(song);
+}
+
+pub fn scene_sheet_wrapped(s: &mut AppState) {
+    let mut song = crate::domain::fixtures::small_song();
+    let line = &mut song.lines[0];
+    line.lyrics = "Did you know when you came out, covered in silver, the whole room went quiet and I could hear the rain again".into();
+    line.chords = [
+        ("Did", "E/B"),
+        ("came", "Amaj7"),
+        ("silver", "B7"),
+        ("quiet", "C#m"),
+        ("rain", "E"),
+    ]
+    .into_iter()
+    .filter_map(|(word, name)| line.lyrics.find(word).map(|at| Chord::new(at as u32, name)))
+    .collect();
+    s.wrap_lyrics = true;
     s.selection = Selection::Song(song.id);
     s.doc.store = Some(scene_store());
     s.doc.open(song);
