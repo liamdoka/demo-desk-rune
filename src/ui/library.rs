@@ -184,7 +184,19 @@ impl Library {
                     icon: Some(&chrome::icons::SONG),
                     title: copy::EMPTY_LIBRARY_TITLE,
                     hint: copy::EMPTY_LIBRARY_HINT,
-                    action: Some(new_song_button(k)),
+                    action: Some(
+                        col()
+                            .items_center()
+                            .gap(8.0)
+                            .child(new_song_button(k))
+                            .child(
+                                Button::new("Import Screenshot…")
+                                    .control_size(ControlSize::Small)
+                                    .on_press(crate::ui::import::choose)
+                                    .build(k)
+                                    .key("library-import"),
+                            ),
+                    ),
                 },
             ));
         }
@@ -492,7 +504,7 @@ fn capture_blocks_navigation(s: &AppState) -> bool {
     capture.is_busy() || matches!(capture, crate::ui::console::Capture::Starting { .. })
 }
 
-fn can_open_song(s: &AppState, tx: &mut Tx) -> bool {
+pub(super) fn can_open_song(s: &AppState, tx: &mut Tx) -> bool {
     if capture_blocks_navigation(s) {
         tx.announce(copy::ANNOUNCE_SONG_OPEN_BLOCKED, rune::LiveRegion::Polite);
         return false;

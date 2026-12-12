@@ -270,7 +270,7 @@ pub(super) fn bounded_rel(lyrics: &str, at: usize) -> usize {
 /// Chords sharing one bounded offset fan to the right from that offset's anchor x: the first
 /// sits at the anchor, each next one after its predecessor plus [`CLUSTER_GAP`]. A single chord
 /// therefore paints exactly where it always did. An empty line's cluster starts at x 0.
-pub(super) fn painted_rects(
+pub(in crate::ui) fn painted_rects(
     lyrics: &str,
     chords: &[crate::domain::Chord],
     style: TextStyle,

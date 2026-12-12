@@ -44,7 +44,7 @@ pub fn open(s: &mut AppState, tx: &mut rune::Tx) -> bool {
 /// These have key handlers of their own (Esc, row menus, chord chips) and are not visible on the
 /// Settings screen. Leaving them set made the first Esc in Settings dismiss an invisible surface
 /// instead of pressing Done (#48).
-fn clear_workspace_transients(s: &mut AppState) {
+pub(super) fn clear_workspace_transients(s: &mut AppState) {
     s.overlays.close();
     s.overlays.more = false;
     s.library.menu = None;

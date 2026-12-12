@@ -6,7 +6,7 @@
 
 mod editor;
 mod lane;
-pub(super) use lane::content_width;
+pub(super) use lane::{content_width, painted_rects};
 #[cfg(test)]
 mod tests;
 

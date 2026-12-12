@@ -272,6 +272,9 @@ fn land_load(
         return false;
     }
     s.doc.pending_song = None;
+    if crate::ui::import::finish_create(s, tx, id, &outcome) {
+        return true;
+    }
     match outcome {
         Ok(song) if song.id == id => {
             // The outgoing editor stayed live while the read was queued. Save anything added

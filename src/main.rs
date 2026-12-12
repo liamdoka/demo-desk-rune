@@ -7,6 +7,7 @@ mod app;
 mod audio;
 mod copy;
 mod domain;
+mod import;
 mod keys;
 mod menus;
 mod schemes;
@@ -31,6 +32,10 @@ type Scene = (&'static str, fn(&mut AppState));
 /// Every visual state, addressable with `--scene NAME`.
 const SCENES: &[Scene] = &[
     ("empty", ui::library::scene_empty),
+    ("import-review", ui::import::scene),
+    ("import-edit", ui::import::scene_edit),
+    ("import-reading", ui::import::scene_reading),
+    ("import-error", ui::import::scene_error),
     ("library", ui::library::scene_library),
     ("library-archived", ui::library::scene_library_archived),
     ("confirm-archive", ui::overlays::scene_confirm_archive),
