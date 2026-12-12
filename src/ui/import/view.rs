@@ -345,7 +345,13 @@ fn preview(s: &AppState, k: &Kit, dark: bool) -> El {
         if !line.chords.is_empty() {
             let mut spaced = line.chords.clone();
             if s.lyric_edit_policy.space_chords {
-                chords::resolve_chords_in_line(&line.lyrics, &mut spaced, style, chip);
+                chords::resolve_chords_in_line(
+                    &line.lyrics,
+                    &mut spaced,
+                    style,
+                    chip,
+                    crate::domain::ChordDisplay::identity(),
+                );
             }
             let rects = chords::painted_rects(&line.lyrics, &spaced, style, chip);
             let mut lane = row().h(metrics::CHIP_H);

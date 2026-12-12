@@ -12,7 +12,7 @@ G chords that move onto one character are still three occurrences.
 - **Edit rules:** Resolve each line's text change to a byte span, then apply the
   chosen chord policy. Keep section ownership, splits and joins in paragraph
   reconciliation. Keep pixel measurements in the chord lane.
-- **Persistence:** Keep schema 2 and UTF-8 offsets. Mark coincident repeated
+- **Persistence:** Keep schema 3 and UTF-8 offsets. Mark coincident repeated
   occurrences explicitly so validation can still repair legacy duplicates without
   destroying repeats created by editing. Old files need no migration.
 - **History:** Capture the document both before and after the complete lyric edit,
@@ -30,7 +30,7 @@ paste, and automatic spacing. These options default to keeping chords. When no
 separate glyph can fit the next chip, automatic spacing fans it with the previous
 anchor rather than allowing overlap.
 
-The schema-2 `repeated` field is only written for extra occurrences at a shared
+The `repeated` field is only written for extra occurrences at a shared
 anchor. Older builds can read the file, but their legacy duplicate handling may
 collapse the repeats if they edit or normalize the row.
 

@@ -411,6 +411,7 @@ fn convert_song(legacy: LegacySong, takes: Vec<Take>, store: &Path) -> Result<So
         bpm: legacy.bpm.and_then(bpm),
         key: non_empty(legacy.key),
         capo: legacy.capo.and_then(capo),
+        transpose: 0,
         time_signature: non_empty(legacy.time_signature),
         notes: document.notes,
         main_take,

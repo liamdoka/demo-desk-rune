@@ -224,6 +224,15 @@ pub(crate) fn line_styles(s: &AppState) -> (TextStyle, TextStyle) {
     (lane::lyric_style(s), lane::chord_style(s))
 }
 
+/// The song's stored-to-displayed chord transform.
+fn chord_display(s: &AppState) -> crate::domain::ChordDisplay {
+    s.doc
+        .song
+        .as_ref()
+        .map(crate::domain::ChordDisplay::for_song)
+        .unwrap_or_else(crate::domain::ChordDisplay::identity)
+}
+
 /// Shift `line`'s chords forward so no pill touches its neighbour (see
 /// `lane::resolve_collisions`). For the sheet layer's non-interactive entry points — text
 /// sync, chord paste, load — whose chords never passed `is_placement_free`. Callers normalise
@@ -233,8 +242,33 @@ pub(crate) fn resolve_chords_in_line(
     chords: &mut [Chord],
     style: TextStyle,
     chord_style: TextStyle,
+    display: crate::domain::ChordDisplay,
 ) {
-    lane::resolve_collisions(lyrics, chords, style, chord_style);
+    lane::resolve_collisions_with(lyrics, chords, style, chord_style, display);
+}
+
+/// Re-space every chord at the current display transpose. Changing transpose can change pill
+/// widths, so the stored offsets must be re-checked for collisions before the next frame.
+pub(crate) fn realign_for_display(s: &mut AppState) {
+    if !s.lyric_edit_policy.space_chords {
+        return;
+    }
+    crate::ui::sheet::refresh(s);
+    let (lyric_style, chord_style) = line_styles(s);
+    let Some(song) = s.doc.song.as_mut() else {
+        return;
+    };
+    let display = crate::domain::ChordDisplay::for_song(song);
+    for line in &mut song.lines {
+        line.normalize_chords();
+        resolve_chords_in_line(
+            &line.lyrics,
+            &mut line.chords,
+            lyric_style,
+            chord_style,
+            display,
+        );
+    }
 }
 
 /// Where a new chord at `at` joins a sorted chord list: after every chord at or before it, so
@@ -936,7 +970,17 @@ fn anchor_edit(s: &AppState, line: usize, index: Option<usize>, at: u32, tx: &mu
             .as_ref()
             .and_then(|song| song.lines.get(slot.line))
             .map_or(0.0, |chord_line| {
-                lane::cluster_offset(lyrics, &chord_line.chords, index, lane::chord_style(s))
+                lane::cluster_offset_with(
+                    lyrics,
+                    &chord_line.chords,
+                    index,
+                    lane::chord_style(s),
+                    s.doc
+                        .song
+                        .as_ref()
+                        .map(crate::domain::ChordDisplay::for_song)
+                        .unwrap_or_else(crate::domain::ChordDisplay::identity),
+                )
             }),
         None => 0.0,
     };
@@ -980,7 +1024,9 @@ pub fn begin_edit(s: &mut AppState, line: usize, index: usize, initial: Option<&
     else {
         return;
     };
-    let text = initial.unwrap_or(&chord.name);
+    let text = initial
+        .map(str::to_owned)
+        .unwrap_or_else(|| chord_display(s).name(&chord.name));
     let mut edit = TextEdit::new(text);
     let end = edit.text.len();
     edit.set_caret(end);
@@ -1051,7 +1097,7 @@ fn validate_edit(s: &mut AppState) -> bool {
     let Some(edit) = s.chords.editing.as_ref() else {
         return false;
     };
-    let name = edit.edit.text.trim().to_string();
+    let name = chord_display(s).input(edit.edit.text.trim());
     let valid = if name.is_empty() {
         true
     } else {
@@ -1119,6 +1165,7 @@ pub(super) fn commit_edit(s: &mut AppState, tx: &mut Tx) -> bool {
     if !validate_edit(s) {
         return false;
     }
+    let name = chord_display(s).input(&name);
     // An existing chip is renamed by index; a new chip is added without disturbing any chord
     // already at the offset (#83).
     let applied = if index == NEW_CHIP {
@@ -1192,6 +1239,7 @@ pub(super) fn apply_popover(s: &mut AppState, tx: &mut Tx) -> bool {
     if name.is_empty() {
         return false;
     }
+    let name = chord_display(s).input(&name);
     let target = popover.target;
     let applied = match target {
         // The popover target is one chip: rename that index only (#83).
@@ -1233,13 +1281,12 @@ pub fn chord_names(s: &AppState) -> Vec<String> {
     let Some(song) = s.doc.song.as_ref() else {
         return names;
     };
+    let display = crate::domain::ChordDisplay::for_song(song);
     for line in &song.lines {
         for chord in &line.chords {
-            if !names
-                .iter()
-                .any(|name| name.eq_ignore_ascii_case(&chord.name))
-            {
-                names.push(chord.name.clone());
+            let name = display.name(&chord.name);
+            if !names.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
+                names.push(name);
             }
         }
     }
@@ -1349,6 +1396,15 @@ pub fn scene_chords(s: &mut AppState) {
     scene_open(s, crate::domain::fixtures::small_song());
     s.chords.selected = Some((0, 1));
     s.chords.hover_line = Some(0);
+}
+
+/// `chords-transpose`: the fixture displayed two semitones above its written key.
+pub fn scene_chords_transpose(s: &mut AppState) {
+    scene_chords(s);
+    if let Some(song) = s.doc.song.as_mut() {
+        song.key = Some("C".to_owned());
+        song.transpose = 2;
+    }
 }
 
 /// `chords-drag`: a chip mid-drag over its line.

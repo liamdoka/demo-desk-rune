@@ -30,11 +30,11 @@ pub fn ensure_dir(dir: &Path) -> Result<(), StoreError> {
 /// Every document read goes through here: [`super::Store::load`], the launch scan and the sweep.
 /// A future schema is a typed error, never a partial read, and the file is never rewritten.
 ///
-/// Schema v1 documents (the `sections` container tree) convert in memory to the v2 flat-line
+/// Schema v1 documents (the `sections` container tree) convert in memory to the current flat-line
 /// model: each section's lines flatten in order, the first line of each section carries its
 /// [`SectionMark`], an empty section becomes one marked empty line, and chord byte offsets and
-/// take ids/snapshots are preserved. The file on disk is left untouched until the next save,
-/// which writes v2.
+/// take ids/snapshots are preserved. Schema 2 documents default the schema 3 `transpose` field to
+/// zero. The file on disk is left untouched until the next save, which writes the current schema.
 pub fn read_song(path: &Path) -> Result<Song, StoreError> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
@@ -57,7 +57,7 @@ pub fn read_song(path: &Path) -> Result<Song, StoreError> {
     let song = if has_lines {
         let mut song = serde_json::from_value::<Song>(value)
             .map_err(|source| StoreError::json(path, source))?;
-        // The flat shape is schema 2 even when a hand-edited file omitted the version; saving
+        // The flat shape is schema 2+ even when a hand-edited file omitted the version; saving
         // must always write the current schema.
         song.schema = SCHEMA;
         song
@@ -69,7 +69,7 @@ pub fn read_song(path: &Path) -> Result<Song, StoreError> {
     Ok(song)
 }
 
-/// The v1 (`sections` containers) document shape, read only so it can convert to v2 in memory.
+/// The v1 (`sections` containers) document shape, read only so it can convert in memory.
 #[derive(Deserialize)]
 struct SongV1 {
     #[serde(default)]
@@ -166,6 +166,7 @@ fn song_v1_to_v2(legacy: SongV1) -> Song {
         bpm: legacy.bpm,
         key: legacy.key,
         capo: legacy.capo,
+        transpose: 0,
         time_signature: legacy.time_signature,
         notes: legacy.notes,
         main_take: legacy.main_take,

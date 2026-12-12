@@ -43,8 +43,8 @@ use rune_kit::Kit;
 use crate::app::{AppError, AppState, ErrorKind, Selection};
 use crate::copy;
 use crate::domain::{
-    Chord, Line, LineId, LyricEditPolicy, LyricSpan, SectionId, SectionKind, SectionMark, Song,
-    SongId, mark_repeated,
+    Chord, ChordDisplay, Line, LineId, LyricEditPolicy, LyricSpan, SectionId, SectionKind,
+    SectionMark, Song, SongId, mark_repeated,
 };
 use crate::store::{Store, StoreError};
 use crate::theme::{self, metrics};
@@ -292,6 +292,7 @@ fn land_load(
             // nearest free spot once, before the document (and its chord history) seeds.
             let (lyric_style, chord_style) = crate::ui::chords::line_styles(s);
             let mut song = song;
+            let display = ChordDisplay::for_song(&song);
             for line in &mut song.lines {
                 line.normalize_chords();
                 if s.lyric_edit_policy.space_chords {
@@ -300,6 +301,7 @@ fn land_load(
                         &mut line.chords,
                         lyric_style,
                         chord_style,
+                        display,
                     );
                 }
             }
@@ -443,6 +445,7 @@ fn sync_text(s: &mut AppState, paste: Option<ChordPaste<'_>>) -> bool {
     *anchors = anchors_for(song, &next);
     let history = chord_history.restore(&next, &mut song.lines, edit.history_len(), fresh);
     if !matches!(history, HistoryChange::Restored) {
+        let display = ChordDisplay::for_song(song);
         let pasted = paste.map_or_else(Vec::new, |paste| paste.attach(song, None));
         if policy.space_chords {
             let also_pasted = pasted
@@ -456,6 +459,7 @@ fn sync_text(s: &mut AppState, paste: Option<ChordPaste<'_>>) -> bool {
                     &mut line.chords,
                     lyric_style,
                     chord_style,
+                    display,
                 );
             }
         }
@@ -1244,6 +1248,7 @@ impl ChordPaste<'_> {
     ) -> Vec<(usize, Vec<Chord>)> {
         let mut changed = Vec::new();
         let final_segment = self.segments.len().saturating_sub(1);
+        let display = ChordDisplay::for_song(song);
         for (index, (segment, chords)) in self.segments.into_iter().zip(self.chords).enumerate() {
             let line_index = self.first + index;
             let Some(line) = song.lines.get_mut(line_index) else {
@@ -1275,6 +1280,7 @@ impl ChordPaste<'_> {
                     &mut line.chords,
                     lyric_style,
                     chord_style,
+                    display,
                 );
             }
             if before != line.chords {
@@ -3821,7 +3827,7 @@ mod tests {
     }
 
     #[test]
-    fn three_chords_at_one_offset_survive_save_and_load_as_schema_v2() {
+    fn three_chords_at_one_offset_survive_save_and_load_as_schema_v3() {
         let root = TempRoot::new("sheet-83-save-load");
         let store = songs_root(&root);
         let song = three_chords_at_zero_song();
@@ -3834,7 +3840,7 @@ mod tests {
             let loaded = rt.state.doc.song.as_ref().expect("open");
             (loaded.schema, loaded.lines[0].chords.clone())
         };
-        assert_eq!(schema, 2, "the schema stays v2");
+        assert_eq!(schema, 3, "the schema stays v3");
         assert_eq!(
             loaded_chords,
             vec![Chord::new(0, "C"), Chord::new(0, "G"), Chord::new(0, "Am")],
@@ -3853,10 +3859,10 @@ mod tests {
         let saved = read_song(&store, id);
         assert_eq!(saved.lines[0].chords, loaded_chords);
 
-        // The on-disk shape is still plain `chords: [{at, name}, …]` under schema 2.
+        // The on-disk shape is still plain `chords: [{at, name}, …]` under schema 3.
         let path = store.song_file(id);
         let raw = std::fs::read_to_string(&path).expect("the saved song is readable");
-        assert!(raw.contains("\"schema\":2"), "schema v2 on disk: {raw}");
+        assert!(raw.contains("\"schema\":3"), "schema v3 on disk: {raw}");
         assert_eq!(
             raw.matches("\"at\":0").count(),
             3,

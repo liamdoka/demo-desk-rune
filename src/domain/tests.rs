@@ -743,7 +743,7 @@ fn golden_json_round_trips_identically() {
 }
 
 /// Written once, read forever: field names and order are part of the on-disk contract.
-const GOLDEN_SONG_JSON: &str = r#"{"schema":2,"id":"00000000-0000-0000-0000-00000000e0e0","name":"Golden","artist":null,"created_at":"2026-01-02T03:04:05Z","archived_at":null,"bpm":88,"key":"C","capo":null,"time_signature":"4/4","notes":"","main_take":null,"lines":[{"id":"00000000-0000-0000-0000-00000000e0e2","lyrics":"Hi 👋","chords":[{"at":3,"name":"C"}],"section":{"id":"00000000-0000-0000-0000-00000000e0e1","kind":"Verse","title":"Verse 1"}}],"takes":[]}"#;
+const GOLDEN_SONG_JSON: &str = r#"{"schema":3,"id":"00000000-0000-0000-0000-00000000e0e0","name":"Golden","artist":null,"created_at":"2026-01-02T03:04:05Z","archived_at":null,"bpm":88,"key":"C","capo":null,"transpose":0,"time_signature":"4/4","notes":"","main_take":null,"lines":[{"id":"00000000-0000-0000-0000-00000000e0e2","lyrics":"Hi 👋","chords":[{"at":3,"name":"C"}],"section":{"id":"00000000-0000-0000-0000-00000000e0e1","kind":"Verse","title":"Verse 1"}}],"takes":[]}"#;
 
 #[test]
 fn golden_json_fixture_matches_byte_for_byte() {

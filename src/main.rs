@@ -54,6 +54,7 @@ const SCENES: &[Scene] = &[
         s.wrap_lyrics = false;
     }),
     ("chords", ui::chords::scene_chords),
+    ("chords-transpose", ui::chords::scene_chords_transpose),
     ("chords-drag", ui::chords::scene_chords_drag),
     ("chords-inline", ui::chords::scene_chords_inline),
     ("chords-popover", ui::chords::scene_chords_popover),
@@ -65,6 +66,7 @@ const SCENES: &[Scene] = &[
     ("console-review-fresh", ui::console::scene_review_fresh),
     ("console-missing", ui::console::scene_missing_review),
     ("details", ui::details::scene_details),
+    ("details-transpose", ui::details::scene_details_transpose),
     ("focus", |s| {
         ui::library::scene_empty(s);
         ui::shell::set_focus_mode(s, true);

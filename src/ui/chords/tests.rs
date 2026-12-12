@@ -1,10 +1,10 @@
 //! Headless chord geometry and interaction tests.
 
 use rune::text::measure;
-use rune::{Cx, El, Env, Ime, Key, KeyEvent, Mods, Runtime, col, text_input};
+use rune::{Cx, El, Env, Ime, Key, KeyEvent, Mods, Runtime, TextEdit, Tx, col, text_input};
 
 use crate::app::AppState;
-use crate::domain::{Chord, Line, fixtures};
+use crate::domain::{Chord, ChordDisplay, Line, fixtures};
 use crate::theme;
 use crate::ui::chords::{self, DragState, lane};
 
@@ -81,6 +81,35 @@ fn chord_offsets(s: &AppState, paragraph: usize) -> Vec<(usize, Chord)> {
         None => panic!("line exists"),
     };
     line.chords.iter().cloned().enumerate().collect()
+}
+
+#[test]
+fn transpose_displays_and_stores_chords_in_the_written_key() {
+    let mut s = fixture();
+    let song = s.doc.song.as_mut().expect("fixture");
+    song.key = Some("C".to_owned());
+    song.transpose = 2;
+
+    assert!(
+        chords::chord_names(&s).iter().any(|name| name == "F#/C#"),
+        "the palette reads the displayed spelling"
+    );
+
+    let mut tx = Tx::default();
+    chords::begin_edit(&mut s, 0, 0, None, &mut tx);
+    assert_eq!(
+        s.chords.editing.as_ref().expect("editor").edit.text,
+        "F#/C#",
+        "the editor starts from the displayed name"
+    );
+
+    s.chords.editing.as_mut().expect("editor").edit = TextEdit::new("G/B");
+    assert!(chords::commit_edit(&mut s, &mut tx));
+    assert_eq!(
+        s.doc.song.as_ref().expect("song").lines[0].chords[0].name,
+        "F/A",
+        "typed display names are converted back to the written key"
+    );
 }
 
 /// The lyrics and laid-out line rect for one paragraph.
@@ -1200,11 +1229,12 @@ fn resolve_collisions_shifts_a_touching_chord_forward() {
     let state = AppState::default();
     let lyrics = "abcdefghij";
     let mut chords = vec![Chord::new(0, "C"), Chord::new(1, "J")];
-    lane::resolve_collisions(
+    lane::resolve_collisions_with(
         lyrics,
         &mut chords,
         lyric_style(),
         lane::chord_style(&state),
+        ChordDisplay::identity(),
     );
     assert_eq!(chords[0], Chord::new(0, "C"), "the earlier chord stays put");
     assert!(
@@ -1219,11 +1249,12 @@ fn resolve_collisions_shifts_a_touching_chord_forward() {
 
     // A same-offset cluster already fans clear of itself: resolution leaves it untouched.
     let mut cluster = vec![Chord::new(0, "C"), Chord::new(0, "G"), Chord::new(0, "Am")];
-    lane::resolve_collisions(
+    lane::resolve_collisions_with(
         lyrics,
         &mut cluster,
         lyric_style(),
         lane::chord_style(&state),
+        ChordDisplay::identity(),
     );
     assert_eq!(
         cluster,
@@ -1233,11 +1264,12 @@ fn resolve_collisions_shifts_a_touching_chord_forward() {
 
     // A single chord paints exactly where it always did.
     let mut single = vec![Chord::new(4, "C")];
-    lane::resolve_collisions(
+    lane::resolve_collisions_with(
         lyrics,
         &mut single,
         lyric_style(),
         lane::chord_style(&state),
+        ChordDisplay::identity(),
     );
     assert_eq!(single, vec![Chord::new(4, "C")]);
 }
