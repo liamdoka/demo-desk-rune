@@ -577,7 +577,7 @@ fn console_footer(s: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
         .key("console-footer")
         .w_full()
         .gap(space::S2)
-        .pb(space::S1);
+        .pb(space::S3);
     match &s.console.capture {
         Capture::Armed | Capture::Failed { .. } => {
             if s.doc.song.is_some() {

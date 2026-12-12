@@ -1420,6 +1420,22 @@ fn record_controls_live_in_the_footer_sheets_or_nowhere_by_state() {
 }
 
 #[test]
+fn footer_keeps_bottom_clearance_under_the_record_section() {
+    let root = TempRoot::new("footer-bottom-clearance");
+    let state = app_with(song_in(&root), &root);
+    let rt = render(state);
+    let ([_, console_y, _, console_h], _) = rt.presented("console").expect("the console mounts");
+    let ([_, chip_y, _, chip_h], _) = rt
+        .presented("console-input")
+        .expect("the footer chips mount");
+    assert_eq!(
+        console_y + console_h - (chip_y + chip_h),
+        crate::theme::space::S3,
+        "the footer pads its bottom edge, not the record button"
+    );
+}
+
+#[test]
 fn console_header_names_only_the_takes_inspector() {
     let root = TempRoot::new("console-header");
     let state = app_with(song_in(&root), &root);
