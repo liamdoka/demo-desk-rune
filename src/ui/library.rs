@@ -5,8 +5,10 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use rune::{Cx, El, Icon, Key, PointerPress, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::shell::{Sidebar, SidebarRow};
+use rune::{
+    Cx, El, Icon, Key, LiveRegion, PointerPress, ScrollSpec, TextEdit, Tx, col, el, row, text,
+};
+use rune_kit::shell::{Reorder, ReorderLanding, Sidebar, SidebarRow};
 use rune_kit::{
     Button, ButtonVariant, Callout, ControlSize, IconButton, IconButtonVariant, Kit, Menu,
     MenuItem, TextInput,
@@ -129,6 +131,8 @@ pub struct Library {
     pub renaming: Option<SongId>,
     /// The song a confirm dialog will move to Recently Deleted when accepted.
     pub pending_archive: Option<SongId>,
+    /// Drag-to-reorder state for the bottom-aligned section outline.
+    pub section_reorder: Reorder,
     /// A restore or empty action in Recently Deleted, so buttons cannot double-fire.
     pub recovery_write: Option<RecoveryWrite>,
     pub(crate) archive_write: Option<ArchiveWrite>,
@@ -155,6 +159,7 @@ impl Default for Library {
             rename: TextEdit::default(),
             renaming: None,
             pending_archive: None,
+            section_reorder: Reorder::new().gap(ROW_GAP).landing(ReorderLanding::HalfRow),
             recovery_write: None,
             archive_write: None,
             menu: None,
@@ -258,8 +263,8 @@ impl Library {
                     "library-section-count",
                     sections.len(),
                 ));
-            for section in &sections {
-                outline = outline.child(section_row(s, k, song.id, section));
+            for (index, section) in sections.iter().enumerate() {
+                outline = outline.child(section_row(s, k, song.id, section, index, sections.len()));
             }
             sidebar = sidebar.footer(outline.child(add_section(k)));
         }
@@ -332,6 +337,19 @@ pub fn layer(s: &AppState, k: &Kit) -> Vec<El> {
                 );
         }
         RowTarget::Section { song, section } => {
+            let (section_index, section_count) = s
+                .doc
+                .song
+                .as_ref()
+                .filter(|doc| doc.id == song)
+                .map(|doc| {
+                    let sections = doc.sections();
+                    (
+                        sections.iter().position(|view| view.id == section),
+                        sections.len(),
+                    )
+                })
+                .unwrap_or((None, 0));
             builder = builder
                 .item(
                     MenuItem::new("Edit Section…")
@@ -343,14 +361,44 @@ pub fn layer(s: &AppState, k: &Kit) -> Vec<El> {
                         }),
                 )
                 .item(
-                    MenuItem::new("Delete Section")
-                        .key("section-context-delete")
-                        .danger(true)
-                        .on_select(move |s: &mut AppState| {
+                    MenuItem::new("Duplicate Section")
+                        .key("section-context-duplicate")
+                        .on_select_tx(move |s: &mut AppState, tx: &mut Tx| {
                             s.library.menu = None;
-                            let _ = stage_section(s, song, section);
+                            duplicate_section(s, tx, section);
                         }),
                 );
+            if let Some(index) = section_index {
+                if index > 0 {
+                    builder = builder.item(
+                        MenuItem::new("Move Section Up")
+                            .key("section-context-move-up")
+                            .on_select_tx(move |s: &mut AppState, tx: &mut Tx| {
+                                s.library.menu = None;
+                                move_section_to_index(s, tx, section, index - 1);
+                            }),
+                    );
+                }
+                if index + 1 < section_count {
+                    builder = builder.item(
+                        MenuItem::new("Move Section Down")
+                            .key("section-context-move-down")
+                            .on_select_tx(move |s: &mut AppState, tx: &mut Tx| {
+                                s.library.menu = None;
+                                move_section_to_index(s, tx, section, index + 1);
+                            }),
+                    );
+                }
+            }
+            builder = builder.item(
+                MenuItem::new("Delete Section")
+                    .key("section-context-delete")
+                    .danger(true)
+                    .on_select(move |s: &mut AppState| {
+                        s.library.menu = None;
+                        let _ = stage_section(s, song, section);
+                    }),
+            );
         }
     }
 
@@ -584,6 +632,76 @@ pub(crate) fn stage_section(s: &mut AppState, song: SongId, section: SectionId) 
     crate::ui::details::request_delete_section(s)
 }
 
+/// Duplicate a section immediately after itself, carrying its lyrics and chords but not its takes.
+fn duplicate_section(s: &mut AppState, tx: &mut Tx, id: SectionId) {
+    let Some((song_id, kind, title)) = s.doc.song.as_ref().and_then(|song| {
+        song.section(id)
+            .map(|view| (song.id, view.kind, view.title.to_owned()))
+    }) else {
+        return;
+    };
+    crate::ui::save::flush(s, tx);
+    let Some(song) = s.doc.song.as_mut() else {
+        return;
+    };
+    let mark = crate::domain::SectionMark {
+        id: Uuid::new_v4(),
+        kind,
+        title: duplicate_title(&title),
+    };
+    let Some(new_id) = song.duplicate_section(id, mark, Uuid::new_v4) else {
+        return;
+    };
+    s.selection = Selection::Section {
+        song: song_id,
+        section: new_id,
+    };
+    crate::ui::sheet::refresh_structure(s);
+    crate::ui::save::mark_dirty(s, tx);
+    tx.announce(copy::ANNOUNCE_SECTION_DUPLICATED, LiveRegion::Polite);
+}
+
+/// Move a section to final index `to`; drag and the section menu share this path.
+fn move_section_to_index(s: &mut AppState, tx: &mut Tx, id: SectionId, to: usize) {
+    let Some(song_id) = s.doc.song.as_ref().map(|song| song.id) else {
+        return;
+    };
+    let Some(from) = s
+        .doc
+        .song
+        .as_ref()
+        .and_then(|song| song.sections().iter().position(|view| view.id == id))
+    else {
+        return;
+    };
+    if from == to {
+        return;
+    }
+    crate::ui::save::flush(s, tx);
+    let Some(song) = s.doc.song.as_mut() else {
+        return;
+    };
+    if !song.move_section(id, to) {
+        return;
+    }
+    s.selection = Selection::Section {
+        song: song_id,
+        section: id,
+    };
+    crate::ui::sheet::refresh_structure(s);
+    crate::ui::save::mark_dirty(s, tx);
+    tx.announce(copy::ANNOUNCE_SECTION_MOVED, LiveRegion::Polite);
+}
+
+fn duplicate_title(title: &str) -> String {
+    let title = title.trim();
+    if title.is_empty() {
+        "Section copy".to_owned()
+    } else {
+        format!("{title} copy")
+    }
+}
+
 /// Focus the library search field.
 pub fn focus_search(tx: &mut Tx) {
     tx.focus("song-search", true);
@@ -794,7 +912,14 @@ fn song_row(library: &Library, k: &Kit, summary: &SongSummary, selected: Option<
         })
 }
 
-fn section_row(s: &AppState, k: &Kit, song: SongId, section: &SectionView<'_>) -> El {
+fn section_row(
+    s: &AppState,
+    k: &Kit,
+    song: SongId,
+    section: &SectionView<'_>,
+    index: usize,
+    count: usize,
+) -> El {
     let id = section.id;
     let title = if section.title.trim().is_empty() {
         copy::UNTITLED_SECTION.to_owned()
@@ -813,6 +938,15 @@ fn section_row(s: &AppState, k: &Kit, song: SongId, section: &SectionView<'_>) -
         .title_style(theme::type_::label(k))
         .detail(section.kind.display_name())
         .selected(section_selected(s, song, id))
+        .reorder_tx(
+            &s.library.section_reorder,
+            index,
+            count,
+            |s: &mut AppState| &mut s.library.section_reorder,
+            move |s: &mut AppState, _from, to, tx: &mut Tx| {
+                move_section_to_index(s, tx, id, to);
+            },
+        )
         .on_select(move |s: &mut AppState, _tx: &mut Tx| select_section(s, song, id))
         .build(k)
         .key(format!("section-{id}"))
@@ -912,6 +1046,22 @@ pub fn scene_library(s: &mut AppState) {
     };
     s.selection = Selection::Song(doc.id);
     s.doc.open(doc);
+}
+
+/// `--scene section-menu`: the loaded song's section menu, including duplicate and move actions.
+pub fn scene_section_menu(s: &mut AppState) {
+    scene_library(s);
+    let Some(song) = s.doc.song.as_ref() else {
+        return;
+    };
+    s.library.menu = Some(RowMenu {
+        menu: SECTION_MENU,
+        target: RowTarget::Section {
+            song: song.id,
+            section: song.sections()[1].id,
+        },
+        anchor: RowMenuAnchor::Point(PointerPress { x: 36.0, y: 250.0 }),
+    });
 }
 
 /// `--scene library-launch-error`: a failed launch with its sidebar callout and Retry action.
@@ -1016,6 +1166,13 @@ mod tests {
         let mut rt = Runtime::new(state, crate::ui::shell::view, (1180.0, 760.0), env);
         rt.frame(0.0);
         rt
+    }
+
+    fn rect_centre(rt: &Runtime<AppState>, key: &str) -> (f32, f32) {
+        let ([x, y, width, height], _) = rt
+            .presented(key)
+            .unwrap_or_else(|| panic!("{key} is not presented"));
+        (x + width / 2.0, y + height / 2.0)
     }
 
     fn summary(id: u128, name: &str, created_at: &str, sections: usize) -> SongSummary {
@@ -1470,9 +1627,123 @@ mod tests {
                 section
             })
         );
-        for key in ["section-context-edit", "section-context-delete"] {
+        for key in [
+            "section-context-edit",
+            "section-context-duplicate",
+            "section-context-move-up",
+            "section-context-move-down",
+            "section-context-delete",
+        ] {
             assert!(rt.find(key).is_some(), "{key} is mounted");
         }
+    }
+
+    #[test]
+    fn section_menu_duplicates_the_section_after_itself() {
+        let mut s = AppState::default();
+        scene_library(&mut s);
+        let song = s.doc.song.clone().unwrap_or_else(|| panic!("fixture"));
+        let source = song.sections()[1].id;
+        s.library.menu = Some(RowMenu {
+            menu: SECTION_MENU,
+            target: RowTarget::Section {
+                song: song.id,
+                section: source,
+            },
+            anchor: RowMenuAnchor::Point(PointerPress { x: 40.0, y: 200.0 }),
+        });
+        let mut rt = shell_runtime(s);
+
+        rt.click("section-context-duplicate");
+        rt.frame(0.0);
+
+        let doc = rt.state.doc.song.as_ref().expect("the document");
+        let sections = doc.sections();
+        assert_eq!(sections.len(), 5, "the duplicate is inserted");
+        assert_eq!(sections[2].title, "Pre-Chorus copy");
+        assert_eq!(sections[2].lines.len(), sections[1].lines.len());
+        for (copy, original) in sections[2].lines.iter().zip(sections[1].lines.iter()) {
+            assert_eq!(copy.lyrics, original.lyrics);
+            assert_eq!(copy.chords, original.chords);
+        }
+        assert_eq!(rt.state.doc.anchors.len(), 5, "the sheet outline follows");
+        assert_eq!(
+            rt.state.selection,
+            Selection::Section {
+                song: song.id,
+                section: sections[2].id
+            }
+        );
+    }
+
+    #[test]
+    fn section_menu_move_up_reorders_the_sheet_outline() {
+        let mut s = AppState::default();
+        scene_library(&mut s);
+        let song = s.doc.song.clone().unwrap_or_else(|| panic!("fixture"));
+        let moved = song.sections()[2].id;
+        s.library.menu = Some(RowMenu {
+            menu: SECTION_MENU,
+            target: RowTarget::Section {
+                song: song.id,
+                section: moved,
+            },
+            anchor: RowMenuAnchor::Point(PointerPress { x: 40.0, y: 200.0 }),
+        });
+        let mut rt = shell_runtime(s);
+
+        rt.click("section-context-move-up");
+        rt.frame(0.0);
+
+        let doc = rt.state.doc.song.as_ref().expect("the document");
+        assert_eq!(doc.sections()[1].id, moved);
+        assert_eq!(
+            rt.state.doc.anchors[1].id, moved,
+            "the lyric outline reflects the new order"
+        );
+        let text = &rt.state.doc.text;
+        assert!(
+            text.find("And the room keeps its own time.")
+                .unwrap_or(usize::MAX)
+                < text.find("Half light, half light —").unwrap_or(0),
+            "the lyric text follows the section order"
+        );
+    }
+
+    #[test]
+    fn dragging_a_section_row_reorders_the_lyrics() {
+        let mut s = AppState::default();
+        scene_library(&mut s);
+        let order: Vec<_> = s
+            .doc
+            .song
+            .as_ref()
+            .expect("fixture")
+            .sections()
+            .iter()
+            .map(|section| section.id)
+            .collect();
+        let (source, target) = (order[0], order[2]);
+        let mut rt = shell_runtime(s);
+
+        let from = rect_centre(&rt, &format!("section-{source}"));
+        let to = rect_centre(&rt, &format!("section-{target}"));
+        rt.pointer_down(from.0, from.1);
+        for step in 1..=8 {
+            let t = step as f32 / 8.0;
+            rt.pointer_move(from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+            rt.frame(0.0);
+        }
+        rt.pointer_up(to.0, to.1);
+        rt.frame(0.0);
+
+        let doc = rt.state.doc.song.as_ref().expect("the document");
+        let moved: Vec<_> = doc.sections().iter().map(|section| section.id).collect();
+        assert_eq!(
+            moved,
+            vec![order[1], order[2], order[0], order[3]],
+            "the dragged section lands at index 2"
+        );
     }
 
     /// The menu truants: Rename focuses the row's inline field, Delete goes through the confirm.

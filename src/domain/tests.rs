@@ -1282,6 +1282,79 @@ fn add_section_after_inserts_at_the_end_of_the_named_section() {
 }
 
 #[test]
+fn move_section_moves_its_lines_and_keeps_take_anchors() {
+    let mut song = small_song();
+    let sections = song.sections();
+    let chorus = sections[2].id;
+    let bridge = sections[3].id;
+    let chorus_lines = sections[2].lines.to_vec();
+
+    assert!(song.move_section(chorus, 0));
+
+    let moved = song.sections();
+    assert_eq!(moved[0].id, chorus);
+    assert_eq!(moved[0].lines, chorus_lines.as_slice());
+    assert_eq!(moved[3].id, bridge);
+    assert_eq!(
+        song.takes[0].section,
+        Some(chorus),
+        "the take stays anchored to the moved section"
+    );
+    assert_eq!(song.takes[0].section_snapshot, "Chorus");
+}
+
+#[test]
+fn duplicate_section_clones_lines_with_new_ids_and_no_takes() {
+    let mut song = small_song();
+    let source = song.sections()[2].id;
+    let source_index = 2;
+    let source_lines = song.section(source).expect("source").lines.to_vec();
+    let new_id = uuid::Uuid::from_u128(700);
+    let mut line_ids =
+        (0..source_lines.len()).map(|index| uuid::Uuid::from_u128(701 + index as u128));
+
+    let duplicated = song
+        .duplicate_section(
+            source,
+            SectionMark {
+                id: new_id,
+                kind: SectionKind::Chorus,
+                title: "Chorus copy".to_owned(),
+            },
+            || line_ids.next().expect("one id per line"),
+        )
+        .expect("source exists");
+
+    assert_eq!(duplicated, new_id);
+    let sections = song.sections();
+    let at = sections
+        .iter()
+        .position(|section| section.id == new_id)
+        .expect("duplicate is present");
+    assert_eq!(at, source_index + 1, "the copy follows the source");
+    assert_eq!(sections[at].title, "Chorus copy");
+    assert_eq!(sections[at].lines.len(), source_lines.len());
+    for (copy, original) in sections[at].lines.iter().zip(source_lines.iter()) {
+        assert_eq!(copy.lyrics, original.lyrics);
+        assert_eq!(copy.chords, original.chords);
+        assert_ne!(copy.id, original.id);
+    }
+    assert_eq!(
+        sections[at].lines[0].section.as_ref().map(|m| m.id),
+        Some(new_id)
+    );
+    assert!(
+        sections[at].lines[1..]
+            .iter()
+            .all(|line| line.section.is_none())
+    );
+    assert!(
+        song.takes.iter().all(|take| take.section != Some(new_id)),
+        "duplicating text does not duplicate takes"
+    );
+}
+
+#[test]
 fn set_section_kind_updates_the_mark_only() {
     let mut song = small_song();
     let verse = song.sections()[0].id;
