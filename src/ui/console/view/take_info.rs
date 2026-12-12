@@ -183,7 +183,7 @@ fn body(s: &AppState, k: &Kit, take: crate::domain::TakeId) -> El {
                     Button::new("Cancel")
                         .variant(ButtonVariant::Ghost)
                         .control_size(ControlSize::Small)
-                        .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
                             close_take_info(s);
                             tx.focus(cancel_key.clone(), false);
                         })
@@ -194,7 +194,7 @@ fn body(s: &AppState, k: &Kit, take: crate::domain::TakeId) -> El {
                     Button::new("Save")
                         .variant(ButtonVariant::Submit)
                         .control_size(ControlSize::Small)
-                        .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
                             save_take_info(s, tx);
                             tx.focus(save_key.clone(), false);
                         })

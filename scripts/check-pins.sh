@@ -18,7 +18,7 @@ REV=$(printf '%s\n' "$REVS")
 ENTRIES=$(grep -c 'github.com/anomalyco/rune' "$FILE" || true)
 printf 'ok: rev %s across %s entries\n' "$REV" "$ENTRIES"
 
-if [ "$ENTRIES" -lt 10 ]; then
-    printf 'FAIL: expected rune + 9 patch entries, found %s\n' "$ENTRIES"
+if [ "$ENTRIES" -lt 7 ]; then
+    printf 'FAIL: expected rune + rune-kit + 5 patch entries, found %s\n' "$ENTRIES"
     exit 1
 fi

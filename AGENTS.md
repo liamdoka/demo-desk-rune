@@ -3,7 +3,7 @@
 ## Runtime and layout
 
 - macOS-only Rust app (edition 2024, toolchain pinned in `rust-toolchain.toml` to 1.99.1). The crate is **binary-only** (`demo-desk`), with no library target.
-- Built on a pinned pre-release Rune. The `rune` dependency and all nine `[patch.crates-io]` entries in `Cargo.toml` must use the same URL and `rev`. Do not bump the pin unless the task is explicitly a reviewed Rune update; `scripts/check-pins.sh Cargo.toml` enforces it.
+- Built on a pinned pre-release Rune. The `rune`/`rune-kit` dependencies and all five `[patch.crates-io]` entries in `Cargo.toml` must use the same URL and `rev`. Do not bump the pin unless the task is explicitly a reviewed Rune update; `scripts/check-pins.sh Cargo.toml` enforces it.
 - `src/main.rs` is the entrypoint: `AppSpec`, the `SCENES` registry, per-frame `poll`, lifecycle hooks and the single-instance songs-directory lock. `src/ui` is all Rune views; `ui::view` dispatches to `shell::view`.
 - The old `docs/plan` ADR/unit briefs were removed. Code comments still cite ADR/U numbers; the live docs are `README.md`, `docs/running.md`, `docs/data-format.md`, `docs/perf.md`.
 

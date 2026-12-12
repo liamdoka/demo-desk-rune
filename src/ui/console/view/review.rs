@@ -121,7 +121,7 @@ pub(super) fn review_card(s: &AppState, k: &Kit, review: &Review) -> El {
                         .variant(ButtonVariant::Submit)
                         .control_size(ControlSize::Regular)
                         .disabled(!changed)
-                        .on_press_tx(|s: &mut AppState, tx: &mut Tx| save_review_version(s, tx))
+                        .on_press(|s: &mut AppState, tx: &mut Tx| save_review_version(s, tx))
                         .build(k)
                         .key("review-save"),
                 )
@@ -215,7 +215,7 @@ fn fresh_card(s: &AppState, k: &Kit, review: &Review, name: &str, take: Option<&
                     Button::new("Try again")
                         .variant(ButtonVariant::Outline)
                         .control_size(ControlSize::Regular)
-                        .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
+                        .on_press(|s: &mut AppState, tx: &mut Tx| {
                             if try_again_recording(s) {
                                 super::super::announce_capture(s, tx);
                             }
@@ -355,7 +355,7 @@ fn missing_card(k: &Kit, review: &Review, name: &str) -> El {
                             Button::new(copy::LOCATE_AUDIO)
                                 .variant(ButtonVariant::Outline)
                                 .control_size(ControlSize::Regular)
-                                .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+                                .on_press(move |s: &mut AppState, tx: &mut Tx| {
                                     locate_take(s, take_id, tx)
                                 })
                                 .build(k)

@@ -272,7 +272,7 @@ impl Overlays {
                 Button::new(key.accept_label())
                     .variant(ButtonVariant::Danger)
                     .control_size(ControlSize::Small)
-                    .on_press_tx(move |s: &mut AppState, tx| accept(s, tx, key))
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| accept(s, tx, key))
                     .build(k)
                     .key(format!("{}-accept", key.key())),
             );

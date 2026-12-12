@@ -624,7 +624,7 @@ fn with_store(
 fn new_song_button(k: &Kit) -> El {
     Button::new(copy::NEW_SONG)
         .control_size(ControlSize::Small)
-        .on_press_tx(create_song)
+        .on_press(create_song)
         .build(k)
         .key("library-new-song")
 }
@@ -646,7 +646,7 @@ fn launch_callout(k: &Kit, detail: &str) -> El {
                 .action(
                     Button::new(copy::RETRY)
                         .control_size(ControlSize::Small)
-                        .on_press_tx(retry_launch)
+                        .on_press(retry_launch)
                         .build(k)
                         .key("library-retry"),
                 )
@@ -696,7 +696,7 @@ fn songs_header(k: &Kit, count: usize) -> El {
             .control_size(ControlSize::Small)
             .label(copy::NEW_SONG)
             .help(copy::NEW_SONG)
-            .on_press_tx(create_song)
+            .on_press(create_song)
             .build(k)
             .key("library-new-song"),
     )
@@ -826,7 +826,7 @@ fn row_menu_button(library: &Library, k: &Kit, id: SongId, name: &str) -> El {
         .label(format!("More actions for “{name}”"))
         .help("More actions")
         .expanded(open)
-        .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
             open_song_menu(s, tx, id, None);
         })
         .build(k)

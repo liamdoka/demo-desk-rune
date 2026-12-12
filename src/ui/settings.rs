@@ -88,7 +88,7 @@ fn toolbar(k: &Kit) -> Toolbar {
             Button::new("Done")
                 .variant(ButtonVariant::Submit)
                 .control_size(ControlSize::Small)
-                .on_press_tx(done)
+                .on_press(done)
                 .build(k)
                 .key("settings-done")
                 .default_button(),

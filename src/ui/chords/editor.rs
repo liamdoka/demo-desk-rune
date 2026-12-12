@@ -226,7 +226,7 @@ fn inline_editor(s: &AppState, cx: &mut Cx<AppState>, scheme: usize, dark: bool)
         .on_input_change(|s: &mut AppState, _tx| {
             super::validate_edit(s);
         })
-        .on_submit(|s: &mut AppState, tx| {
+        .on_submit(|s: &mut AppState, tx: &mut Tx| {
             super::commit_edit(s, tx);
         })
         .on_input_key(|s: &mut AppState, ev, tx| {
@@ -316,13 +316,13 @@ fn add_chord_popover(
             Some(popover) => &mut popover.edit,
             None => &mut s.chords.scratch,
         })
-        .on_submit(|s: &mut AppState, tx| {
+        .on_submit(|s: &mut AppState, tx: &mut Tx| {
             super::apply_popover(s, tx);
         });
     let set = Button::new("Set")
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
-        .on_press_tx(|s: &mut AppState, tx| {
+        .on_press(|s: &mut AppState, tx: &mut Tx| {
             super::apply_popover(s, tx);
         })
         .build(kit)
@@ -330,7 +330,7 @@ fn add_chord_popover(
     let clear = Button::new("Clear")
         .variant(ButtonVariant::Ghost)
         .control_size(ControlSize::Small)
-        .on_press_tx(|s: &mut AppState, tx| {
+        .on_press(|s: &mut AppState, tx: &mut Tx| {
             super::clear_popover(s, tx);
         })
         .build(kit)
@@ -376,7 +376,7 @@ fn add_chord_popover(
                             .w_full()
                             .child(text(ink.clone()).font(font).color(color))
                     })
-                    .on_press_tx(move |s: &mut AppState, tx| {
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
                         super::apply_popover_name(s, &label, tx);
                     })
                     .build(kit)
@@ -396,7 +396,7 @@ fn add_chord_popover(
         .width(300.0)
         .padding(16.0)
         .surface_fill(theme::surface::raised(scheme, dark))
-        .on_close_tx(|s: &mut AppState, tx| {
+        .on_close_tx(|s: &mut AppState, tx: &mut Tx| {
             s.chords.popover = None;
             tx.focus("lyrics", false);
         })
@@ -430,7 +430,7 @@ fn context_menu(s: &AppState, scheme: usize, dark: bool, layer: &mut Vec<El>) {
         .item(
             MenuItem::new("Edit Chord…")
                 .key("chord-context-edit")
-                .on_select_tx(move |s: &mut AppState, tx| {
+                .on_select_tx(move |s: &mut AppState, tx: &mut Tx| {
                     s.chords.context = None;
                     super::begin_edit(s, line, index, None, tx);
                 }),
@@ -439,7 +439,7 @@ fn context_menu(s: &AppState, scheme: usize, dark: bool, layer: &mut Vec<El>) {
             MenuItem::new("Clear Chord")
                 .key("chord-context-clear")
                 .danger(true)
-                .on_select_tx(move |s: &mut AppState, tx| {
+                .on_select_tx(move |s: &mut AppState, tx: &mut Tx| {
                     s.chords.context = None;
                     // Clear the right-clicked chip by index (#83), not the first at its offset.
                     if super::clear_chord_at_index(s, line, index) {
