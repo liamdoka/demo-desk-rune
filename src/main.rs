@@ -10,6 +10,7 @@ mod domain;
 mod keys;
 mod menus;
 mod schemes;
+mod shortcuts;
 mod store;
 #[cfg(test)]
 mod testsupport;
@@ -110,6 +111,11 @@ const SCENES: &[Scene] = &[
         let _ = crate::ui::settings::open(s, &mut rune::Tx::default());
         s.settings_tab = crate::app::SettingsTab::Shortcuts;
     }),
+    ("settings-shortcuts-recording", |s| {
+        let _ = crate::ui::settings::open(s, &mut rune::Tx::default());
+        s.settings_tab = crate::app::SettingsTab::Shortcuts;
+        s.shortcuts.recorder_mut("file.save").begin();
+    }),
     ("settings-about", |s| {
         let _ = crate::ui::settings::open(s, &mut rune::Tx::default());
         s.settings_tab = crate::app::SettingsTab::About;
@@ -123,6 +129,7 @@ const SCENES: &[Scene] = &[
 
 /// Per-frame work: library scan kickoff, autosave debounce and console polling.
 fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
+    crate::shortcuts::sync_menu(s);
     let mut changed = crate::ui::library::ensure_loaded(s, tx);
     changed |= crate::ui::save::app_poll(s, now, tx);
     changed |= crate::ui::console::app_poll(s, now, tx);
@@ -187,6 +194,7 @@ fn main() -> std::process::ExitCode {
             .theme()
             .map(|id| crate::schemes::index(&id))
             .unwrap_or(crate::schemes::DEFAULT);
+        state.shortcuts = crate::shortcuts::Shortcuts::load(&prefs);
         state.mono_lyrics = prefs.mono_lyrics();
         state.wrap_lyrics = prefs.wrap_lyrics();
         state.lyric_edit_policy = prefs.lyric_edit_policy();

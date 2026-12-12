@@ -2,7 +2,9 @@
 
 use rune::{Align, Color, Cx, El, Icon, ScrollSpec, col, el, icon, row, text};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Slider, Switch};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, Kit, SegmentedControl, ShortcutRecorder, Slider, Switch,
+};
 
 use crate::app::{AppState, Screen, SettingsTab};
 #[cfg(test)]
@@ -55,6 +57,7 @@ fn clear_workspace_transients(s: &mut AppState) {
 }
 
 pub fn close(s: &mut AppState) {
+    s.shortcuts.cancel_recording();
     s.screen = Screen::Workspace;
 }
 
@@ -183,7 +186,10 @@ fn rail_item(s: &AppState, k: &Kit, tab: SettingsTab) -> El {
         .focusable(true)
         .press_on_return()
         .focus_ring(2.0, 0.0, k.c.border_focus)
-        .on_press(move |s: &mut AppState| s.settings_tab = tab)
+        .on_press(move |s: &mut AppState| {
+            s.shortcuts.cancel_recording();
+            s.settings_tab = tab;
+        })
         .child(
             icon(tab_icon(tab), 14.0)
                 .color(if selected {
@@ -261,7 +267,7 @@ fn description(tab: SettingsTab) -> &'static str {
             "Defaults for the next take. The input device lives in the console's Input & Mix."
         }
         SettingsTab::Shortcuts => {
-            "Every menu command and its key, plus the bare keys the window handles."
+            "Menu commands you can rebind, plus the fixed bare keys the window handles."
         }
         SettingsTab::About => "Version, build and where your songs live.",
     }
@@ -279,7 +285,7 @@ fn page(s: &AppState, k: &Kit) -> El {
         SettingsTab::Appearance => page = page.child(appearance(s, k)),
         SettingsTab::Lyrics => page = page.child(lyrics(s, k)),
         SettingsTab::Recording => page = page.child(recording(s, k)),
-        SettingsTab::Shortcuts => page = page.child(shortcuts(k)),
+        SettingsTab::Shortcuts => page = page.child(shortcuts(s, k)),
         SettingsTab::About => page = page.child(about(k)),
     }
     page
@@ -735,12 +741,42 @@ fn recording(s: &AppState, k: &Kit) -> El {
 }
 
 /// The shortcut page is the menu map, not a copy of it: groups and rows are generated from
-/// [`crate::menus::COMMANDS`] so a new menu item appears here automatically. Bare keys never
-/// live in the menu, so they get a section of their own from [`crate::keys::BARE_KEYS`].
-fn shortcuts(k: &Kit) -> El {
-    let mut page = col().key("settings-shortcuts").w_full().gap(28.0);
+/// [`crate::menus::COMMANDS`] so a new menu item appears here automatically. Menu rows record a
+/// new chord through [`crate::shortcuts`]; bare context keys never live in the menu, so they stay
+/// fixed in a section of their own from [`crate::keys::BARE_KEYS`].
+fn shortcuts(s: &AppState, k: &Kit) -> El {
+    let reset = Button::new("Reset All")
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .disabled(!s.shortcuts.has_overrides())
+        .on_press(crate::shortcuts::reset_all)
+        .build(k)
+        .key("settings-shortcuts-reset-all");
+    let mut page = col().key("settings-shortcuts").w_full().gap(28.0).child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(space::S2)
+            .child(
+                text("Click a shortcut, then press the new keys. Esc cancels; Backspace clears.")
+                    .font(type_::meta(k))
+                    .color(k.c.text_faint)
+                    .grow(1.0)
+                    .wrap(),
+            )
+            .child(reset),
+    );
+    if let Some(error) = s.shortcuts.error() {
+        page = page.child(
+            text(error.to_owned())
+                .key("settings-shortcuts-error")
+                .font(type_::meta(k))
+                .color(k.c.danger.fg)
+                .wrap(),
+        );
+    }
     for (heading, commands) in shortcut_groups() {
-        page = page.child(section(k, heading, shortcut_rows(k, &commands)));
+        page = page.child(section(k, heading, shortcut_rows(s, k, &commands)));
     }
     page.child(section(k, "Other keys", bare_key_rows(k)))
 }
@@ -759,16 +795,63 @@ fn shortcut_groups() -> Vec<(&'static str, Vec<&'static crate::menus::Command>)>
     groups
 }
 
-fn shortcut_rows(k: &Kit, commands: &[&crate::menus::Command]) -> Vec<El> {
+fn shortcut_rows(s: &AppState, k: &Kit, commands: &[&crate::menus::Command]) -> Vec<El> {
     let last = commands.len().saturating_sub(1);
     commands
         .iter()
         .enumerate()
-        .map(|(index, command)| {
-            let caps = shortcut_caps(command.shortcut);
-            shortcut_row(k, command.title, &caps, index == last)
-        })
+        .map(|(index, command)| shortcut_editor_row(s, k, command, index == last))
         .collect()
+}
+
+/// One editable menu command: its title, an optional per-row Reset, and the recorder.
+fn shortcut_editor_row(s: &AppState, k: &Kit, command: &crate::menus::Command, last: bool) -> El {
+    let id = command.id;
+    let Some(state) = s.shortcuts.recorder(id) else {
+        return shortcut_row::<&str>(k, command.title, &[], last);
+    };
+    let recorder = ShortcutRecorder::new(
+        format!("settings-shortcut-record-{id}"),
+        state,
+        move |s: &mut AppState| s.shortcuts.recorder_mut(id),
+    )
+    .label(command.title)
+    .width(176.0)
+    .on_change(move |s: &mut AppState, next, tx: &mut rune::Tx| {
+        crate::shortcuts::change(s, id, next, tx)
+    })
+    .build(k);
+    let reset = s.shortcuts.is_custom(id).then(|| {
+        Button::new("Reset")
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut AppState| crate::shortcuts::reset_one(s, id))
+            .build(k)
+            .key(format!("settings-shortcut-reset-{id}"))
+    });
+    row()
+        .key(shortcut_key(command.title))
+        .w_full()
+        .py(12.0)
+        .gap(space::S2)
+        .justify_between()
+        .center_y()
+        .border_sides(
+            [0.0, 0.0, if last { 0.0 } else { 0.5 }, 0.0],
+            k.c.border_base,
+        )
+        .child(
+            text(command.title)
+                .font(type_::row_title(k))
+                .color(k.c.text_base),
+        )
+        .child(
+            row()
+                .center_y()
+                .gap(space::S1)
+                .children(reset)
+                .child(recorder),
+        )
 }
 
 fn bare_key_rows(k: &Kit) -> Vec<El> {
@@ -782,6 +865,7 @@ fn bare_key_rows(k: &Kit) -> Vec<El> {
 
 /// A menu shortcut as the keycaps a menu shows: ⌘N, ⇧⌘F. `menu_keycaps` keeps the accelerator
 /// names rather than translating the physical key through the current layout.
+#[cfg(test)]
 fn shortcut_caps(spec: &str) -> Vec<String> {
     spec.parse::<rune::Shortcut>()
         .map(|shortcut| shortcut.menu_keycaps())
@@ -974,7 +1058,7 @@ mod tests {
     use super::*;
     use crate::app::{Screen, SettingsTab};
     use crate::ui::overlays::OverlayKey;
-    use rune::{Env, Runtime};
+    use rune::{Env, Key, KeyEvent, Mods, PhysicalKeyCode, Runtime};
 
     fn runtime(state: AppState) -> Runtime<AppState> {
         let env = Env {
@@ -1191,8 +1275,20 @@ mod tests {
                 walk(child, out);
             }
         }
+        fn node<'a>(tree: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+            if tree["key"].as_str() == Some(key) {
+                return Some(tree);
+            }
+            for child in tree["children"].as_array().into_iter().flatten() {
+                if let Some(found) = node(child, key) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        let tree = rt.accessibility_json();
         let mut names = Vec::new();
-        walk(&rt.accessibility_json(), &mut names);
+        walk(&tree, &mut names);
         for command in crate::menus::COMMANDS {
             assert!(
                 names.iter().any(|name| name == command.title),
@@ -1200,8 +1296,11 @@ mod tests {
                 command.title
             );
             let caps = shortcut_caps(command.shortcut);
-            assert!(
-                names.iter().any(|name| *name == caps.join(" ")),
+            let recorder = node(&tree, &format!("settings-shortcut-record-{}", command.id))
+                .unwrap_or_else(|| panic!("{} recorder is mounted", command.title));
+            assert_eq!(
+                recorder["value"],
+                caps.join(" "),
                 "{} shows its menu keycaps ({})",
                 command.title,
                 caps.join(" ")
@@ -1219,6 +1318,56 @@ mod tests {
                 bare.action
             );
         }
+    }
+
+    #[test]
+    fn a_shortcut_records_in_place_and_reset_restores_the_default() {
+        let mut rt = runtime(AppState::default());
+        rt.update(crate::actions::open_settings);
+        rt.frame(0.0);
+        rt.click("settings-tab-shortcuts");
+        rt.frame(0.0);
+
+        let save = crate::menus::COMMANDS
+            .iter()
+            .find(|command| command.id == "file.save")
+            .expect("Save is a command");
+        let default = save.shortcut.parse::<rune::Shortcut>().expect("default");
+
+        rt.click("settings-shortcut-record-file.save");
+        rt.frame(0.0);
+        assert!(rt.state.shortcuts.recording(), "the row is recording");
+
+        let mods = Mods {
+            cmd: true,
+            shift: true,
+            ..Mods::default()
+        };
+        rt.key_with(
+            KeyEvent {
+                key: Key::Command('s'),
+                mods,
+            },
+            PhysicalKeyCode::KeyS,
+            Some('s'),
+        );
+        rt.frame(0.0);
+
+        assert!(!rt.state.shortcuts.recording());
+        assert_eq!(
+            rt.state.shortcuts.shortcut(save),
+            Some("shift+cmd+s".parse().expect("chord")),
+            "the recorded chord is effective"
+        );
+        assert!(
+            rt.find("settings-shortcut-reset-file.save").is_some(),
+            "a custom row offers Reset"
+        );
+
+        rt.click("settings-shortcut-reset-file.save");
+        rt.frame(0.0);
+        assert_eq!(rt.state.shortcuts.shortcut(save), Some(default));
+        assert!(rt.find("settings-shortcut-reset-file.save").is_none());
     }
 
     /// The page's groups are the menu map's own groups: every command appears exactly once,

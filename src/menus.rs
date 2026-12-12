@@ -4,8 +4,10 @@
 //!
 //! [`COMMANDS`] is the shipped shortcut map as data: [`items`] builds the native menu from it and
 //! the headless tests read it directly (AppKit key equivalents cannot be pressed in a test).
-//! Everything here is static; an item whose checked/enabled state depends on `AppState` needs
-//! `AppHandle::set_menu` rebuilt from this table by whoever owns that state, not a second map.
+//! [`crate::shortcuts`] may override a command's key and [`items_for`] reflects it; the app rebuilds
+//! the menu through `AppHandle::set_menu` when that map changes. Everything else here is static;
+//! an item whose checked/enabled state depends on `AppState` needs a rebuild from this table, not a
+//! second map.
 //!
 //! Edit's Undo ⌘Z / Redo ⇧⌘Z are **not** items here. Rune's supported way to defer to the focused
 //! field is `App::standard_menus()`, which installs the standard Edit items and routes their key
@@ -16,9 +18,12 @@
 use rune::{MenuItem, Shortcut, Tx};
 
 use crate::app::AppState;
+use crate::shortcuts::Shortcuts;
 
 /// One row of the shipped shortcut map.
 pub struct Command {
+    /// Stable command id, used for persisted overrides and menu item ids.
+    pub id: &'static str,
     /// The menu item's title (and its a11y label). Never empty.
     pub title: &'static str,
     /// The top-level menu it goes in, or `None` for the application menu (Rune's default),
@@ -26,82 +31,78 @@ pub struct Command {
     /// other menus (View, Song) between Edit and Window; see
     /// `native_menu::standard::top_index`.
     pub menu: Option<&'static str>,
-    /// The key equivalent, as Rune's [`Shortcut`] parses it. Command chords only: Space, Delete
-    /// and Return are bare keys and must never be menu equivalents.
+    /// The shipped key equivalent, as Rune's [`Shortcut`] parses it. Command chords only:
+    /// Space, Delete and Return are bare keys and must never be menu equivalents.
     pub shortcut: &'static str,
     /// The one action function the menu, a toolbar button and a key binding share.
     pub action: fn(&mut AppState, &mut Tx),
-    /// Let the window's key handling see the chord first (focused field, modals, `on_key`) and
-    /// run this item only if nothing took it. For items that must not steal a chord a field
-    /// already uses; none of the shipped ⌘ items do.
-    pub keys_first: bool,
 }
 
 /// The shipped map, in menu order.
 pub const COMMANDS: &[Command] = &[
     Command {
+        id: "file.new-song",
         title: "New Song",
         menu: Some("File"),
         shortcut: "cmd+n",
         action: crate::actions::new_song,
-        keys_first: false,
     },
     Command {
+        id: "file.save",
         title: "Save",
         menu: Some("File"),
         shortcut: "cmd+s",
         action: crate::actions::save_now,
-        keys_first: false,
     },
     Command {
+        id: "app.settings",
         title: "Settings…",
         // The application menu: macOS puts Settings… next to About, never in File.
         menu: None,
         shortcut: "cmd+,",
         action: crate::actions::open_settings,
-        keys_first: false,
     },
     Command {
+        id: "file.export-lyrics",
         title: "Export Lyrics…",
         menu: Some("File"),
         shortcut: "cmd+e",
         action: crate::actions::export_lyrics,
-        keys_first: false,
     },
     Command {
+        id: "view.focus-mode",
         title: "Focus Mode",
         menu: Some("View"),
         shortcut: "shift+cmd+f",
         action: crate::actions::toggle_focus_mode,
-        keys_first: false,
     },
     Command {
+        id: "view.search-songs",
         title: "Search Songs",
         menu: Some("View"),
         shortcut: "cmd+f",
         action: search_songs,
-        keys_first: false,
     },
     Command {
+        id: "song.details",
         title: "Song Details…",
         menu: Some("Song"),
         shortcut: "cmd+i",
         action: crate::actions::song_details,
-        keys_first: false,
     },
     Command {
+        id: "song.add-chord",
         title: "Add Chord…",
         menu: Some("Song"),
         shortcut: "cmd+k",
         action: crate::actions::add_chord,
-        keys_first: false,
     },
     Command {
+        id: "song.record",
         title: "Record",
         menu: Some("Song"),
         shortcut: "cmd+r",
         action: crate::actions::toggle_record,
-        keys_first: false,
     },
 ];
 
@@ -112,7 +113,15 @@ pub const COMMANDS: &[Command] = &[
 /// let app = menus::items().into_iter().fold(app, rune::App::menu_item);
 /// ```
 pub fn items() -> Vec<MenuItem<AppState>> {
-    COMMANDS.iter().map(native_item).collect()
+    items_for(&Shortcuts::default())
+}
+
+/// The menu built from `shortcuts`' effective keys.
+pub fn items_for(shortcuts: &Shortcuts) -> Vec<MenuItem<AppState>> {
+    COMMANDS
+        .iter()
+        .map(|command| native_item(command, shortcuts.shortcut(command)))
+        .collect()
 }
 
 /// The command with this title, for the tests and for a toolbar that wants the same action.
@@ -121,16 +130,17 @@ pub fn command(title: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|command| command.title == title)
 }
 
-fn native_item(command: &Command) -> MenuItem<AppState> {
-    let mut item = MenuItem::new(command.title, command.action);
+fn native_item(command: &Command, shortcut: Option<Shortcut>) -> MenuItem<AppState> {
+    // `keys_first` is what lets a focused shortcut recorder capture a Cmd chord before AppKit
+    // hands it to the menu; an unconsumed press still reaches the item as its fallback.
+    let mut item = MenuItem::new(command.title, command.action)
+        .id(command.id)
+        .keys_first();
     if let Some(menu) = command.menu {
         item = item.menu(menu);
     }
-    if let Some(shortcut) = shortcut(command.shortcut) {
+    if let Some(shortcut) = shortcut {
         item = item.key_equivalent(shortcut);
-    }
-    if command.keys_first {
-        item = item.keys_first();
     }
     item
 }
@@ -140,6 +150,7 @@ fn native_item(command: &Command) -> MenuItem<AppState> {
 /// A typo in [`COMMANDS`] must not trap at launch (the menu is not worth a crash), so an
 /// unparseable string simply leaves the item without an equivalent; the test asserts every row
 /// parses, which keeps that fallback unreachable in a shipped build.
+#[cfg(test)]
 fn shortcut(text: &str) -> Option<Shortcut> {
     text.parse().ok()
 }
@@ -159,17 +170,17 @@ fn search_songs(s: &mut AppState, tx: &mut Tx) {
 mod tests {
     use super::*;
 
-    /// The brief's table, verbatim: menu, title, shortcut, in menu order.
-    const SHIPPED: &[(&str, &str, &str)] = &[
-        ("File", "New Song", "cmd+n"),
-        ("File", "Save", "cmd+s"),
-        ("App", "Settings…", "cmd+,"),
-        ("File", "Export Lyrics…", "cmd+e"),
-        ("View", "Focus Mode", "shift+cmd+f"),
-        ("View", "Search Songs", "cmd+f"),
-        ("Song", "Song Details…", "cmd+i"),
-        ("Song", "Add Chord…", "cmd+k"),
-        ("Song", "Record", "cmd+r"),
+    /// The table, verbatim: menu, title, command id, shortcut, in menu order.
+    const SHIPPED: &[(&str, &str, &str, &str)] = &[
+        ("File", "New Song", "file.new-song", "cmd+n"),
+        ("File", "Save", "file.save", "cmd+s"),
+        ("App", "Settings…", "app.settings", "cmd+,"),
+        ("File", "Export Lyrics…", "file.export-lyrics", "cmd+e"),
+        ("View", "Focus Mode", "view.focus-mode", "shift+cmd+f"),
+        ("View", "Search Songs", "view.search-songs", "cmd+f"),
+        ("Song", "Song Details…", "song.details", "cmd+i"),
+        ("Song", "Add Chord…", "song.add-chord", "cmd+k"),
+        ("Song", "Record", "song.record", "cmd+r"),
     ];
 
     #[test]
@@ -177,13 +188,16 @@ mod tests {
         assert_eq!(COMMANDS.len(), SHIPPED.len(), "the shipped map, no more");
 
         let mut seen = std::collections::HashSet::new();
-        for (command, (menu, title, equivalent)) in COMMANDS.iter().zip(SHIPPED) {
+        let mut ids = std::collections::HashSet::new();
+        for (command, (menu, title, id, equivalent)) in COMMANDS.iter().zip(SHIPPED) {
             assert_eq!(
                 command.menu.unwrap_or("App"),
                 *menu,
                 "the app menu is None, the rest are named"
             );
             assert_eq!(command.title, *title);
+            assert_eq!(command.id, *id);
+            assert!(ids.insert(command.id), "{} repeats an id", command.title);
             assert_eq!(command.shortcut, *equivalent);
             assert!(
                 !command.title.trim().is_empty(),

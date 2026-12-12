@@ -61,6 +61,16 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.library.archive_write.is_some() {
         return true;
     }
+    // A focused ShortcutRecorder owns every key until it finishes: its physical-input handler
+    // sees Escape, Backspace, Tab and Cmd chords before this bare-key map or AppKit's menu.
+    if s.shortcuts.recording() {
+        if s.screen == crate::app::Screen::Settings
+            && s.settings_tab == crate::app::SettingsTab::Shortcuts
+        {
+            return false;
+        }
+        s.shortcuts.cancel_recording();
+    }
     if ev.key == Key::Escape
         && ev.mods == Mods::default()
         && !s.doc.edit.is_composing()
@@ -847,6 +857,78 @@ mod tests {
         assert!(
             rt.find(&format!("take-rename-field-{take}")).is_some(),
             "the title became an editable field"
+        );
+    }
+
+    /// While a Settings shortcut recorder is active, the window map leaves every key to the
+    /// focused recorder. Escape must not become Settings' Done, and Cmd chords must not be
+    /// swallowed here.
+    #[test]
+    fn shortcut_recording_owns_the_key_map() {
+        let root = TempRoot::new("keys-shortcut-recording");
+        let mut rt = runtime(song_state(&root));
+        rt.update(|s, _| {
+            s.screen = crate::app::Screen::Settings;
+            s.settings_tab = crate::app::SettingsTab::Shortcuts;
+            s.shortcuts.recorder_mut("file.save").begin();
+        });
+        rt.frame(0.0);
+
+        rt.key(escape());
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.screen,
+            crate::app::Screen::Settings,
+            "Escape was left to the recorder, not handled as Settings' Done"
+        );
+        assert!(
+            rt.state.shortcuts.recording(),
+            "the recorder still owns the next key"
+        );
+    }
+
+    /// In the real app hook order, a focused Settings recorder sees Escape before the bare-key
+    /// map (which would otherwise close Settings): the first Esc cancels capture, the next closes.
+    #[test]
+    fn escape_cancels_settings_shortcut_capture_before_closing_settings() {
+        let root = TempRoot::new("keys-shortcut-escape");
+        let mut rt = runtime(song_state(&root));
+        rt.update(crate::actions::open_settings);
+        rt.frame(0.0);
+        rt.click("settings-tab-shortcuts");
+        rt.frame(0.0);
+        rt.click("settings-shortcut-record-file.save");
+        rt.frame(0.0);
+        assert!(rt.state.shortcuts.recording());
+
+        rt.key_with(escape(), rune::PhysicalKeyCode::Escape, None);
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.screen,
+            crate::app::Screen::Settings,
+            "the first Esc went to the recorder, not Settings"
+        );
+        assert!(
+            !rt.state.shortcuts.recording(),
+            "the recorder cancelled its capture"
+        );
+        // Release the cancelling key so the recorder stops swallowing its repeats.
+        rt.physical_input(rune::PhysicalInput::Key {
+            key: rune::PhysicalKeyCode::Escape,
+            mods: Mods::default(),
+            pressed: false,
+            repeat: false,
+            text: None,
+            consumed_mods: Mods::default(),
+        });
+        rt.frame(0.0);
+
+        rt.key_with(escape(), rune::PhysicalKeyCode::Escape, None);
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.screen,
+            crate::app::Screen::Workspace,
+            "the next Esc is Settings' Done"
         );
     }
 
