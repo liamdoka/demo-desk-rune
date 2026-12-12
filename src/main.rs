@@ -151,6 +151,7 @@ fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = crate::ui::library::ensure_loaded(s, tx);
     changed |= crate::ui::save::app_poll(s, now, tx);
     changed |= crate::ui::console::app_poll(s, now, tx);
+    changed |= crate::ui::overlays::toast_poll(s, tx);
     crate::ui::shell::persist_pane_widths(s);
     changed
 }
@@ -309,14 +310,12 @@ mod tests {
         let sidebar = rect(&rt, "sidebar");
         let sheet = rect(&rt, "sheet");
         let console = rect(&rt, "console");
-        let strip = rect(&rt, "strip");
         let footer = rect(&rt, "console-footer");
 
         assert!((sidebar[2] - theme::metrics::SIDEBAR_W).abs() < 1.0);
         assert!((console[2] - theme::metrics::CONSOLE_W).abs() < 1.0);
         assert!((sheet[0] - (sidebar[0] + sidebar[2])).abs() <= 1.0);
         assert!((console[0] - (sheet[0] + sheet[2])).abs() <= 1.0);
-        assert!((strip[3] - theme::metrics::STRIP_H).abs() < 1.0);
-        assert!(strip[1] + strip[3] <= footer[1]);
+        assert!(footer[1] + footer[3] <= console[1] + console[3]);
     }
 }

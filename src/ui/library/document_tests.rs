@@ -311,11 +311,8 @@ fn switching_song_forgets_the_outgoing_playback() {
     assert_eq!(rt.state.console.auditioned_take, None);
     assert_eq!(&*rt.state.console.elapsed_text.get(), "0:00");
     assert!(
-        rt.presented("strip-progress-fill")
-            .map(|([_, _, width, _], _)| width)
-            .unwrap_or(0.0)
-            < 1.0,
-        "no play progress from the outgoing song survives on the strip"
+        rt.find("strip-progress-fill").is_none(),
+        "no strip or play progress from the outgoing song survives"
     );
 }
 

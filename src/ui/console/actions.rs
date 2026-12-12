@@ -1447,9 +1447,8 @@ pub fn stop_review(s: &mut AppState) {
 
 /// Forget the loaded audition entirely, because the song it belongs to is leaving the screen:
 /// unload the player and drop the console's auditioned/selected take with it, so no duration,
-/// clock or playhead from the outgoing song can linger on the strip of the song that replaces
-/// it (a song with no takes mounts that strip unconditionally). The sheet calls this when a
-/// load lands a different song and when it clears the document.
+/// clock or playhead from the outgoing song can linger on the next song's strip. The sheet calls
+/// this when a load lands a different song and when it clears the document.
 pub fn forget_playback(s: &mut AppState) {
     s.audio.playback.unload();
     s.console.auditioned_take = None;
