@@ -434,6 +434,7 @@ fn convert_take(legacy: LegacyTake, store: &Path) -> Result<Take, StoreError> {
         id: required_uuid(legacy.id.as_deref(), "ZTAKERECORD.ZID", store)?,
         section: optional_uuid(legacy.section.as_deref(), "ZSTARTSECTIONID", store)?,
         section_snapshot: legacy.snapshot.unwrap_or_default(),
+        name: None,
         number: u16::try_from(legacy.number.unwrap_or(0).max(0)).unwrap_or(u16::MAX),
         created_at: core_data_timestamp(legacy.created_at, "ZTAKERECORD.ZCREATEDAT", store)?,
         // Written through unchanged; the audio files are not moved.

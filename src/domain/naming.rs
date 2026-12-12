@@ -61,9 +61,49 @@ pub fn normalize_take_tags<T: AsRef<str>>(tags: impl IntoIterator<Item = T>) -> 
     normalized
 }
 
-/// Derived take name: `"<section snapshot> (take N)"`. Renames flow through the snapshot.
-pub fn take_display_name(take: &Take) -> String {
+/// The most characters a custom take name may carry.
+const MAX_TAKE_NAME_CHARS: usize = 80;
+
+/// Normalize a custom take name: trim, collapse internal whitespace (line breaks and control
+/// characters become spaces), cap the result at 80 characters, and treat a blank result as
+/// "no custom name" (`None`, restoring the derived name).
+pub fn normalize_take_name(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let capped: String = collapsed.chars().take(MAX_TAKE_NAME_CHARS).collect();
+    let trimmed = capped.trim_end();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+/// A take's default title, used when no custom name is stored: `"Take N"`.
+pub fn take_default_title(take: &Take) -> String {
+    format!("Take {}", take.number)
+}
+
+/// A take's default display name: `"<section snapshot> (take N)"`.
+pub fn take_default_display_name(take: &Take) -> String {
     format!("{} (take {})", take.section_snapshot, take.number)
+}
+
+/// A take's row/review title: the custom name when set, otherwise `"Take N"`.
+pub fn take_title(take: &Take) -> String {
+    take.name
+        .clone()
+        .unwrap_or_else(|| take_default_title(take))
+}
+
+/// Derived take name for menus and assistive technology: the custom name when set, otherwise
+/// `"<section snapshot> (take N)"`. Renaming never rewrites the section snapshot.
+pub fn take_display_name(take: &Take) -> String {
+    take.name
+        .clone()
+        .unwrap_or_else(|| take_default_display_name(take))
 }
 
 /// The main take: the stored id when it matches a row, otherwise the earliest created.

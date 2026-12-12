@@ -76,6 +76,7 @@ fn sample_take(id: TakeId, number: u16, file: &str) -> Take {
         id,
         section: None,
         section_snapshot: "Verse 1".to_string(),
+        name: None,
         number,
         created_at: format_timestamp(at(1_800_000_000)),
         file: file.to_string(),

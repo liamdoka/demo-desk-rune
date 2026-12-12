@@ -1,17 +1,20 @@
 //! The take list: name, MAIN/EDIT flags, duration, missing badge and the row menu.
 
-use rune::{El, Tx, canvas_with_live, col, el, row, text};
+use rune::{El, Tx, canvas_with_live, col, el, row, text, text_input};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Menu, MenuItem};
 
 use crate::app::AppState;
 use crate::audio::playback::Playback;
 use crate::copy;
-use crate::domain::{Song, Take, TakeId, format_duration, main_take, take_display_name};
+use crate::domain::{
+    Song, Take, TakeId, format_duration, main_take, take_display_name, take_title,
+};
 use crate::theme::{self, space, type_};
 use crate::ui::chrome;
 
 use super::super::actions::{is_auditioning, toggle_take_playback};
 use super::super::{
+    begin_take_rename, cancel_take_rename, commit_take_rename, commit_take_rename_on_blur,
     delete_take, open_review, open_take_info, play_take, reveal_take, set_main_take,
 };
 // --- take list --------------------------------------------------------------
@@ -143,6 +146,20 @@ fn take_menu(menu: Menu, id: TakeId, is_main: bool, at_pointer: bool) -> Menu {
         }
     };
     menu.on_close(close)
+        .item(MenuItem::new("Edit Take…").key(item_key("edit")).on_select(
+            move |s: &mut AppState| {
+                close(s);
+                open_review(s, id);
+            },
+        ))
+        .item(
+            MenuItem::new("Rename Take…")
+                .key(item_key("rename"))
+                .on_select(move |s: &mut AppState| {
+                    close(s);
+                    begin_take_rename(s, id);
+                }),
+        )
         .item(
             MenuItem::new("Play")
                 .key(item_key("play"))
@@ -197,6 +214,7 @@ pub(super) fn take_row(
 ) -> El {
     let id = take.id;
     let selected = s.console.selected_take == Some(id);
+    let renaming = s.console.renaming == Some(id);
     let shared = song
         .takes
         .iter()
@@ -323,21 +341,25 @@ pub(super) fn take_row(
     } else {
         take.section_snapshot.clone()
     };
+    let title_font = if pinned {
+        type_::display(k)
+    } else {
+        type_::row_title(k)
+    };
+    let title = if renaming {
+        rename_field(s, k, id, title_font)
+    } else {
+        text(take_title(take))
+            .font(title_font)
+            .color(k.c.text_base)
+            .truncate()
+    };
     body = body.child(
         col()
             .grow(1.0)
             .min_w(0.0)
             .gap(2.0)
-            .child(
-                text(format!("Take {}", take.number))
-                    .font(if pinned {
-                        type_::display(k)
-                    } else {
-                        type_::row_title(k)
-                    })
-                    .color(k.c.text_base)
-                    .truncate(),
-            )
+            .child(title)
             .child(
                 text(section)
                     .font(type_::meta(k))
@@ -360,7 +382,12 @@ pub(super) fn take_row(
             .fill(k.c.bg_base)
             .role("button")
             .label(label)
-            .on_press(move |s: &mut AppState| open_review(s, id))
+            .focusable(true)
+            .on_press(move |s: &mut AppState| {
+                if s.console.renaming != Some(id) {
+                    open_review(s, id);
+                }
+            })
             // Finder-like: the secondary press selects the row it targets before its menu opens.
             .on_secondary_press(move |s: &mut AppState, point, _tx| {
                 s.console.selected_take = Some(id);
@@ -383,7 +410,17 @@ pub(super) fn take_row(
         .clip_rounded(k.radius.md)
         .role("button")
         .label(label)
-        .on_press(move |s: &mut AppState| open_review(s, id))
+        .focusable(true)
+        // The row is a selector; opening the trim review is a menu verb ("Edit Take…"), so a
+        // stray click on a take never replaces whatever is being edited below.
+        .on_press(move |s: &mut AppState| {
+            if s.console.renaming == Some(id) {
+                return;
+            }
+            s.console.selected_take = Some(id);
+            s.console.menu_take = None;
+            s.console.take_context = None;
+        })
         // Finder-like: the secondary press selects the row it targets before its menu opens.
         .on_secondary_press(move |s: &mut AppState, point, _tx| {
             s.console.selected_take = Some(id);
@@ -416,6 +453,34 @@ pub(super) fn take_row(
         );
     }
     tile
+}
+
+/// The in-place title field, shared by the list row and the fresh review header. The field is
+/// fully selected when it mounts; Return commits, Escape cancels, and losing focus commits
+/// Finder-style. Its key is addressed by the rename actions.
+pub(super) fn rename_field(s: &AppState, k: &Kit, id: TakeId, font: rune::TextStyle) -> El {
+    text_input(&s.console.take_rename, font)
+        .key(format!("take-rename-field-{id}"))
+        .single_line()
+        .label("Take name")
+        .placeholder("Take name", k.c.text_faint)
+        .focus_selected(true)
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .color(k.c.text_base)
+        .caret(k.c.text_base, k.selection())
+        .on_edit(|s: &mut AppState| &mut s.console.take_rename)
+        .on_submit(|s: &mut AppState, tx: &mut Tx| commit_take_rename(s, tx))
+        .on_input_key(|s: &mut AppState, ev, tx: &mut Tx| {
+            if ev.key == rune::Key::Escape && ev.mods == rune::Mods::default() {
+                cancel_take_rename(s, tx);
+                true
+            } else {
+                false
+            }
+        })
+        .on_focus_lost(commit_take_rename_on_blur)
 }
 
 /// The take row's small indicative waveform: the cached bars at roughly half the tile's
@@ -470,7 +535,7 @@ fn mini_waveform(s: &AppState, k: &Kit, take: &Take, missing: bool) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune::{Env, Runtime};
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
     use crate::app::Selection;
     use crate::store::Store;
@@ -503,7 +568,7 @@ mod tests {
     }
 
     /// The end-to-end right-click: a secondary click on a take row selects it (Finder-like) and
-    /// mounts the five-item take menu in the root overlay layer.
+    /// mounts the seven-item take menu in the root overlay layer.
     #[test]
     fn right_click_on_a_take_selects_it_and_opens_the_take_menu() {
         let root = TempRoot::new("takes-context");
@@ -528,6 +593,8 @@ mod tests {
             Some(id)
         );
         for key in [
+            "take-context-edit",
+            "take-context-rename",
             "take-context-play",
             "take-context-main",
             "take-context-info",
@@ -551,6 +618,103 @@ mod tests {
             "Set as Main went through the console's verb"
         );
         assert!(rt.state.console.take_context.is_none());
+    }
+
+    /// A plain row click only selects the take (the transport's subject); the trim review opens
+    /// from the row menu's Edit verb, never as a side effect of selecting.
+    #[test]
+    fn a_row_click_selects_without_opening_review_and_menu_edit_opens_it() {
+        let root = TempRoot::new("takes-row-edit");
+        let mut rt = runtime(state(&root));
+        let (first, _) = {
+            let song = rt.state.doc.song.as_ref().expect("fixture");
+            (song.takes[0].id, song.takes[1].id)
+        };
+
+        rt.click(&format!("take-{first}"));
+        rt.frame(0.0);
+        assert_eq!(rt.state.console.selected_take, Some(first));
+        assert!(
+            rt.state.console.reviewing().is_none(),
+            "selecting a row does not open the review"
+        );
+        assert!(rt.find("review-sheet").is_none());
+
+        rt.click(&format!("take-menu-{first}"));
+        rt.frame(0.0);
+        rt.click(&format!("take-edit-{first}"));
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.console.reviewing().map(|review| review.take_id),
+            Some(first),
+            "Edit Take… opens the row's review"
+        );
+    }
+
+    #[test]
+    fn rename_menu_opens_an_inline_field_and_return_stores_the_name() {
+        let root = TempRoot::new("takes-rename-commit");
+        let mut rt = runtime(state(&root));
+        let first = rt.state.doc.song.as_ref().expect("fixture").takes[0].id;
+
+        rt.click(&format!("take-menu-{first}"));
+        rt.frame(0.0);
+        rt.click(&format!("take-rename-{first}"));
+        rt.frame(0.0);
+        assert_eq!(rt.state.console.renaming, Some(first));
+        assert_eq!(rt.state.console.take_rename.text, "Take 1");
+        assert!(
+            rt.find(&format!("take-rename-field-{first}")).is_some(),
+            "the row title is an editable field"
+        );
+
+        rt.update(|s, _| s.console.take_rename.text = "  Winter   chorus ".to_string());
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        rt.frame(0.0);
+
+        assert_eq!(rt.state.console.renaming, None);
+        assert!(rt.find(&format!("take-rename-field-{first}")).is_none());
+        assert_eq!(
+            rt.state.doc.song.as_ref().expect("fixture").takes[0].name,
+            Some("Winter chorus".to_string())
+        );
+        assert!(
+            rt.elements().into_iter().any(|element| {
+                element.key.as_deref() == Some(format!("take-{first}").as_str())
+                    && element
+                        .label
+                        .as_deref()
+                        .is_some_and(|label| label.starts_with("Winter chorus"))
+            }),
+            "the renamed row's accessible label updates"
+        );
+    }
+
+    #[test]
+    fn escape_cancels_the_inline_rename_without_touching_the_document() {
+        let root = TempRoot::new("takes-rename-cancel");
+        let mut rt = runtime(state(&root));
+        let first = rt.state.doc.song.as_ref().expect("fixture").takes[0].id;
+
+        rt.click(&format!("take-menu-{first}"));
+        rt.frame(0.0);
+        rt.click(&format!("take-rename-{first}"));
+        rt.frame(0.0);
+        rt.update(|s, _| s.console.take_rename.text = "Discarded".to_string());
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(0.0);
+
+        assert_eq!(rt.state.console.renaming, None);
+        assert_eq!(
+            rt.state.doc.song.as_ref().expect("fixture").takes[0].name,
+            None
+        );
     }
 
     fn bars() -> Vec<f32> {

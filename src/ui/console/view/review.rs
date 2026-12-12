@@ -12,16 +12,19 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 use crate::app::AppState;
 use crate::audio::playback::PlaybackState;
 use crate::copy;
-use crate::domain::{SectionKind, Take, format_duration, next_take_number, take_display_name};
+use crate::domain::{
+    SectionKind, Take, format_duration, next_take_number, take_display_name, take_title,
+};
 use crate::theme::{self, space, type_};
 use crate::ui::chrome;
 
 use super::super::machine::Review;
 use super::super::{
-    TrimHandle, change_trim, delete_take, finish_fresh_review, locate_take, pause_review,
-    play_review, revert_review, save_review_version, stop_review, try_again_recording,
+    TrimHandle, begin_take_rename, change_trim, delete_take, finish_fresh_review, locate_take,
+    pause_review, play_review, revert_review, save_review_version, stop_review,
+    try_again_recording,
 };
-use super::{TRASH, live_label, section_tag_for};
+use super::{TRASH, live_label, section_tag_for, takes};
 
 /// The review transport's Stop glyph: a filled square. No kit slot, so the sheet owns it like
 /// the console owns its click glyph.
@@ -146,7 +149,49 @@ pub(super) fn review_card(s: &AppState, k: &Kit, review: &Review) -> El {
 /// the trim card shows the start–end range it is measured over, and the transport carries
 /// no readout of its own. Groups sit a `S3` apart; the header's own rows a tighter `S2`.
 fn fresh_card(s: &AppState, k: &Kit, review: &Review, name: &str, take: Option<&Take>) -> El {
-    let title = take.map_or_else(|| name.to_owned(), |take| format!("Take {}", take.number));
+    let renaming = take.is_some_and(|take| s.console.renaming == Some(take.id));
+    let title = match take {
+        Some(take) if renaming => takes::rename_field(s, k, take.id, type_::title_lg(k)),
+        Some(take) => text(take_title(take))
+            .font(type_::title_lg(k))
+            .color(k.c.text_base)
+            .truncate(),
+        None => text(name)
+            .font(type_::title_lg(k))
+            .color(k.c.text_base)
+            .truncate(),
+    };
+    let mut header = row()
+        .w_full()
+        .justify_between()
+        .center_y()
+        .gap(space::S1)
+        .child(
+            col().gap(2.0).grow(1.0).min_w(0.0).child(title).child(
+                text(format_duration(review.draft_duration()))
+                    .font(type_::meta(k))
+                    .color(k.c.text_muted),
+            ),
+        );
+    if let Some(take) = take.filter(|_| !renaming) {
+        let id = take.id;
+        header = header.child(
+            IconButton::new(&chrome::icons::PENCIL)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .label("Rename take")
+                .on_press(move |s: &mut AppState| begin_take_rename(s, id))
+                .build(k)
+                .key("review-name"),
+        );
+    }
+    header = header.child(section_tag_for(
+        s,
+        k,
+        take.and_then(|take| take.section),
+        take.map(|take| take.section_snapshot.as_str())
+            .unwrap_or_default(),
+    ));
     col()
         .key("console-review")
         .w_full()
@@ -156,37 +201,7 @@ fn fresh_card(s: &AppState, k: &Kit, review: &Review, name: &str, take: Option<&
                 .w_full()
                 .gap(space::S2)
                 .child(row().w_full().child(live_label(k, "JUST RECORDED")))
-                .child(
-                    row()
-                        .w_full()
-                        .justify_between()
-                        .center_y()
-                        .gap(space::S1)
-                        .child(
-                            col()
-                                .gap(2.0)
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .child(
-                                    text(title)
-                                        .font(type_::title_lg(k))
-                                        .color(k.c.text_base)
-                                        .truncate(),
-                                )
-                                .child(
-                                    text(format_duration(review.draft_duration()))
-                                        .font(type_::meta(k))
-                                        .color(k.c.text_muted),
-                                ),
-                        )
-                        .child(section_tag_for(
-                            s,
-                            k,
-                            take.and_then(|take| take.section),
-                            take.map(|take| take.section_snapshot.as_str())
-                                .unwrap_or_default(),
-                        )),
-                ),
+                .child(header),
         )
         .child(trim_card(s, k, review))
         .child(review_transport(s, k))

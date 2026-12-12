@@ -18,6 +18,7 @@ pub use document::{
 };
 pub use naming::{
     format_duration, format_timestamp, main_take, next_section_title, next_take_number,
-    normalize_take_tags, parse_timestamp, take_display_name,
+    normalize_take_name, normalize_take_tags, parse_timestamp, take_default_title,
+    take_display_name, take_title,
 };
 pub use trim::{MIN_TRIM_DURATION, clamp_trim};

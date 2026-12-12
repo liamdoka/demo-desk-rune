@@ -229,7 +229,9 @@ fn missing_take_opens_recovery_and_never_offers_save_as_take() {
     let id = take.id;
     let mut rt = runtime(state);
 
-    rt.click(&format!("take-{id}"));
+    rt.click(&format!("take-menu-{id}"));
+    rt.frame(0.0);
+    rt.click(&format!("take-edit-{id}"));
     rt.frame(0.0);
 
     assert!(
@@ -281,7 +283,9 @@ fn missing_review_delete_removes_the_row_after_confirm() {
     let id = take.id;
     let mut rt = runtime(state);
 
-    rt.click(&format!("take-{id}"));
+    rt.click(&format!("take-menu-{id}"));
+    rt.frame(0.0);
+    rt.click(&format!("take-edit-{id}"));
     rt.frame(0.0);
     rt.click("review-delete");
     rt.frame(0.0);
@@ -318,7 +322,9 @@ fn locate_imports_the_chosen_file_and_reopens_the_real_review() {
     std::fs::write(&source, b"recovered audio").expect("replacement file");
 
     let mut rt = runtime(state);
-    rt.click(&format!("take-{id}"));
+    rt.click(&format!("take-menu-{id}"));
+    rt.frame(0.0);
+    rt.click(&format!("take-edit-{id}"));
     rt.frame(0.0);
     rt.click("review-locate");
     rt.frame(0.0);

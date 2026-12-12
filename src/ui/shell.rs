@@ -425,7 +425,7 @@ mod tests {
             .expect("the strip mounts a scrub track")
     }
 
-    /// The whole flow in one go: a decodable take, a row click that opens its review, the
+    /// The whole flow in one go: a decodable take, a menu Edit that opens its review, the
     /// in-sheet transport playing the draft (no shared strip above a review), live progress
     /// on the row tile after one cadence, and pause from the same transport.
     #[test]
@@ -435,12 +435,14 @@ mod tests {
         let id = state.doc.song.as_ref().expect("song").takes[0].id;
         let mut rt = runtime(state);
 
-        rt.click(&format!("take-{id}"));
+        rt.click(&format!("take-menu-{id}"));
+        rt.frame(0.0);
+        rt.click(&format!("take-edit-{id}"));
         rt.frame(0.0);
         assert_eq!(
             rt.state.console.selected_take,
             Some(id),
-            "the row click leaves a selection"
+            "the menu edit leaves a selection"
         );
         assert!(
             rt.find("strip-play").is_none(),

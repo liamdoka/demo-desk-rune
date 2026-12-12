@@ -48,6 +48,8 @@ pub struct TakeContext {
 /// The take-info editor's staged state: nothing here reaches the document until Save.
 pub struct TakeInfo {
     pub take: TakeId,
+    /// The custom-name field; blank means the derived name.
+    pub name: TextEdit,
     /// The tags field, initialised as `#tag` joined by spaces (e.g. `#vocals #solo`).
     pub tags: TextEdit,
     /// The staged section choice; `None` is "Entire song".
@@ -132,6 +134,10 @@ pub struct Console {
     pub take_context: Option<TakeContext>,
     /// The take-info editor, open for one take; its edits are staged until Save.
     pub take_info: Option<TakeInfo>,
+    /// The take whose title is being edited in place (list row or fresh review).
+    pub renaming: Option<TakeId>,
+    /// The live inline-rename field; `renaming` says which title it replaces.
+    pub take_rename: TextEdit,
     /// Binding fallback for the tags field if it ever edits while the editor is closed
     /// (it only mounts while open, so this is unreachable in practice, like the chord
     /// editor's scratch field).
@@ -182,6 +188,8 @@ impl Default for Console {
             delete_in_flight: false,
             take_context: None,
             take_info: None,
+            renaming: None,
+            take_rename: TextEdit::default(),
             take_info_scratch: TextEdit::default(),
             trim_handle: TrimHandle::Start,
             review_attempt: 0,
@@ -331,6 +339,7 @@ fn apply_one(s: &mut AppState, effect: Effect) {
                 id: take_id,
                 section: plan.section,
                 section_snapshot: plan.section_title,
+                name: None,
                 number: plan.number,
                 created_at: plan.created_at,
                 file: plan.file,

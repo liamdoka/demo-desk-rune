@@ -417,7 +417,9 @@ mod tests {
         );
 
         // Reopen it as an existing review, trim once more, and save a version.
-        rt.click(&format!("take-{recorded}"));
+        rt.click(&format!("take-menu-{recorded}"));
+        rt.frame(0.0);
+        rt.click(&format!("take-edit-{recorded}"));
         rt.frame(0.0);
         assert!(
             rt.state

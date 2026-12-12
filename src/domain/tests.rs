@@ -10,7 +10,8 @@ use super::document::{Chord, ENTIRE_SONG, Line, SCHEMA, SectionKind, SectionMark
 use super::fixtures::{empty_song, long_song, small_song};
 use super::naming::{
     created_label, format_duration, format_timestamp, main_take, next_section_title,
-    next_take_number, normalize_take_tags, parse_timestamp, relative_date, take_display_name,
+    next_take_number, normalize_take_name, normalize_take_tags, parse_timestamp, relative_date,
+    take_display_name, take_title,
 };
 use super::trim::{clamp_trim, effective_duration};
 
@@ -145,6 +146,40 @@ fn take_number_never_reuses_a_gap() {
 fn take_display_name_uses_snapshot_and_number() {
     let song = small_song();
     assert_eq!(take_display_name(&song.takes[1]), "Verse 1 (take 2)");
+    assert_eq!(take_title(&song.takes[1]), "Take 2");
+}
+
+#[test]
+fn a_custom_take_name_overrides_the_derived_name() {
+    let mut song = small_song();
+    let custom = normalize_take_name("  Winter   chorus  ");
+    assert_eq!(custom.as_deref(), Some("Winter chorus"));
+    assert!(song.set_take_name(song.takes[0].id, custom));
+    assert_eq!(take_title(&song.takes[0]), "Winter chorus");
+    assert_eq!(take_display_name(&song.takes[0]), "Winter chorus");
+    let encoded = serde_json::to_string(&song).expect("named take serializes");
+    let decoded: Song = serde_json::from_str(&encoded).expect("named take round-trips");
+    assert_eq!(decoded.takes[0].name.as_deref(), Some("Winter chorus"));
+
+    // Blank clears the override and restores both derived forms.
+    assert!(song.set_take_name(song.takes[0].id, Some("   ".to_string())));
+    assert_eq!(song.takes[0].name, None);
+    assert_eq!(take_title(&song.takes[0]), "Take 1");
+    assert_eq!(take_display_name(&song.takes[0]), "Chorus (take 1)");
+}
+
+#[test]
+fn take_name_normalization_trims_collapses_and_caps() {
+    assert_eq!(
+        normalize_take_name("  a\n b\tc  ").as_deref(),
+        Some("a b c")
+    );
+    assert_eq!(normalize_take_name("\u{7f}"), None);
+    assert_eq!(normalize_take_name("   "), None);
+    let long = "x".repeat(100);
+    let capped = normalize_take_name(&long).expect("non-blank");
+    assert_eq!(capped.chars().count(), 80);
+    assert!(capped.chars().all(|c| c == 'x'));
 }
 
 #[test]
@@ -239,6 +274,33 @@ fn take_without_tags_in_old_json_deserializes_with_empty_tags() {
     };
     assert!(song.takes[0].tags.is_empty());
     assert_eq!(song.takes[1].tags, vec!["solo".to_string()]);
+}
+
+#[test]
+fn take_without_a_name_in_old_json_deserializes_as_derived() {
+    let Ok(mut value) = serde_json::to_value(small_song()) else {
+        panic!("Song must serialize");
+    };
+    value["takes"][0]
+        .as_object_mut()
+        .expect("take object")
+        .remove("name");
+    let Ok(song) = serde_json::from_value::<Song>(value) else {
+        panic!("a document written before names must still parse");
+    };
+    assert_eq!(song.takes[0].name, None);
+    assert_eq!(take_title(&song.takes[0]), "Take 1");
+}
+
+#[test]
+fn an_unnamed_take_omits_the_name_field_on_write() {
+    let Ok(value) = serde_json::to_value(small_song()) else {
+        panic!("Song must serialize");
+    };
+    assert!(
+        value["takes"][0].get("name").is_none(),
+        "unnamed takes keep the old byte shape"
+    );
 }
 
 #[test]

@@ -956,6 +956,8 @@ fn take_info_opens_from_the_row_menu_in_the_root_layer() {
     for key in [
         "take-info-popover-content",
         "take-info-body",
+        "take-info-name",
+        "take-info-name-help",
         "take-info-section",
         "take-info-tags",
         "take-info-cancel",
@@ -986,6 +988,7 @@ fn take_info_save_stores_normalised_tags_and_queues_a_save() {
     rt.frame(0.0);
     rt.update(|s, _| {
         if let Some(info) = s.console.take_info.as_mut() {
+            info.name.text = "  Winter   chorus ".to_string();
             info.tags.text = "#Vocals, solo #vocals".to_string();
         }
     });
@@ -1011,6 +1014,11 @@ fn take_info_save_stores_normalised_tags_and_queues_a_save() {
     assert_eq!(
         rt.state.doc.song.as_ref().expect("song").takes[0].tags,
         vec!["vocals".to_string(), "solo".to_string()]
+    );
+    assert_eq!(
+        rt.state.doc.song.as_ref().expect("song").takes[0].name,
+        Some("Winter chorus".to_string()),
+        "the staged name is normalized and saved"
     );
     assert!(rt.find(&format!("take-tag-{first}-vocals")).is_some());
     assert!(rt.find(&format!("take-tag-{first}-solo")).is_some());
@@ -2254,6 +2262,66 @@ fn fresh_done_commits_the_draft_trim_and_reveals_the_row() {
 }
 
 #[test]
+fn fresh_review_pencil_renames_the_take_and_done_keeps_it() {
+    let root = TempRoot::new("fresh-rename");
+    let state = recorded_fresh_state(&root);
+    let fresh_id = state.console.reviewing().expect("fresh review").take_id;
+    let mut rt = render(state);
+
+    rt.click("review-name");
+    rt.frame(0.0);
+    assert_eq!(rt.state.console.renaming, Some(fresh_id));
+    assert!(
+        rt.find(&format!("take-rename-field-{fresh_id}")).is_some(),
+        "the fresh title becomes an editable field"
+    );
+
+    rt.update(|s, _| s.console.take_rename.text = "Winter chorus".to_string());
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    rt.frame(0.0);
+
+    assert_eq!(rt.state.console.renaming, None);
+    assert_eq!(
+        rt.state
+            .doc
+            .song
+            .as_ref()
+            .expect("song")
+            .takes
+            .iter()
+            .find(|take| take.id == fresh_id)
+            .and_then(|take| take.name.clone()),
+        Some("Winter chorus".to_string()),
+        "the name reaches the hidden fresh row"
+    );
+    assert!(
+        rt.elements()
+            .into_iter()
+            .filter_map(|element| element.text)
+            .any(|text| text == "Winter chorus"),
+        "the review header shows the new name"
+    );
+
+    rt.click("review-done");
+    rt.frame(0.0);
+    assert!(rt.find(&format!("take-{fresh_id}")).is_some());
+    let take = rt
+        .state
+        .doc
+        .song
+        .as_ref()
+        .expect("song")
+        .takes
+        .iter()
+        .find(|take| take.id == fresh_id)
+        .expect("the fresh row");
+    assert_eq!(take.name.as_deref(), Some("Winter chorus"));
+}
+
+#[test]
 fn fresh_try_again_discards_the_take_and_records_again() {
     let root = TempRoot::new("fresh-try-again");
     let state = recorded_fresh_state(&root);
@@ -2992,7 +3060,7 @@ fn an_unsupported_channel_pick_is_refused_and_explained() {
 }
 
 #[test]
-fn take_menu_offers_the_four_row_actions() {
+fn take_menu_offers_the_six_row_actions() {
     let mut state = AppState::default();
     scene_armed(&mut state);
     let id = state
@@ -3011,6 +3079,8 @@ fn take_menu_offers_the_four_row_actions() {
         "the row's press handler is not also opening review"
     );
     for key in [
+        format!("take-edit-{id}"),
+        format!("take-rename-{id}"),
         format!("take-play-{id}"),
         format!("take-main-{id}"),
         format!("take-reveal-{id}"),
