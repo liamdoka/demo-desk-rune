@@ -109,8 +109,8 @@ pub mod type_ {
         }
     }
 
-    /// Hero display (the Takes header, the pinned take): 25 bold, scale capped at 1.15× because
-    /// its containers are height-fixed.
+    /// Hero display (the pinned take): 25 bold, scale capped at 1.15× because its containers
+    /// are height-fixed.
     pub fn display(k: &Kit) -> TextStyle {
         capped(TextStyle::new(25.0, 700.0).lh(30.0), k, 1.15)
     }

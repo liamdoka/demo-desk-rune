@@ -27,11 +27,16 @@ pub(super) fn list(s: &AppState, k: &Kit, pinned: Option<TakeId>, layer: &mut Ve
         .min_h(0.0)
         .gap(2.0);
     let Some(song) = s.doc.song.as_ref() else {
-        return list.child(
-            text("No song loaded")
-                .font(type_::meta(k))
-                .color(k.c.text_faint),
-        );
+        return list.child(chrome::empty_state(
+            k,
+            chrome::EmptyState {
+                key: "takes-no-song",
+                icon: Some(&chrome::icons::SONG),
+                title: "No song loaded",
+                hint: "Open a song to record a take.",
+                action: None,
+            },
+        ));
     };
     // A fresh review hides its just-recorded take until Done reveals it: the row is already in
     // the document (the recording inserted it), so the list filters it — and its count — out.
@@ -45,7 +50,24 @@ pub(super) fn list(s: &AppState, k: &Kit, pinned: Option<TakeId>, layer: &mut Ve
         .iter()
         .filter(|take| Some(take.id) != pinned && Some(take.id) != hidden)
         .count();
-    if pinned.is_some() && count == 0 {
+    // Zero rows need no heading: the count is noise, and while the first take records or sits
+    // in fresh review the sheet below owns the state — the empty prompt would contradict it.
+    if count == 0 {
+        if song.takes.is_empty()
+            && s.console.capture.attempt().is_none()
+            && s.console.reviewing().is_none()
+        {
+            return list.child(chrome::empty_state(
+                k,
+                chrome::EmptyState {
+                    key: "takes-empty",
+                    icon: Some(&chrome::icons::MIC),
+                    title: copy::EMPTY_TAKES_TITLE,
+                    hint: copy::EMPTY_TAKES_HINT,
+                    action: None,
+                },
+            ));
+        }
         return list;
     }
     list = list.child(
@@ -68,15 +90,6 @@ pub(super) fn list(s: &AppState, k: &Kit, pinned: Option<TakeId>, layer: &mut Ve
                     .color(k.c.text_faint),
             ),
     );
-    if song.takes.is_empty() {
-        return list.child(
-            text("Press record to capture the first take.")
-                .font(type_::meta(k))
-                .color(k.c.text_faint)
-                .wrap()
-                .py(space::S1),
-        );
-    }
     let mut rows = col().w_full().gap(2.0);
     let main_id = main_take(song).map(|take| take.id);
     for take in song
@@ -565,6 +578,106 @@ mod tests {
         let mut rt = Runtime::new(state, crate::ui::shell::view, (1180.0, 760.0), env);
         rt.frame(0.0);
         rt
+    }
+
+    #[test]
+    fn a_song_with_no_takes_shows_one_centred_empty_state() {
+        let root = TempRoot::new("takes-empty");
+        let mut s = state(&root);
+        let song = crate::domain::fixtures::empty_song();
+        s.selection = Selection::Song(song.id);
+        s.doc.song = Some(song);
+        let rt = runtime(s);
+
+        assert!(rt.find("takes-empty").is_some(), "the empty state mounts");
+        let texts: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter_map(|element| element.text)
+            .collect();
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == crate::copy::EMPTY_TAKES_TITLE)
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == crate::copy::EMPTY_TAKES_HINT)
+        );
+        assert!(
+            !texts.iter().any(|text| text == "All takes"),
+            "a zero count needs no heading: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text == "Takes"),
+            "the pane heading is gone: {texts:?}"
+        );
+
+        // The hint sits on the pane's centre line, and the state fills the list's height.
+        let ([console_x, _, console_w, _], _) =
+            rt.presented("console").expect("the console mounts");
+        let hint = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.text.as_deref() == Some(crate::copy::EMPTY_TAKES_HINT))
+            .expect("the hint text is mounted");
+        let hint_center = hint.rect[0] + hint.rect[2] / 2.0;
+        assert!(
+            (hint_center - (console_x + console_w / 2.0)).abs() < 1.0,
+            "the hint is centred in the pane"
+        );
+        let ([_, _, _, empty_h], _) = rt.presented("takes-empty").expect("the empty state");
+        let ([_, _, _, list_h], _) = rt.presented("take-list").expect("the list mounts");
+        assert!(
+            empty_h >= list_h - 1.0,
+            "the empty state fills the list ({empty_h} of {list_h} pt)"
+        );
+    }
+
+    #[test]
+    fn no_song_shows_a_prompt_instead_of_a_bare_top_line() {
+        let root = TempRoot::new("takes-no-song");
+        let mut s = state(&root);
+        s.doc.song = None;
+        s.selection = Selection::None;
+        let rt = runtime(s);
+
+        assert!(rt.find("takes-no-song").is_some(), "the prompt mounts");
+    }
+
+    #[test]
+    fn a_first_recording_does_not_keep_the_press_record_prompt() {
+        let root = TempRoot::new("takes-empty-recording");
+        let mut s = state(&root);
+        let song = crate::domain::fixtures::empty_song();
+        let song_id = song.id;
+        s.selection = Selection::Song(song_id);
+        s.doc.song = Some(song);
+        s.console.capture = crate::ui::console::Capture::Recording {
+            attempt: 1,
+            started: 0.0,
+            take_number: 1,
+            target: None,
+            plan: crate::ui::console::TakePlan {
+                song: song_id,
+                section: None,
+                section_title: crate::domain::ENTIRE_SONG.to_string(),
+                number: 1,
+                file: "Takes/Take_1.m4a".to_string(),
+                created_at: "2026-12-12T00:00:00Z".to_string(),
+            },
+        };
+        let rt = runtime(s);
+
+        assert!(
+            rt.find("takes-empty").is_none(),
+            "the recording sheet below is the state; no press-record prompt"
+        );
+        assert!(
+            rt.find("recording-sheet").is_some(),
+            "the recording surface owns the pane"
+        );
     }
 
     /// The end-to-end right-click: a secondary click on a take row selects it (Finder-like) and
