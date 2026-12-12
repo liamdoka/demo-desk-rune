@@ -240,6 +240,12 @@ pub mod icons {
         view: 16.0,
         body: r#"<circle cx="3.3" cy="8" r="1.15" fill="currentColor"/><circle cx="8" cy="8" r="1.15" fill="currentColor"/><circle cx="12.7" cy="8" r="1.15" fill="currentColor"/>"#,
     };
+    /// A pencil, for renaming a take in place.
+    pub static PENCIL: Icon = Icon {
+        name: "demo-desk-pencil",
+        view: 16.0,
+        body: r#"<path d="M3.1 12.9L3.8 9.8L10.6 3a1.7 1.7 0 0 1 2.4 0l.2.2a1.7 1.7 0 0 1 0 2.4L6.4 12.2L3.1 12.9Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/><path d="M9.6 4L12 6.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#,
+    };
     /// Corner brackets: collapse the side rails for Focus Mode.
     pub static FOCUS: Icon = Icon {
         name: "demo-desk-focus",

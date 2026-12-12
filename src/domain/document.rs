@@ -476,6 +476,18 @@ impl Song {
         true
     }
 
+    /// Set a take's optional custom name, normalized by [`super::normalize_take_name`]. A
+    /// blank name clears the override and restores the derived display name. Returns `false`
+    /// when the take does not exist.
+    pub fn set_take_name(&mut self, take: TakeId, name: Option<String>) -> bool {
+        let normalized = name.and_then(|name| super::normalize_take_name(&name));
+        let Some(take) = self.takes.iter_mut().find(|candidate| candidate.id == take) else {
+            return false;
+        };
+        take.name = normalized;
+        true
+    }
+
     /// Normalize every line's chords. Editors run this before persisting.
     pub fn normalize(&mut self) {
         for line in &mut self.lines {
@@ -515,8 +527,8 @@ impl Chord {
 }
 
 /// A recorded take. `section` is the anchor (`None` means "Entire song", or a deleted section
-/// whose snapshot was kept); the display name is derived from `section_snapshot` + `number`,
-/// never stored.
+/// whose snapshot was kept); an optional custom `name` overrides the derived
+/// `section_snapshot` + `number` display name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Take {
     pub id: TakeId,
@@ -524,6 +536,11 @@ pub struct Take {
     pub section: Option<SectionId>,
     #[serde(default)]
     pub section_snapshot: String,
+    /// Optional custom display name. `None` keeps the derived `"<section> (take N)"` name;
+    /// `set_take_name` normalizes and clears blanks. Documents written before names existed
+    /// deserialize with `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Song-wide recording order: `max + 1`, gaps are never reused.
     #[serde(default)]
     pub number: u16,

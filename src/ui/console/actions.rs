@@ -16,7 +16,7 @@ use crate::audio::playback::{PROGRESS_CADENCE, Playback, PlaybackError, Playback
 use crate::audio::waveform::PeaksFile;
 use crate::domain::{
     ENTIRE_SONG, SectionId, SectionView, SongId, Take, TakeId, format_timestamp, next_take_number,
-    normalize_take_tags,
+    normalize_take_name, normalize_take_tags, take_default_title,
 };
 use crate::store::{Store, StoreError};
 
@@ -508,7 +508,31 @@ pub fn assign_take_tags(s: &mut AppState, take: TakeId, tags: Vec<String>) -> bo
     changed
 }
 
-// --- take info editor ---------------------------------------------------------
+/// Replace a take's optional custom name through the domain rule. A blank name clears the
+/// override (the row falls back to `Take N`). Queues the edited document for autosave and
+/// returns whether the stored name actually changed.
+pub fn assign_take_name(s: &mut AppState, take: TakeId, name: Option<String>) -> bool {
+    let Some(song) = s.doc.song.as_mut() else {
+        return false;
+    };
+    let before = song
+        .takes
+        .iter()
+        .find(|candidate| candidate.id == take)
+        .and_then(|existing| existing.name.clone());
+    if !song.set_take_name(take, name) {
+        return false;
+    }
+    let changed = song
+        .takes
+        .iter()
+        .find(|candidate| candidate.id == take)
+        .is_some_and(|existing| existing.name != before);
+    if changed {
+        s.console.pending_save = true;
+    }
+    changed
+}
 
 /// Parse the tags field: values separated by spaces or commas, then normalized by the one
 /// domain rule (trimmed, one leading `#` stripped, lowercased, de-duplicated).
@@ -526,8 +550,8 @@ pub(super) fn staged_take_info_tags(s: &AppState) -> Vec<String> {
 }
 
 /// Open the take-info editor for one take: close the take menus, the record-destination
-/// menu and the Input & Mix / Metronome popovers, then stage the take's stored tags
-/// (`#tag` joined by spaces) and its current section. Nothing is saved until Save.
+/// menu and the Input & Mix / Metronome popovers, then stage the custom name, the stored
+/// tags (`#tag` joined by spaces) and the current section. Nothing is saved until Save.
 pub fn open_take_info(s: &mut AppState, take_id: TakeId) {
     s.console.menu_take = None;
     s.console.take_context = None;
@@ -542,6 +566,7 @@ pub fn open_take_info(s: &mut AppState, take_id: TakeId) {
     else {
         return;
     };
+    let name = take.name.clone().unwrap_or_default();
     let tags = take
         .tags
         .iter()
@@ -551,6 +576,7 @@ pub fn open_take_info(s: &mut AppState, take_id: TakeId) {
     let section = take.section;
     s.console.take_info = Some(TakeInfo {
         take: take_id,
+        name: TextEdit::new(name),
         tags: TextEdit::new(tags),
         section,
         section_open: false,
@@ -620,9 +646,97 @@ pub fn save_take_info(s: &mut AppState, tx: &mut Tx) {
         return;
     };
     let tags = parse_take_info_tags(&info.tags.text);
+    assign_take_name(s, info.take, Some(info.name.text.clone()));
     assign_take_tags(s, info.take, tags);
     assign_take_section(s, info.take, info.section);
     flush_pending(s, tx);
+}
+
+// --- inline take rename ------------------------------------------------------
+
+/// Focus the take's title for in-place rename, seeded with its effective name and fully
+/// selected. One rename at a time, like the library row; menus close first.
+pub fn begin_take_rename(s: &mut AppState, take_id: TakeId) {
+    if s.console.renaming.is_some() {
+        return;
+    }
+    let Some(take) = s
+        .doc
+        .song
+        .as_ref()
+        .and_then(|song| song.takes.iter().find(|take| take.id == take_id))
+    else {
+        return;
+    };
+    let text = crate::domain::take_title(take);
+    s.console.take_rename = TextEdit::new(text.clone());
+    s.console.take_rename.focused = true;
+    s.console.take_rename.set_selection(0, text.len());
+    s.console.renaming = Some(take_id);
+    s.console.menu_take = None;
+    s.console.take_context = None;
+}
+
+/// Return in the inline field: store the name, then return focus to the surface that owns
+/// the title (the row, or the fresh review's Done key where the row is hidden).
+pub fn commit_take_rename(s: &mut AppState, tx: &mut Tx) {
+    let Some(id) = apply_take_rename(s) else {
+        return;
+    };
+    let anchor = if fresh_review_owns(s, id) {
+        "review-done".to_string()
+    } else {
+        format!("take-{id}")
+    };
+    tx.focus(anchor, false);
+}
+
+/// Focus lost from the inline field commits, Finder-style, without pulling focus back.
+pub(super) fn commit_take_rename_on_blur(s: &mut AppState, _tx: &mut Tx) {
+    let _ = apply_take_rename(s);
+}
+
+/// Escape in the inline field: nothing reaches the document, and focus returns to the title's
+/// owning surface.
+pub fn cancel_take_rename(s: &mut AppState, tx: &mut Tx) {
+    let Some(id) = s.console.renaming.take() else {
+        return;
+    };
+    s.console.take_rename.focused = false;
+    let anchor = if fresh_review_owns(s, id) {
+        "review-name".to_string()
+    } else {
+        format!("take-{id}")
+    };
+    tx.focus(anchor, false);
+}
+
+/// Commit a name still being edited without moving focus; used when the review closes under
+/// the field. Returns the take that was renamed, if one was open.
+fn apply_take_rename(s: &mut AppState) -> Option<TakeId> {
+    let id = s.console.renaming.take()?;
+    let text = s.console.take_rename.text.clone();
+    s.console.take_rename.focused = false;
+    s.console.renaming = None;
+    let name = s
+        .doc
+        .song
+        .as_ref()
+        .and_then(|song| song.takes.iter().find(|take| take.id == id))
+        .map(|take| {
+            let default = take_default_title(take);
+            normalize_take_name(&text).filter(|name| *name != default)
+        });
+    if let Some(name) = name {
+        assign_take_name(s, id, name);
+    }
+    Some(id)
+}
+
+fn fresh_review_owns(s: &AppState, id: TakeId) -> bool {
+    s.console
+        .reviewing()
+        .is_some_and(|review| review.fresh && review.take_id == id)
 }
 
 /// The record key in `Recording`: stop and finalise. Returns whether it transitioned.
@@ -985,6 +1099,10 @@ pub(super) fn remove_take_now(s: &mut AppState, take_id: TakeId) {
     if s.console.selected_take == Some(take_id) {
         s.console.selected_take = None;
     }
+    if s.console.renaming == Some(take_id) {
+        s.console.renaming = None;
+        s.console.take_rename.focused = false;
+    }
     if s.console.auditioned_take == Some(take_id) {
         // The row is gone now, so its audio must not keep playing (or paint progress)
         // behind the take that replaces it as main.
@@ -1336,6 +1454,8 @@ pub fn forget_playback(s: &mut AppState) {
     s.audio.playback.unload();
     s.console.auditioned_take = None;
     s.console.selected_take = None;
+    s.console.renaming = None;
+    s.console.take_rename.focused = false;
     s.console.elapsed_text.set("0:00");
 }
 
@@ -1343,12 +1463,17 @@ pub fn forget_playback(s: &mut AppState) {
 /// draft trim to the just-recorded row and the takes list reveals it. Forks from the existing
 /// review's Done, which stays disabled while its draft is unsaved.
 pub fn finish_fresh_review(s: &mut AppState) -> bool {
-    if !s
+    let Some(review) = s
         .console
         .reviewing()
-        .is_some_and(|review| review.fresh && !review.missing)
-    {
+        .filter(|review| review.fresh && !review.missing)
+        .cloned()
+    else {
         return false;
+    };
+    // A name still in the field commits with Done, before the row is revealed.
+    if s.console.renaming == Some(review.take_id) {
+        let _ = apply_take_rename(s);
     }
     stop_review(s);
     if handle(s, Event::CloseReview) {

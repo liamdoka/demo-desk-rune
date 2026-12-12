@@ -36,6 +36,10 @@ pub const BARE_KEYS: &[BareKey] = &[
         action: "Rename selection",
     },
     BareKey {
+        keys: &["F2"],
+        action: "Rename take",
+    },
+    BareKey {
         keys: &["Delete"],
         action: "Delete selection",
     },
@@ -113,9 +117,12 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             escape(s, tx);
             true
         }
-        // Finder-style rename. Counts only when the key would otherwise press nothing: with no
-        // focus at all, or focus in the sidebar's list.
+        // Finder-style rename. The selected take's own row wins; otherwise the key keeps its
+        // sidebar meaning (no focus, or focus in the sidebar list).
+        Key::Enter if take_row_focused(s, tx) => rename_take(s),
         Key::Enter if returns_to_list(tx) => rename_selection(s, tx),
+        // Portable rename shortcut for Windows/Linux muscle memory (macOS keeps Return).
+        Key::Function(2) if take_rename_available(s, tx) => rename_take(s),
         // Never while typing (guarded above); the confirm rules live in the owning modules.
         Key::Delete => delete_selection(s, tx),
         _ => false,
@@ -232,6 +239,35 @@ fn delete_selection(s: &mut AppState, _tx: &mut Tx) -> bool {
 /// its own activation (`El::press_on_return`).
 fn returns_to_list(tx: &Tx) -> bool {
     tx.focused().is_none() || tx.focus_within("sidebar-list")
+}
+
+/// Whether focus is on the selected take's own row. Return from a child control (play, menu)
+/// stays that control's press.
+fn take_row_focused(s: &AppState, tx: &Tx) -> bool {
+    let Some(id) = s.console.selected_take else {
+        return false;
+    };
+    let row = format!("take-{id}");
+    tx.focused().is_some_and(|focused| focused == row)
+}
+
+/// F2 renames the selected take from anywhere in the console, including the fresh review
+/// where the row itself is hidden until Done.
+fn take_rename_available(s: &AppState, tx: &Tx) -> bool {
+    s.console.selected_take.is_some()
+        && s.console.renaming.is_none()
+        && (tx.focused().is_none() || tx.focus_within("console"))
+}
+
+fn rename_take(s: &mut AppState) -> bool {
+    let Some(id) = s.console.selected_take else {
+        return false;
+    };
+    if s.console.renaming.is_some() {
+        return false;
+    }
+    crate::ui::console::begin_take_rename(s, id);
+    true
 }
 
 #[cfg(test)]
@@ -789,6 +825,46 @@ mod tests {
             matches!(focused, Some(key) if key == format!("take-{take}") || key == format!("take-menu-{take}")),
             "focus returns to the row/menu, got {focused:?}"
         );
+    }
+
+    /// Return on the selected take's own row is Finder-style rename; the field mounts focused.
+    #[test]
+    fn return_on_the_selected_take_row_opens_inline_rename() {
+        let root = TempRoot::new("keys-take-rename-return");
+        let mut rt = runtime(song_state(&root));
+        let take = rt.state.doc.song.as_ref().expect("fixture").takes[0].id;
+        rt.click(&format!("take-{take}"));
+        rt.frame(0.0);
+        assert!(rt.state.console.reviewing().is_none());
+
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        rt.frame(0.0);
+
+        assert_eq!(rt.state.console.renaming, Some(take));
+        assert!(
+            rt.find(&format!("take-rename-field-{take}")).is_some(),
+            "the title became an editable field"
+        );
+    }
+
+    /// F2 is the portable take-rename shortcut, even with no focus.
+    #[test]
+    fn f2_renames_the_selected_take() {
+        let root = TempRoot::new("keys-take-rename-f2");
+        let mut rt = runtime(song_state(&root));
+        let take = rt.state.doc.song.as_ref().expect("fixture").takes[0].id;
+
+        rt.key(KeyEvent {
+            key: Key::Function(2),
+            mods: Mods::default(),
+        });
+        rt.frame(0.0);
+
+        assert_eq!(rt.state.console.renaming, Some(take));
+        assert!(rt.find(&format!("take-rename-field-{take}")).is_some());
     }
 
     #[test]

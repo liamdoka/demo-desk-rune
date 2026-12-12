@@ -235,6 +235,24 @@ pub fn scene_countdown(s: &mut AppState) {
     };
 }
 
+/// Scene `console-rename`: a take title open in place in the list.
+pub fn scene_rename(s: &mut AppState) {
+    scene_armed(s);
+    let Some(id) = s
+        .doc
+        .song
+        .as_ref()
+        .and_then(|song| song.takes.first().map(|take| take.id))
+    else {
+        return;
+    };
+    super::begin_take_rename(s, id);
+    s.console.take_rename.text = "Chorus — doubled".to_string();
+    s.console
+        .take_rename
+        .set_selection(0, "Chorus — doubled".len());
+}
+
 /// Scene `console-recording`: a live take with meter and waveform (fake backend, no disk).
 pub fn scene_recording(s: &mut AppState) {
     let song = scene_song(s);

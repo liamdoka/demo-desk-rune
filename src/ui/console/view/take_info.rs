@@ -10,7 +10,7 @@ use rune_kit::{
 };
 
 use crate::app::AppState;
-use crate::domain::ENTIRE_SONG;
+use crate::domain::{ENTIRE_SONG, take_default_title};
 use crate::theme::{space, type_};
 
 use super::super::actions::staged_take_info_tags;
@@ -59,9 +59,17 @@ fn body(s: &AppState, k: &Kit, take: crate::domain::TakeId) -> El {
         return el();
     };
     let row_key = format!("take-{take}");
+    let name_submit_key = row_key.clone();
     let submit_key = row_key.clone();
     let cancel_key = row_key.clone();
     let save_key = row_key;
+    let default_name = s
+        .doc
+        .song
+        .as_ref()
+        .and_then(|song| song.takes.iter().find(|candidate| candidate.id == take))
+        .map(take_default_title)
+        .unwrap_or_default();
 
     let mut tags_preview = row()
         .key("take-info-tag-preview")
@@ -81,10 +89,48 @@ fn body(s: &AppState, k: &Kit, take: crate::domain::TakeId) -> El {
         .key("take-info-body")
         .w_full()
         .gap(space::S2)
+        .child(text("NAME").font(type_::section(k)).color(k.c.text_faint))
+        .child(
+            el().w_full()
+                .h(30.0)
+                .radius(k.radius.sm)
+                .border(1.0, k.c.border_base)
+                .fill(k.c.bg_base)
+                .px(8.0)
+                .center_y()
+                .child(
+                    text_input(&info.name, type_::label(k))
+                        .key("take-info-name")
+                        .w_full()
+                        .single_line()
+                        .label("Take name")
+                        .placeholder(default_name.clone(), k.c.text_faint)
+                        .color(k.c.text_base)
+                        .caret(k.c.text_base, k.selection())
+                        .on_edit(|s: &mut AppState| match s.console.take_info.as_mut() {
+                            Some(info) => &mut info.name,
+                            None => &mut s.console.take_info_scratch,
+                        })
+                        .on_submit(move |s: &mut AppState, tx: &mut Tx| {
+                            save_take_info(s, tx);
+                            tx.focus(name_submit_key.clone(), false);
+                        }),
+                ),
+        )
+        .child(
+            text(format!(
+                "Leave blank to use the default name, {default_name}."
+            ))
+            .key("take-info-name-help")
+            .font(type_::meta(k))
+            .color(k.c.text_faint)
+            .wrap(),
+        )
         .child(
             text("SECTION")
                 .font(type_::section(k))
-                .color(k.c.text_faint),
+                .color(k.c.text_faint)
+                .mt(space::S1),
         )
         .child(section_trigger(s, k))
         .child(
