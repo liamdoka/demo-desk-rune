@@ -99,8 +99,6 @@ pub fn view(s: &AppState, k: &Kit) -> El {
         .padding(metrics::CONSOLE_PAD)
         .pb(0.0);
 
-    pane = pane.child(header(k));
-
     if let Some((song, take)) = pinned {
         pane = pane.child(quick::pinned_card(s, k, song, take, &mut layer));
     }
@@ -167,14 +165,6 @@ fn shows_strip(s: &AppState, pinned_id: Option<crate::domain::TakeId>) -> bool {
                 || (s.audio.playback.is_active() && s.console.auditioned_take != pinned_id)
         }
     }
-}
-
-fn header(k: &Kit) -> El {
-    row()
-        .key("console-header")
-        .w_full()
-        .center_y()
-        .child(text("Takes").font(type_::display(k)).color(k.c.text_base))
 }
 
 fn input_chip(s: &AppState, k: &Kit) -> El {

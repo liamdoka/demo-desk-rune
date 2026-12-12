@@ -1436,32 +1436,23 @@ fn footer_keeps_bottom_clearance_under_the_record_section() {
 }
 
 #[test]
-fn console_header_names_only_the_takes_inspector() {
+fn the_console_has_no_pane_heading_above_the_takes() {
     let root = TempRoot::new("console-header");
     let state = app_with(song_in(&root), &root);
-    let song_name = state.doc.song.as_ref().expect("fixture song").name.clone();
     let rt = render(state);
 
-    let header = rt
-        .elements()
-        .into_iter()
-        .find(|element| element.key.as_deref() == Some("console-header"))
-        .expect("the console header is mounted");
-    let prefix = format!("{}/", header.path);
+    assert!(
+        rt.find("console-header").is_none(),
+        "the Takes pane heading is gone"
+    );
     let texts: Vec<String> = rt
         .elements()
         .into_iter()
-        .filter(|element| element.path.starts_with(&prefix))
         .filter_map(|element| element.text)
         .collect();
-    assert_eq!(
-        texts,
-        vec!["Takes".to_string()],
-        "the header shows only the Takes title"
-    );
     assert!(
-        !texts.iter().any(|text| text.contains(&song_name)),
-        "the header must not repeat the song name: {texts:?}"
+        !texts.iter().any(|text| text == "Takes"),
+        "the pane opens on its content, not a heading: {texts:?}"
     );
 }
 

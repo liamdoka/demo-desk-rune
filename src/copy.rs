@@ -2,6 +2,8 @@
 
 pub const EMPTY_LIBRARY_TITLE: &str = "No songs yet";
 pub const EMPTY_LIBRARY_HINT: &str = "Start a draft and it will appear here.";
+pub const EMPTY_TAKES_TITLE: &str = "No takes yet";
+pub const EMPTY_TAKES_HINT: &str = "Press ⌘R to capture the first take.";
 pub const NEW_SONG: &str = "New Song";
 
 pub const SONGS_HEADER: &str = "SONGS";
