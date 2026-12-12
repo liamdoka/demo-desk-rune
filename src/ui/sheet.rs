@@ -1339,7 +1339,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
             at,
             gap,
             el().a11y_hidden()
-                .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+                .on_press(move |s: &mut AppState, tx: &mut Tx| {
                     s.doc.edit.set_caret(at);
                     tx.focus("lyrics", false);
                 }),

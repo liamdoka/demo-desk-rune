@@ -7,7 +7,7 @@ rustup toolchain install                     # reads rust-toolchain.toml: 1.99.1
 xcode-select --install                       # clang, Metal, codesign/notarytool
 ```
 
-Rune is pre-release and pinned by **one revision**. The `rune` dependency and all nine
+Rune is pre-release and pinned by **one revision**. The `rune`/`rune-kit` dependencies and all five
 `[patch.crates-io]` entries in `Cargo.toml` must carry the same URL and `rev`; Cargo does not inherit
 patches from a dependency. `scripts/check-pins.sh Cargo.toml` fails if they drift.
 

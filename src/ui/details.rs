@@ -468,7 +468,7 @@ fn tiny_choice(
     headless::Button::new(cell.child(face))
         .label(label.to_owned())
         .pressed(selected)
-        .on_press_tx(on_press)
+        .on_press(on_press)
         .build()
 }
 
@@ -736,7 +736,7 @@ pub fn details_body(s: &AppState, k: &Kit) -> El {
                 Button::new("Done")
                     .variant(ButtonVariant::Submit)
                     .control_size(ControlSize::Small)
-                    .on_press_tx(done)
+                    .on_press(done)
                     .help("Done (⌘↩)")
                     .build(k)
                     .default_button()
@@ -841,7 +841,7 @@ pub fn section_body(s: &AppState, k: &Kit) -> El {
             Button::new("Cancel")
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
-                .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
+                .on_press(|s: &mut AppState, tx: &mut Tx| {
                     crate::ui::save::flush(s, tx);
                     s.details.section = SectionDraft::default();
                     s.overlays.close();
@@ -854,7 +854,7 @@ pub fn section_body(s: &AppState, k: &Kit) -> El {
                 .variant(ButtonVariant::Submit)
                 .control_size(ControlSize::Small)
                 .disabled(blank)
-                .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
+                .on_press(|s: &mut AppState, tx: &mut Tx| {
                     save_section(s, tx);
                 })
                 .build(k)

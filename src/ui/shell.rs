@@ -231,7 +231,7 @@ fn toolbar(s: &AppState, k: &Kit) -> Toolbar {
                 .shortcut("⇧⌘F")
                 .pressed(s.focus_mode)
                 .disabled(recording)
-                .on_press_tx(toggle_focus_mode)
+                .on_press(toggle_focus_mode)
                 .build(k)
                 .key("toolbar-focus"),
         )
@@ -241,7 +241,7 @@ fn toolbar(s: &AppState, k: &Kit) -> Toolbar {
             Button::new(ADD_CHORD_LABEL)
                 .icon(&chrome::icons::CHORD)
                 .control_size(ControlSize::Small)
-                .on_press_tx(crate::actions::add_chord)
+                .on_press(crate::actions::add_chord)
                 .build(k)
                 .key("toolbar-add-chord"),
         )
@@ -255,7 +255,7 @@ fn toolbar(s: &AppState, k: &Kit) -> Toolbar {
                         .label(MORE_LABEL)
                         .help(MORE_LABEL)
                         .expanded(s.overlays.more)
-                        .on_press_tx(|s: &mut AppState, _tx: &mut Tx| {
+                        .on_press(|s: &mut AppState, _tx: &mut Tx| {
                             // The menu is anchored to this button by its element key, so a
                             // keyboard or VoiceOver press opens it here too (no press point).
                             s.overlays.more = true;
@@ -296,7 +296,7 @@ fn song_title_button(s: &AppState, k: &Kit) -> El {
         .shortcut("⌘I")
         // Every entry point goes through the action so the fields are seeded from the document
         // before the overlay appears (#30).
-        .on_press_tx(crate::actions::song_details)
+        .on_press(crate::actions::song_details)
         .build(k)
         .key("toolbar-details")
         // The band lives on the button, not the label: a minimum on the label would push the

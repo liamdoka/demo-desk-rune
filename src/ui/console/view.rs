@@ -325,7 +325,7 @@ pub(super) fn record_key(s: &AppState, k: &Kit) -> El {
         // Disabled keys carry no press handler, so the key cannot invite an inert press (#51).
         return key;
     }
-    key.on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+    key.on_press(move |s: &mut AppState, tx: &mut Tx| {
         let acted = if recording {
             stop_recording(s)
         } else if busy {
@@ -647,7 +647,7 @@ fn transport(s: &AppState, k: &Kit) -> El {
                 .control_size(ControlSize::Small)
                 .label(if playing { PAUSE_LABEL } else { PLAY_LABEL })
                 .disabled(capture_in_progress)
-                .on_press_tx(crate::actions::toggle_playback)
+                .on_press(crate::actions::toggle_playback)
                 .build(k)
                 .key("strip-play"),
         )
