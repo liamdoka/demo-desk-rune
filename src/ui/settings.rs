@@ -996,19 +996,14 @@ fn recently_deleted_row(s: &AppState, k: &Kit, song: &SongSummary, last: bool) -
 
 fn deleted_meta(now: OffsetDateTime, archived_at: Option<&str>) -> String {
     let Some(at) = archived_at.and_then(parse_timestamp) else {
-        return "Deleted".to_owned();
+        return "Deletion date unknown".to_owned();
     };
     let age = (now - at).whole_days().clamp(0, ARCHIVE_TTL_DAYS);
     let left = (ARCHIVE_TTL_DAYS - age).max(0);
-    let when = match age {
-        0 => "today".to_owned(),
-        1 => "yesterday".to_owned(),
-        days => format!("{days} days ago"),
-    };
     match left {
-        0 => format!("Deleted {when} · permanently deleted today"),
-        1 => format!("Deleted {when} · 1 day left"),
-        days => format!("Deleted {when} · {days} days left"),
+        0 => "Deletes today".to_owned(),
+        1 => "1 day left".to_owned(),
+        days => format!("{days} days left"),
     }
 }
 
@@ -1028,12 +1023,6 @@ fn recently_deleted_empty(k: &Kit) -> El {
             text("No deleted songs")
                 .font(type_::title(k))
                 .color(k.c.text_base),
-        )
-        .child(
-            text("Songs you delete will appear here.")
-                .font(type_::label(k))
-                .color(k.c.text_muted)
-                .align(Align::Center),
         )
 }
 
