@@ -12,6 +12,16 @@ pub fn scene_theme_swatches(s: &mut AppState) {
     s.screen = Screen::ThemeSwatches;
 }
 
+/// Scene `error-nothing-to-play`: the shell alert above the workspace floor, the state Play
+/// raises when the song has no take to audition.
+pub fn scene_error_nothing_to_play(s: &mut AppState) {
+    crate::ui::sheet::scene_sheet_empty(s);
+    s.error = Some(crate::app::AppError {
+        kind: ErrorKind::NothingToPlay,
+        detail: "Add or select a take, then press play.".to_owned(),
+    });
+}
+
 /// The visual contract: section colours, surfaces, the chord chip, record red, focus ring and the
 /// hairline. One page, both appearances, no product state.
 pub fn swatch_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
@@ -419,9 +429,16 @@ pub fn error_banner(s: &AppState, k: &Kit) -> Option<El> {
         row()
             .key("error-banner")
             .w_full()
+            .justify_center()
             .px(space::S3)
             .py(space::S1)
-            .child(callout.build(k).w_full()),
+            .child(
+                callout
+                    .build(k)
+                    .key("error-callout")
+                    .w_full()
+                    .max_w(metrics::ERROR_BANNER_MAX_W),
+            ),
     )
 }
 

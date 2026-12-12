@@ -951,6 +951,15 @@ mod tests {
         };
         let rt = runtime(s);
         assert!(rt.find("error-banner").is_some());
+        let ([x, _, width, _], _) = rt.presented("error-callout").expect("the alert mounts");
+        assert!(
+            width <= crate::theme::metrics::ERROR_BANNER_MAX_W + 0.5,
+            "the banner stays a compact card: {width}"
+        );
+        assert!(
+            (x + width / 2.0 - 590.0).abs() < 0.5,
+            "the banner is centred in the 1180 pt window: {x} + {width} / 2"
+        );
     }
 
     /// The kit the shell renders with keeps the theme's tokens and only flips the Escape flag.

@@ -129,6 +129,10 @@ const SCENES: &[Scene] = &[
     }),
     ("error-mic-denied", ui::console::scene_error_mic),
     ("error-missing-file", ui::console::scene_error_missing),
+    (
+        "error-nothing-to-play",
+        ui::chrome::scene_error_nothing_to_play,
+    ),
     ("error-export", ui::overlays::scene_export_error),
     ("export-saved", ui::overlays::scene_export_saved),
     ("theme-swatches", ui::chrome::scene_theme_swatches),
