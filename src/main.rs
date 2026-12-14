@@ -34,6 +34,7 @@ const SCENES: &[Scene] = &[
     ("empty", ui::library::scene_empty),
     ("import-review", ui::import::scene),
     ("import-edit", ui::import::scene_edit),
+    ("import-append", ui::import::scene_append),
     ("import-preparing", ui::import::scene_preparing),
     ("import-reading", ui::import::scene_reading),
     ("import-formatting", ui::import::scene_formatting),

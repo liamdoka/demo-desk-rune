@@ -18,8 +18,13 @@ original with the preview, zoom in as needed, and check the proposed chord posit
 Use **Edit Sheet** to correct the transcription. Write `{Verse}` on a separate line and put
 chords before the syllables they belong to, e.g. `[G]Hall [D/F#]light`. A line like
 `[G][C][D/F#][G]` keeps an instrumental passage. Use **Preview** to check the result.
-**Create Song** saves a new editable song; **Cancel** discards the draft. The original screenshot
-isn’t stored in the library.
+
+Under **Add to**, pick **New Song** to save a new editable song, or **Current Song** to append
+the reviewed lines to the song open in the sheet. Appending is how several screenshots build one
+song: the incoming lines go after the last line, and leading lines without a heading continue
+the current last section. Add a `{Chorus}`-style heading in **Edit Sheet** when the next
+screenshot starts a new section. The song’s title and capo are unchanged when appending.
+**Cancel** discards the draft. The original screenshot isn’t stored in the library.
 
 ## Run locally
 

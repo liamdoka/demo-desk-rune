@@ -129,3 +129,103 @@ fn failed_create_keeps_review_and_no_phantom_row() {
     assert!(rt.state.import.active());
     assert!(!rt.state.import.lines.is_empty());
 }
+
+#[test]
+fn appends_screenshots_to_the_open_song_without_renaming_it() {
+    let root = TempRoot::new("import-append");
+    let mut rt = runtime(&root);
+    let store = sheet::store(&rt.state).unwrap();
+    let original = crate::domain::fixtures::small_song();
+    let line_ids: std::collections::HashSet<_> =
+        original.lines.iter().map(|line| line.id).collect();
+    rt.update(|s, _| {
+        s.doc.store = Some(store.clone());
+        s.selection = Selection::Song(original.id);
+        s.doc.open(original.clone());
+        // An unsaved edit in the live sheet must reach the document before the append rebuild.
+        let edited =
+            s.doc
+                .edit
+                .text
+                .replacen("covered in silver,", "covered in silver and gold,", 1);
+        s.doc.edit.replace_text(edited);
+        s.import.markup = TextEdit::new("[G]A page that starts mid-verse\n[C]and keeps going");
+        s.import.target = Target::Current;
+        s.import.validate();
+    });
+    rt.frame(0.0);
+    assert!(rt.find("import-target/segment1").is_some());
+    assert!(rt.find("import-append").is_some());
+    rt.click("import-append");
+    rt.frame(0.0);
+
+    assert!(!rt.state.import.active());
+    let saved = store.load(original.id).unwrap();
+    assert_eq!(saved.name, original.name);
+    assert_eq!(saved.capo, original.capo);
+    assert_eq!(saved.lines[1].lyrics, "covered in silver and gold,");
+    assert_eq!(saved.lines.len(), original.lines.len() + 2);
+    assert_eq!(
+        saved.sections().len(),
+        original.sections().len(),
+        "an unmarked page continues the last section"
+    );
+    let appended = &saved.lines[original.lines.len()..];
+    assert!(appended.iter().all(|line| line.section.is_none()));
+    assert_eq!(appended[0].lyrics, "A page that starts mid-verse");
+    assert_eq!(appended[0].chords[0].name, "G");
+    assert_eq!(appended[1].lyrics, "and keeps going");
+    assert_eq!(appended[1].chords[0].name, "C");
+    assert!(
+        appended
+            .iter()
+            .all(|line| !line.id.is_nil() && !line_ids.contains(&line.id)),
+        "appended lines get fresh ids"
+    );
+
+    // A second screenshot can start a new section on the same song.
+    rt.update(|s, _| {
+        s.import = Import {
+            phase: Phase::Review,
+            markup: TextEdit::new("{Outro}\n[E]One more page"),
+            target: Target::Current,
+            ..Default::default()
+        };
+        s.import.validate();
+    });
+    rt.frame(0.0);
+    rt.click("import-append");
+    rt.frame(0.0);
+
+    let saved = store.load(original.id).unwrap();
+    assert_eq!(saved.lines.len(), original.lines.len() + 3);
+    assert_eq!(saved.sections().len(), original.sections().len() + 1);
+    assert_eq!(saved.name, original.name);
+    let outro = saved.lines.last().unwrap();
+    assert_eq!(outro.lyrics, "One more page");
+    assert_eq!(outro.section.as_ref().unwrap().title, "Outro");
+    assert_eq!(
+        outro.section.as_ref().unwrap().kind,
+        crate::domain::SectionKind::Outro
+    );
+}
+
+#[test]
+fn append_is_refused_without_an_open_song() {
+    let root = TempRoot::new("import-append-missing");
+    let mut rt = runtime(&root);
+    rt.update(|s, _| {
+        s.import.target = Target::Current;
+        s.import.validate();
+    });
+    rt.frame(0.0);
+    assert!(rt.find("import-append").is_some());
+    assert!(rt.find("import-target/segment1").is_some());
+    rt.click("import-append");
+    rt.frame(0.0);
+    assert!(rt.state.import.active());
+    assert!(
+        rt.state.import.error.is_none(),
+        "the disabled action never ran"
+    );
+}
