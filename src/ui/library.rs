@@ -21,7 +21,7 @@ use crate::copy;
 use crate::domain::{
     LineId, SectionId, SectionView, Song, SongId, Timestamp, format_timestamp, parse_timestamp,
 };
-use crate::store::{MigrationReport, ScanProblem, SongSummary, Store, StoreError, SweepReport};
+use crate::store::{ScanProblem, SongSummary, Store, StoreError, SweepReport};
 use crate::theme::{self, metrics, space};
 use crate::ui::chrome;
 use crate::ui::overlays::OverlayKey;
@@ -93,15 +93,11 @@ fn row_menu_key(menu: &'static str, target: RowTarget) -> String {
 
 /// The launch pipeline's last outcome: the reports it produced and every visible failure.
 ///
-/// A failed import or sweep does not stop the scan: the library still opens with whatever songs
-/// are readable. The sidebar turns a non-empty [`failure`](launch::failure) into a callout with
-/// Retry, and a retry is safe because the import skips documents already on disk.
+/// A failed sweep does not stop the scan: the library still opens with whatever songs are
+/// readable. The sidebar turns a non-empty [`failure`](launch::failure) into a callout with
+/// Retry, and a retry is safe because the scan is read-only.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LaunchHealth {
-    /// The one-time SwiftData import report from the last launch attempt.
-    pub migration: Option<MigrationReport>,
-    /// Why the import failed. The source and backup are left untouched, so Retry is safe.
-    pub migration_error: Option<String>,
     /// The launch sweep's result, including any housekeeping problems.
     pub sweep: Option<SweepReport>,
     /// Documents the scan could not read (corrupt, or written by a newer schema).
@@ -146,7 +142,7 @@ pub struct Library {
     pub scanning: bool,
     /// Generation fence for the in-flight scan (engineering standard 14).
     pub generation: u64,
-    /// Import, sweep and scan reports from the last launch attempt, plus any failure to show.
+    /// Sweep and scan reports from the last launch attempt, plus any failure to show.
     pub launch: LaunchHealth,
 }
 
@@ -432,8 +428,8 @@ pub fn ensure_loaded(s: &mut AppState, tx: &mut Tx) -> bool {
     launch::ensure_loaded(s, tx)
 }
 
-/// Re-runs the launch pipeline after a visible failure. The import skips documents already on
-/// disk, so a retry never rewrites an existing `song.json`.
+/// Re-runs the launch pipeline after a visible failure. The scan is read-only, so a retry never
+/// rewrites an existing `song.json`.
 pub fn retry_launch(s: &mut AppState, tx: &mut Tx) {
     launch::retry_launch(s, tx);
 }
@@ -779,7 +775,7 @@ fn new_song_button(k: &Kit) -> El {
 }
 
 /// The launch failure callout: the full detail from the worker plus a Retry that clears the
-/// health state and re-runs import → sweep → scan. It sits in the sidebar so a failed launch is
+/// health state and re-runs sweep → scan. It sits in the sidebar so a failed launch is
 /// visible even when the scan produced no rows.
 fn launch_callout(k: &Kit, detail: &str) -> El {
     row()

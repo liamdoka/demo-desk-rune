@@ -1,4 +1,4 @@
-//! Document persistence, library scanning, housekeeping and SwiftData import.
+//! Document persistence, library scanning, and housekeeping.
 //!
 //! Blocking filesystem work runs on workers. A [`Store`] holds the songs root and can be cloned
 //! into a worker job.
@@ -6,7 +6,6 @@
 pub mod paths;
 pub mod session;
 
-mod migrate;
 mod scan;
 mod sweep;
 mod write;
@@ -25,7 +24,6 @@ use uuid::Uuid;
 
 use crate::domain::{SectionId, Song, SongId, Timestamp};
 
-pub use migrate::MigrationReport;
 pub use scan::{ScanProblem, ScanReport, SongSummary};
 pub use sweep::SweepReport;
 pub use write::{ExportWrite, write_export};
@@ -59,11 +57,6 @@ pub enum StoreError {
     },
     /// A document or take path that is malformed, not a transport failure.
     Corrupt {
-        path: PathBuf,
-        reason: String,
-    },
-    /// The SwiftData import could not proceed. The source and backup are untouched.
-    Migration {
         path: PathBuf,
         reason: String,
     },
@@ -116,9 +109,6 @@ impl fmt::Display for StoreError {
                 path.display()
             ),
             Self::Corrupt { path, reason } => write!(formatter, "{}: {reason}", path.display()),
-            Self::Migration { path, reason } => {
-                write!(formatter, "migration from {}: {reason}", path.display())
-            }
             Self::Settings { reason } => write!(formatter, "preferences: {reason}"),
         }
     }
@@ -175,29 +165,21 @@ impl Store {
     }
 
     /// A store at `root` (the songs folder, not its parent) for tests and scenes.
-    ///
-    /// A root named `Songs` keeps the migration marker and backups beside it, mirroring
-    /// production (`<data>/Songs` beside `<data>/migrated-v2.json` and `<data>/Backup/`); any
-    /// other root is treated as the data folder, so a bare temp directory stays isolated.
     pub fn with_root(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
     }
 
     /// The songs folder.
+    #[cfg(test)]
     pub fn root(&self) -> &Path {
         &self.root
-    }
-
-    /// The app data folder that holds `Songs/`, the marker and `Backup/`.
-    #[cfg(test)]
-    pub fn data_dir(&self) -> &Path {
-        paths::data_dir(&self.root)
     }
 
     pub fn song_dir(&self, id: SongId) -> PathBuf {
         paths::song_dir(&self.root, id)
     }
 
+    #[cfg(test)]
     pub fn song_file(&self, id: SongId) -> PathBuf {
         paths::song_file(&self.root, id)
     }
@@ -284,8 +266,7 @@ impl Store {
 
     /// Create a song folder with its `Takes/` folder and write the document.
     ///
-    /// Idempotent for an existing folder because imported songs may already have one and
-    /// the import writes into it.
+    /// Idempotent for an existing folder: the `Takes/` folder is kept and its audio left alone.
     pub fn create(&self, song: &Song) -> Result<(), StoreError> {
         write::ensure_dir(&paths::takes_dir(&self.root, song.id))?;
         self.save(song)
@@ -392,11 +373,6 @@ impl Store {
     pub fn sweep_at(&self, now: OffsetDateTime) -> SweepReport {
         sweep::sweep(&self.root, now)
     }
-
-    /// Run the one-time SwiftData import (no-op when already done or when there is no store).
-    pub fn migrate(&self) -> Result<MigrationReport, StoreError> {
-        migrate::run(self)
-    }
 }
 
 // --- preferences ------------------------------------------------------------
@@ -404,7 +380,6 @@ impl Store {
 const KEY_LAST_SONG: &str = "last_song";
 const KEY_LAST_SECTION: &str = "last_section";
 const KEY_CHANNEL_MODE: &str = "channel_mode";
-const KEY_TEXT_SIZE: &str = "text_size";
 const KEY_LYRICS_TEXT_SIZE: &str = "lyrics_text_size";
 const KEY_CHORD_TEXT_SIZE: &str = "chord_text_size";
 const KEY_FOCUS_MODE: &str = "focus_mode";
@@ -490,34 +465,17 @@ impl Prefs {
         self.set(KEY_CHANNEL_MODE, &mode)
     }
 
-    /// The legacy single text size scale (`1.0` = default), written before lyrics and chords
-    /// got independent sizes (#84). Still read as the seed for [`Self::lyrics_text_size`].
-    pub fn text_size(&self) -> Option<f32> {
-        self.inner.get(KEY_TEXT_SIZE)
-    }
-
-    #[cfg(test)]
-    pub fn set_text_size(&mut self, scale: f32) -> Result<(), StoreError> {
-        self.set(KEY_TEXT_SIZE, &scale)
-    }
-
-    /// The lyrics text size scale: the `lyrics_text_size` pref when present, otherwise a
-    /// pre-existing legacy `text_size` value seeds it (#84 migration). The new key always wins;
-    /// once the lyrics size is written explicitly the legacy key is removed, so a stale value
-    /// can never resurface as the lyrics size again.
+    /// The lyrics text size scale (`1.0` = default).
     pub fn lyrics_text_size(&self) -> Option<f32> {
-        self.inner
-            .get(KEY_LYRICS_TEXT_SIZE)
-            .or_else(|| self.text_size())
+        self.inner.get(KEY_LYRICS_TEXT_SIZE)
     }
 
     pub fn set_lyrics_text_size(&mut self, scale: f32) -> Result<(), StoreError> {
-        self.set(KEY_LYRICS_TEXT_SIZE, &scale)?;
-        self.inner.remove(KEY_TEXT_SIZE).map_err(settings_error)
+        self.set(KEY_LYRICS_TEXT_SIZE, &scale)
     }
 
-    /// The chord text size scale, independent of the lyrics size (#84). Absent means the
-    /// caller defaults to 1.0 — a legacy `text_size` never seeds the chords.
+    /// The chord text size scale, independent of the lyrics size. Absent means the
+    /// caller defaults to 1.0.
     pub fn chord_text_size(&self) -> Option<f32> {
         self.inner.get(KEY_CHORD_TEXT_SIZE)
     }

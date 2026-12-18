@@ -287,9 +287,9 @@ fn land_load(
             if s.doc.song_id() == Some(id) && s.doc.next_attempt != edit_attempt {
                 return true;
             }
-            // A loaded (or migrated) song may carry chords on neighbouring glyphs whose
-            // pills touch — interactive placement forbids that state, so shift them to the
-            // nearest free spot once, before the document (and its chord history) seeds.
+            // A loaded song may carry chords on neighbouring glyphs whose pills touch —
+            // interactive placement forbids that state, so shift them to the nearest free spot
+            // once, before the document (and its chord history) seeds.
             let (lyric_style, chord_style) = crate::ui::chords::line_styles(s);
             let mut song = song;
             let display = ChordDisplay::for_song(&song);
@@ -3349,8 +3349,8 @@ mod tests {
 
     #[test]
     fn load_shifts_chords_that_would_touch() {
-        // A loaded song may carry chords on neighbouring glyphs (migration, older data).
-        // land_load resolves them once, before the document and its chord history seed.
+        // A loaded song may carry chords on neighbouring glyphs whose pills touch.
+        // load resolves them once, before the document and its chord history seed.
         let root = TempRoot::new("sheet-load-collision");
         let mut song = fixtures::empty_song();
         song.lines[0].lyrics = "abcdefghij".to_string();

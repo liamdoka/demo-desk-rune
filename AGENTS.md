@@ -30,15 +30,14 @@ cargo run -- --snap out/smoke.png          # headless smoke capture
 
 ## Isolation and persistence
 
-- Never touch the real library or SwiftData store. Tests use `TempRoot` plus an injected `Store` (usually `Store::with_root`); no test may call the default production store.
+- Never touch the real library. Tests use `TempRoot` plus an injected `Store` (usually `Store::with_root`); no test may call the default production store.
 - For headless runs, set a private `RUNE_DIRS_ROOT`. The app locks `<songs>/.demo-desk.lock`; use a different root for every side-by-side instance or parallel script run. `scripts/screens.sh` creates its own temporary roots.
 - All document filesystem work belongs in `src/store`; do not read/write `song.json` or take files from view code. Writes are atomic (temp → fsync → rename → directory sync).
 - Autosave is real: edits mark the document dirty and a 1-second quiet debounce writes a snapshot through the serial document worker. New document mutations must go through `ui::sheet::on_edit` or `ui::save::mark_dirty`/`flush`; close, quit, sleep and blur already flush. Keep blocking disk work off the UI thread.
-- The SwiftData source is read-only. Migration copies a backup first and never modifies or deletes the source; do not add code that rewrites it.
 
 ## Data/sheet invariants
 
-- `song.json` schema is 2. `Song.lines` is a flat list; `Line.section: Option<SectionMark>` marks the line that starts a section. The first line must carry a mark; an empty section is one marked empty line. v1 container documents convert in memory on read; future schemas are refused.
+- `song.json` schema is 3. `Song.lines` is a flat list; `Line.section: Option<SectionMark>` marks the line that starts a section. The first line must carry a mark; an empty section is one marked empty line. Future schemas are refused.
 - `Chord.at` is a **UTF-8 byte** offset into `Line.lyrics`. Multiple distinct chords may share an offset and must stay in stable order; only exact (offset, case-insensitive name) duplicates are normalized away. Do not reintroduce offset-keyed `BTreeMap` last-wins storage.
 - Take `section: None` means the take covers the entire song. Take tags and shared audio paths are normalized in `src/domain`; never recompute a stored take path.
 - Lints are part of the contract: `unsafe_code = "deny"`; Clippy `unwrap_used`/`expect_used` are warnings and CI promotes all warnings to errors. Production code must not add `unwrap`/`expect`; tests have a `cfg(test)` allowance.
@@ -53,7 +52,7 @@ cargo run -- --snap out/smoke.png          # headless smoke capture
 
 ## Testing and visual QA
 
-- `cargo test --locked` runs module tests, the headless journey (`src/journey.rs`) and release-script tests (`tests/release_script.rs`); it ignores the perf measurements and the real-store migration test.
+- `cargo test --locked` runs module tests, the headless journey (`src/journey.rs`) and release-script tests (`tests/release_script.rs`); it ignores the perf measurements.
 - Prefer real headless entrypoints (`Runtime`, key/pointer events, `Store` fixtures) over calling private helpers. `TempRoot` keeps tests isolated and deletes its directory on drop.
 - After UI changes, run `scripts/screens.sh` (or at least the affected scenes) and inspect the generated element tree. `--settle` finishes springs; `--at 2.0` handles timed states. Scene captures go to ignored `out/`.
 - Do not commit `target/`, `out/`, `dist/`, or `.part` artifacts; they are intentionally ignored.

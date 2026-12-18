@@ -1,9 +1,9 @@
-//! The launch worker: one-time import, housekeeping, scan, and their reports.
+//! The launch worker: housekeeping, scan, and their reports.
 //!
-//! The sidebar becomes useful only after this pipeline finishes, but none of its stages may hide
-//! a failure: each result lands in [`Library::launch`] and any failure is surfaced as a sidebar
-//! callout with a Retry action. A retry is safe because the import skips documents already on
-//! disk and never overwrites an existing `song.json`.
+//! The sidebar becomes useful only after this pipeline finishes, but no stage may hide a
+//! failure: each result lands in [`Library::launch`] and any failure is surfaced as a sidebar
+//! callout with a Retry action. A retry is safe because the scan is read-only and the sweep is
+//! best-effort.
 
 use rune::Tx;
 use time::OffsetDateTime;
@@ -66,8 +66,8 @@ pub(super) fn ensure_loaded(s: &mut AppState, _tx: &mut Tx) -> bool {
     true
 }
 
-/// Re-runs the launch pipeline after a visible failure. The import is idempotent and skips
-/// documents already on disk, so pressing Retry never rewrites an existing song.
+/// Re-runs the launch pipeline after a visible failure. The scan is read-only, so pressing
+/// Retry never rewrites an existing song.
 pub(super) fn retry_launch(s: &mut AppState, tx: &mut Tx) {
     if s.handle.is_none() {
         return;
@@ -96,13 +96,6 @@ fn inspect(
         outcome.health.error = Some(StoreError::NoDataDir.to_string());
         return outcome;
     };
-
-    // A failed import leaves the source and backup untouched and the marker absent. The scan
-    // still runs so songs imported by an earlier attempt stay visible.
-    match store.migrate() {
-        Ok(report) => outcome.health.migration = Some(report),
-        Err(error) => outcome.health.migration_error = Some(error.to_string()),
-    }
 
     // Housekeeping is best-effort; its problems are reported but never stop the library.
     outcome.health.sweep = Some(store.sweep());
@@ -177,9 +170,6 @@ pub(super) fn failure(health: &LaunchHealth) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(error) = &health.error {
         parts.push(error.clone());
-    }
-    if let Some(error) = &health.migration_error {
-        parts.push(format!("Couldn't import the old library: {error}"));
     }
     if health.error.is_none()
         && let Some(sweep) = &health.sweep

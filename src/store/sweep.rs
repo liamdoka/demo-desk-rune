@@ -69,7 +69,7 @@ pub fn sweep(root: &Path, now: OffsetDateTime) -> SweepReport {
                 continue;
             }
         }
-        // Only UUID folders are songs; `_orphaned/`, `Backup/` and friends are left alone.
+        // Only UUID folders are songs; `_orphaned/` and other non-UUID entries are left alone.
         if paths::dir_id(&entry.file_name()).is_some() {
             song_dirs.push(entry.path());
         }

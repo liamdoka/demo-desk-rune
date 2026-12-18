@@ -1,8 +1,8 @@
 # Data format
 
 The on-disk library is plain files. Nothing here needs the app to read it: `song.json` is JSON, takes
-are audio files, and the peaks files are disposable caches. This document is the contract the store,
-the migration and any future re-import rely on.
+are audio files, and the peaks files are disposable caches. This document is the contract the store
+relies on.
 
 ## Layout
 
@@ -21,21 +21,14 @@ the migration and any future re-import rely on.
       .part/
         recording.part              # only while a take is in flight
     _orphaned/<SONG-UUID>/          # folders without song.json, quarantined by the sweep
-  Backup/
-    DemoDeskV2.store.<unix>         # pre-migration copy, never deleted
-    DemoDeskV2.store.<unix>-wal
-    DemoDeskV2.store.<unix>-shm
-  migrated-v2.json                  # written last; its presence means the import finished
-  DemoDeskV2.store                  # the SwiftData source, read-only and never modified
 ```
 
 ## `song.json`
 
-One document per song. `schema` is `3`; every other field has a serde default, so an older or
-hand-edited document loads even when a field is missing. Schema v1 documents (the `sections`
-container tree) and schema 2 documents (without `transpose`) convert in memory on read and are
-never rewritten by a read.
-A file whose `id` does not match its folder name is reported as corrupt and left untouched.
+One document per song. `schema` is `3`; `lines` is required and every other field has a serde
+default, so a hand-edited document loads even when an optional field is missing. A document with a
+newer schema is refused and never rewritten; a file without a `lines` array, or whose `id` does not
+match its folder name, is reported as corrupt and left untouched.
 
 ```json
 {
@@ -100,9 +93,9 @@ A file whose `id` does not match its folder name is reported as corrupt and left
 | `key`, `capo`, `transpose`, `time_signature` | Song details; `capo` is `0..=12`, `transpose` is the display offset in semitones (`-12..=12`), and meter is one of the shipped values. Stored chords remain in the written key. |
 | `notes` | Free text. Notes are never part of the lyric flow and export once at the end. |
 | `main_take` | A take id, or `null`. The derived main-take rule falls back to the earliest take. |
-| `lines[]` | Flat lyric paragraphs in document order (schema v2 and later). At least one line, and the first line always carries a section mark (`Verse 1` is synthesized when a document has none). Empty strings are **real lines**; an empty section is a marked empty line. Schema v1 documents (`sections[]` containers) convert to this shape in memory on read and are never rewritten by a read. |
+| `lines[]` | Flat lyric paragraphs in document order. At least one line, and the first line always carries a section mark (`Verse 1` is synthesized when a document has none). Empty strings are **real lines**; an empty section is a marked empty line. |
 | `lines[].section` | Optional section mark, present on exactly the line that starts a section: `{id, kind, title}`. `kind` is `Intro`, `Verse`, `Pre-Chorus` (aliases accepted), `Chorus`, `Bridge`, `Outro`, `Custom`. A section runs from its marked line to the line before the next mark. |
-| `lines[].chords[]` | Chord anchors. `at` is a **UTF-8 byte offset** into `lines[].lyrics`, clamped to the line. Chords at one offset keep their order. Additional occurrences with the same offset and symbol carry `"repeated": true` so they survive save/reopen. Legacy unmarked duplicates (`at` plus case-insensitive `name`) are normalized away. |
+| `lines[].chords[]` | Chord anchors. `at` is a **UTF-8 byte offset** into `lines[].lyrics`, clamped to the line. Chords at one offset keep their order. Additional occurrences with the same offset and symbol carry `"repeated": true` so they survive save/reopen. Unmarked duplicates (`at` plus case-insensitive `name`) are normalized away. |
 
 Chord names are stored in the song's written key. `transpose` is a display/input offset: the UI
 renders names shifted by it and converts typed chord names back before saving. Transposing does not
@@ -166,28 +159,6 @@ re-measured. Deleting all `.peaks.json` files loses no data.
 5. The launch sweep also quarantines song folders without `song.json` into `Songs/_orphaned/`, and
    trashes songs that have been in Recently Deleted for more than 30 days. It is best-effort: a
    failure is recorded, never fatal, and it never rewrites a document.
-
-## SwiftData migration
-
-`DemoDeskV2.store` is the SwiftData source. The import runs once, on the launch scan worker, before
-the library list is read.
-
-1. If `migrated-v2.json` exists, do nothing (idempotent: a second run is a no-op).
-2. Locate the store: `<data>/DemoDeskV2.store`, and (for the real app folder only) its parent.
-   Absent means a clean install and the import is skipped.
-3. Copy `store{,-wal,-shm}` to `Backup/DemoDeskV2.store.<unix>` **before reading anything**. The
-   original is never opened by a writable connection.
-4. Read a disposable copy of the backup and convert every row in memory: 16-byte UUID blobs, Core
-   Data timestamps (seconds since 2001-01-01 UTC), the `ZDOCUMENTDATA` JSON, and UTF-16 chord
-   offsets → UTF-8 byte offsets (property-tested over emoji and combining marks).
-5. Write each `song.json` atomically. Audio files stay exactly where they are; song folders keep the
-   uppercase UUID. The marker is written **last**.
-
-An error before step 5 writes nothing. An error during step 5 leaves the source and the backup
-intact and the marker absent, so the next launch retries.
-
-> **The SwiftData store is never modified or deleted.** It is only ever read through a scratch copy
-> of a pre-migration backup, and neither the source nor the backup is removed by the app.
 
 ## Preferences
 

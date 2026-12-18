@@ -11,7 +11,7 @@ mod trim;
 #[cfg(test)]
 mod tests;
 
-pub use chords::{LyricEditPolicy, normalize_chords, utf16_to_byte_offset};
+pub use chords::LyricEditPolicy;
 pub(crate) use chords::{LyricSpan, mark_repeated};
 pub use document::{
     Chord, ENTIRE_SONG, Line, LineId, SCHEMA, SectionId, SectionKind, SectionMark, SectionView,

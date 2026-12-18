@@ -13,7 +13,7 @@
 //! Capture lifecycle jobs, review peaks and audition decoding run on workers.
 //!
 //! The console reads the open song through `s.doc.song` and never writes `SheetDoc::revision`,
-//! so a take edit cannot rebuild the chord editor (M10 hard-won rule).
+//! so a take edit cannot rebuild the chord editor.
 
 mod actions;
 mod document;
