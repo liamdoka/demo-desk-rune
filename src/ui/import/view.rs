@@ -1,14 +1,15 @@
-use super::{Import, Phase, Stage, cancel, choose, confirm};
+use super::{Import, Phase, Stage, Target, cancel, choose, confirm};
 use crate::app::AppState;
 use crate::theme::{self, metrics, type_};
 use crate::ui::{chords, chrome};
 use rune::{Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Progress};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Progress, SegmentedControl};
 
 pub fn screen(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
     let phase = &s.import.phase;
     let saving = matches!(phase, Phase::Saving(_));
+    let appending = s.import.target == Target::Current;
     let mut actions = row().gap(8.0).center_y().child(
         Button::new("Cancel")
             .control_size(ControlSize::Small)
@@ -21,6 +22,8 @@ pub fn screen(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
         actions = actions.child(
             Button::new(if saving {
                 "Importing…"
+            } else if appending {
+                "Append to Song"
             } else {
                 "Create Song"
             })
@@ -28,7 +31,8 @@ pub fn screen(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
             .variant(ButtonVariant::Submit)
             .disabled(
                 saving
-                    || !s.import.valid_capo()
+                    || (appending && s.doc.song.is_none())
+                    || (!appending && !s.import.valid_capo())
                     || s.library.scanning
                     || s.library.archive_write.is_some()
                     || super::library::capture_blocks_navigation(s)
@@ -37,7 +41,11 @@ pub fn screen(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
             )
             .on_press(confirm)
             .build(k)
-            .key("import-create"),
+            .key(if appending {
+                "import-append"
+            } else {
+                "import-create"
+            }),
         );
         review(s, cx, k)
     } else if matches!(phase, Phase::Reading(_)) {
@@ -70,9 +78,13 @@ pub fn screen(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
     };
     let toolbar = Toolbar::new()
         .center(
-            text("Import Screenshot")
-                .font(type_::title(k))
-                .color(k.c.text_base),
+            text(if appending {
+                "Append Screenshot"
+            } else {
+                "Import Screenshot"
+            })
+            .font(type_::title(k))
+            .color(k.c.text_base),
         )
         .trailing(actions);
     SplitView::new(body)
@@ -218,6 +230,48 @@ fn review(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
     if matches!(d.phase, Phase::Reading(_)) {
         return split.child(progress(d, k));
     }
+    let appending = d.target == Target::Current;
+    let song_name = s.doc.song.as_ref().map(|song| song.name.as_str());
+    let target = SegmentedControl::new(&["New Song", "Current Song"], Some(usize::from(appending)))
+        .label("Destination")
+        .width(Some(232.0))
+        .on_pick(|s: &mut AppState, index, _| {
+            let target = if index == 1 {
+                Target::Current
+            } else {
+                Target::New
+            };
+            if s.import.target == target {
+                return;
+            }
+            s.import.target = target;
+            s.import.validate();
+        });
+    let mut target_row = row()
+        .key("import-target-row")
+        .w_full()
+        .px(18.0)
+        .h(54.0)
+        .center_y()
+        .gap(10.0)
+        .child(text("Add to").font(type_::label(k)).color(k.c.text_muted))
+        .child(target.build(k).key("import-target"));
+    target_row = if appending {
+        target_row.child(
+            text(song_name.unwrap_or("Open a song to append"))
+                .font(type_::label(k))
+                .color(if song_name.is_some() {
+                    k.c.text_base
+                } else {
+                    k.c.text_muted
+                })
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+    } else {
+        target_row.child(el().grow(1.0))
+    };
     let mut draft = col()
         .key("import-draft")
         .w(0.0)
@@ -226,39 +280,58 @@ fn review(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
         .h_full()
         .fill(k.c.bg_base)
         .child(
-            row()
-                .w_full()
-                .px(18.0)
-                .h(54.0)
-                .center_y()
-                .gap(10.0)
-                .child(
-                    field(k, "import-title", "Song title", &d.title, |s| {
-                        &mut s.import.title
+            target_row.child(
+                Button::new(if d.editing { "Preview" } else { "Edit Sheet" })
+                    .control_size(ControlSize::Small)
+                    .disabled(d.editing && d.lines.is_empty())
+                    .on_press(|s: &mut AppState, tx: &mut Tx| {
+                        s.import.editing = !s.import.editing;
+                        if s.import.editing {
+                            tx.focus_when_shown("import-markup", false);
+                        }
                     })
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .w(0.0),
-                )
-                .child(text("Capo").font(type_::label(k)).color(k.c.text_muted))
-                .child(field(k, "import-capo", "Capo", &d.capo, |s| &mut s.import.capo).w(52.0))
-                .child(
-                    Button::new(if d.editing { "Preview" } else { "Edit Sheet" })
-                        .control_size(ControlSize::Small)
-                        .disabled(d.editing && d.lines.is_empty())
-                        .on_press(|s: &mut AppState, tx: &mut Tx| {
-                            s.import.editing = !s.import.editing;
-                            if s.import.editing {
-                                tx.focus_when_shown("import-markup", false);
-                            }
-                        })
-                        .build(k)
-                        .key("import-toggle"),
-                ),
+                    .build(k)
+                    .key("import-toggle"),
+            ),
         )
-        .child(chrome::hairline(k, scale));
+        .child(chrome::hairline(k, scale).key("import-target-rule"));
+    if !appending {
+        draft = draft
+            .child(
+                row()
+                    .key("import-title-row")
+                    .w_full()
+                    .px(18.0)
+                    .h(54.0)
+                    .center_y()
+                    .gap(10.0)
+                    .child(
+                        field(k, "import-title", "Song title", &d.title, |s| {
+                            &mut s.import.title
+                        })
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .w(0.0),
+                    )
+                    .child(text("Capo").font(type_::label(k)).color(k.c.text_muted))
+                    .child(
+                        field(k, "import-capo", "Capo", &d.capo, |s| &mut s.import.capo).w(52.0),
+                    ),
+            )
+            .child(chrome::hairline(k, scale).key("import-title-rule"));
+    }
     let help = if d.editing {
-        "Put {Verse} on its own line. Place [G] before the word or syllable where it starts."
+        if appending {
+            "Put {Verse} on its own line to start a section; leading lines continue the last one. Place [G] before the syllable where it starts."
+        } else {
+            "Put {Verse} on its own line. Place [G] before the word or syllable where it starts."
+        }
+    } else if appending {
+        if song_name.is_some() {
+            "The lines are added after the last line. Leading lines continue the last section; add {Verse} to start one."
+        } else {
+            "Open a song in the workspace, then append this sheet to it."
+        }
     } else if !d.inferred.is_empty() {
         "Check the outlined chords. They were matched by shape. Use Edit Sheet to make corrections."
     } else {
@@ -266,6 +339,7 @@ fn review(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
     };
     draft = draft.child(
         text(help)
+            .key("import-help")
             .font(type_::label(k))
             .color(k.c.text_muted)
             .wrap()

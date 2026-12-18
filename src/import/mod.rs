@@ -253,7 +253,20 @@ fn align(chords: &[Word], words: &[Word]) -> String {
 
 /// Braces on their own line mark a section. Bracketed chords sit at the next
 /// character. Parsing the same notation for preview and creation keeps them in sync.
+///
+/// A new song always opens with a section, so a sheet with no heading starts `Verse 1`.
 pub fn parse(markup: &str) -> Result<Vec<Line>, String> {
+    parse_inner(markup, false)
+}
+
+/// Parse for an append. Unlike [`parse`], a sheet that starts with lyrics and no heading keeps
+/// those lines unmarked: they continue the current song's last section, so a screenshot taken
+/// mid-section composes instead of inventing a second `Verse 1`.
+pub fn parse_append(markup: &str) -> Result<Vec<Line>, String> {
+    parse_inner(markup, true)
+}
+
+fn parse_inner(markup: &str, open_start: bool) -> Result<Vec<Line>, String> {
     if markup.len() > 128 * 1024 {
         return Err("This sheet is too large. Import a smaller part.".into());
     }
@@ -276,7 +289,7 @@ pub fn parse(markup: &str) -> Result<Vec<Line>, String> {
             section = Some(mark(title));
             continue;
         }
-        if lines.is_empty() && section.is_none() {
+        if !open_start && lines.is_empty() && section.is_none() {
             section = Some(mark("Verse 1"));
         }
         let mut line = Line {
@@ -385,5 +398,27 @@ mod tests {
         assert!(lines[2].lyrics.is_empty());
         assert!(parse("word [Am").is_err());
         assert!(parse("{Verse}").is_err());
+    }
+
+    #[test]
+    fn append_parse_continues_the_current_section_until_a_heading() {
+        let lines = parse_append(
+            "[G]mid-verse [C]line\n[D]still the same section\n{Chorus}\n[E]a new section",
+        )
+        .unwrap();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].section.is_none());
+        assert!(lines[1].section.is_none());
+        assert_eq!(lines[0].chords[0].name, "G");
+        assert_eq!(lines[0].chords[1].at, 10);
+        let mark = lines[2].section.as_ref().unwrap();
+        assert_eq!(mark.kind, SectionKind::Chorus);
+        assert_eq!(mark.title, "Chorus");
+        assert_eq!(lines[2].lyrics, "a new section");
+
+        // Creating a new song still requires a first section.
+        let fresh = parse("[G]mid-verse [C]line").unwrap();
+        assert_eq!(fresh[0].section.as_ref().unwrap().title, "Verse 1");
+        assert!(parse_append("{Chorus}").is_err(), "no content to append");
     }
 }

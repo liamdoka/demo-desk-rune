@@ -82,6 +82,16 @@ enum Stage {
     Formatting,
 }
 
+/// Where confirming the reviewed sheet puts it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Target {
+    /// Save a new song in the library.
+    #[default]
+    New,
+    /// Append after the song currently open in the sheet.
+    Current,
+}
+
 #[derive(Default, PartialEq)]
 enum Phase {
     #[default]
@@ -98,6 +108,7 @@ pub struct Import {
     stage: Stage,
     lifetime: Arc<()>,
     image: Pixels,
+    target: Target,
     title: TextEdit,
     capo: TextEdit,
     markup: TextEdit,
@@ -144,14 +155,22 @@ impl Import {
 
     fn validate(&mut self) {
         self.error = None;
-        match import::parse(&self.markup.text) {
+        let parsed = if self.target == Target::Current {
+            // A screenshot that starts mid-section continues the song's last section. Adding a
+            // `{Verse}` line in Edit Sheet starts a new one.
+            import::parse_append(&self.markup.text)
+        } else {
+            import::parse(&self.markup.text)
+        };
+        match parsed {
             Ok(lines) => self.lines = lines,
             Err(error) => {
                 self.lines.clear();
                 self.error = Some(error);
             }
         }
-        if !self.valid_capo() {
+        // The capo field only applies to a new song; switching the target hides it.
+        if self.target == Target::New && !self.valid_capo() {
             self.error = Some("Capo must be blank or a number from 0 to 12.".into());
         }
     }
@@ -306,6 +325,14 @@ fn confirm(s: &mut AppState, tx: &mut Tx) {
     if s.import.error.is_some() {
         return;
     }
+    if s.import.target == Target::Current {
+        append(s, tx);
+    } else {
+        create(s, tx);
+    }
+}
+
+fn create(s: &mut AppState, tx: &mut Tx) {
     if sheet::store(s).is_none() {
         s.import.error = Some("Couldn’t open the song library.".into());
         return;
@@ -325,6 +352,76 @@ fn confirm(s: &mut AppState, tx: &mut Tx) {
     }
     s.import.phase = Phase::Saving(song.id);
     sheet::create(s, tx, song);
+}
+
+/// Add the reviewed lines after the open song's last line. Leading lines carry no mark, so they
+/// continue the last section; an explicit `{Chorus}` in the sheet starts one.
+fn append(s: &mut AppState, tx: &mut Tx) {
+    let Some(song_id) = s.doc.song.as_ref().map(|song| song.id) else {
+        s.import.error = Some("Open a song in the workspace, then append this sheet to it.".into());
+        return;
+    };
+    if s.import.lines.is_empty() {
+        return;
+    }
+    if sheet::store(s).is_none() {
+        s.import.error = Some("Couldn’t open the song library.".into());
+        return;
+    }
+    // Flush anything typed into the sheet before the structural rebuild replaces its editor.
+    crate::ui::save::flush(s, tx);
+    let lines = appendable_lines(s, song_id);
+    let Some(song) = s.doc.song.as_mut().filter(|song| song.id == song_id) else {
+        return;
+    };
+    song.lines.extend(lines);
+    sheet::refresh_structure(s);
+    dismiss(s);
+    s.doc.edit.set_caret(s.doc.edit.text.len());
+    tx.focus_when_shown("lyrics", false);
+    tx.scroll_to_bottom(if s.wrap_lyrics {
+        "sheet-scroll"
+    } else {
+        "sheet-scroll-horizontal"
+    });
+    crate::ui::save::mark_dirty(s, tx);
+    crate::ui::save::flush(s, tx);
+}
+
+/// Fresh ids and input-side transpose make imported lines safe to splice into a live document.
+fn appendable_lines(s: &AppState, song_id: Uuid) -> Vec<Line> {
+    let (lyric_style, chord_style) = crate::ui::chords::line_styles(s);
+    let policy = s.lyric_edit_policy;
+    let display = s
+        .doc
+        .song
+        .as_ref()
+        .filter(|song| song.id == song_id)
+        .map(crate::domain::ChordDisplay::for_song)
+        .unwrap_or_else(crate::domain::ChordDisplay::identity);
+    let mut lines = s.import.lines.clone();
+    for line in &mut lines {
+        line.id = Uuid::new_v4();
+        for chord in &mut line.chords {
+            // The screenshot shows chords in the song's displayed key; store them in the
+            // written key like a typed chord.
+            chord.name = display.input(&chord.name);
+        }
+        line.normalize_chords();
+        if policy.space_chords {
+            crate::ui::chords::resolve_chords_in_line(
+                &line.lyrics,
+                &mut line.chords,
+                lyric_style,
+                chord_style,
+                display,
+            );
+        }
+        if let Some(mark) = &mut line.section {
+            mark.id = Uuid::new_v4();
+        }
+    }
+    lines
 }
 
 /// Only publish a sidebar row once the atomic create succeeded. A failure leaves
@@ -418,4 +515,10 @@ pub fn scene(s: &mut AppState) {
 pub fn scene_edit(s: &mut AppState) {
     scene(s);
     s.import.editing = true;
+}
+pub fn scene_append(s: &mut AppState) {
+    scene(s);
+    crate::ui::sheet::scene_sheet(s);
+    s.import.target = Target::Current;
+    s.import.validate();
 }
