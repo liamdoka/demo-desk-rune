@@ -8,13 +8,11 @@ use rune::{Color, Cx, El, TextHighlight, TextStyle, col, el, row, text};
 
 use crate::app::AppState;
 use crate::domain::ChordDisplay;
-use crate::theme::{self, metrics};
+use crate::theme::{self, SheetMetrics, metrics};
 
 use super::DragState;
 use crate::ui::sheet::{ANCHOR, paragraph_starts};
 
-/// Paint-only chip vpad (the highlight leaves room above/below the glyphs).
-const CHIP_VPAD: f32 = 2.5;
 /// Padding between adjacent chord chips.
 pub(super) const COLLISION_PAD: f32 = 2.0;
 /// Horizontal gap between pills fanned from one chord offset (#83), in points.
@@ -583,6 +581,16 @@ pub(super) fn column_at(line: &str, x: f32, caret: usize, style: TextStyle) -> u
 
 // --- painting ---------------------------------------------------------------
 
+/// The paragraph gap that precedes `paragraph`: a section gap at a section start, otherwise
+/// the ordinary gap. Both scale with [`SheetMetrics`].
+fn gap_before_paragraph(s: &AppState, paragraph: usize, m: SheetMetrics) -> f32 {
+    if s.doc.anchors.iter().any(|anchor| anchor.line == paragraph) {
+        m.para_gap_section
+    } else {
+        m.para_gap
+    }
+}
+
 pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El {
     if s.doc.song.is_none() {
         return field;
@@ -590,6 +598,7 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
     let dark = crate::ui::dark(s, cx);
     let scheme = crate::ui::scheme(s);
     let composing = s.doc.edit.is_composing();
+    let m = SheetMetrics::new(s.text_scale);
     let field_rect = cx.layout("lyrics");
     let field_x = field_rect.map(|rect| rect[0]).unwrap_or(0.0);
     let field_y = field_rect.map(|rect| rect[1]).unwrap_or(0.0);
@@ -639,8 +648,8 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
                 // cancels a held drag the moment the pressed element unmounts.
                 let highlight = TextHighlight::new(range, Color::TRANSPARENT)
                     .pad(metrics::CHIP_INSET)
-                    .radius(metrics::CHIP_RADIUS)
-                    .vpad(CHIP_VPAD)
+                    .radius(m.chip_radius)
+                    .vpad(m.chip_vpad)
                     .key(format!("chord-{}-{index}", slot.paragraph));
                 field = field.text_highlight(highlight);
             }
@@ -705,10 +714,15 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
         }
     }
 
-    // Keep a strip above every visual row, including empty rows. A pill keeps its saved-line
-    // key and gets its x from the real glyph layout, which already accounts for reflow.
+    // Paint a strip above every visual row, including empty rows, as an absolute overlay in the
+    // sheet content. The lane no longer reserves a line widget on top of the paragraph gap, so
+    // the shipped 38/50 pt row pitch survives (#42). Each soft-wrapped continuation row gets the
+    // ordinary 16 pt gap as a line widget after it, leaving the same room for its lane.
     let mut overlay = col().key("chord-decor").w_full();
-    let mut top = el().key("chord-top-lane").w_full().h(0.0);
+    let strip_width = if field_width > 0.0 { field_width } else { 1.0 };
+    let mut strips: Vec<(El, f32, VisualRow)> = Vec::new();
+    let mut row_top = 0.0_f32;
+    let mut previous_paragraph: Option<usize> = None;
     // Owning-section kinds by mark ordinal, resolved once for the whole lane.
     let section_kinds: Vec<crate::domain::SectionKind> = s
         .doc
@@ -740,20 +754,45 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
             continue;
         };
         let paragraph = slot.paragraph;
+        let lyrics = line_text(text, slot);
+        let row_text = visual.text(lyrics);
+        if previous_paragraph != Some(paragraph) {
+            if previous_paragraph.is_some() {
+                row_top += gap_before_paragraph(s, paragraph, m);
+            }
+            previous_paragraph = Some(paragraph);
+        }
+        let row_y = row_top;
+        row_top += m.line_h;
+        if visual.end < lyrics.len() {
+            // A soft-wrapped continuation: reserve the ordinary gap below this row so its lane
+            // has the same clearance as a paragraph row, and keep presses in the gap inside the
+            // field instead of dropping them.
+            row_top += m.para_gap;
+            let at = slot.lyrics_start + visual.start;
+            let caret_at = slot.lyrics_start + visual.end;
+            field = field.line_widget(
+                at,
+                m.para_gap,
+                el().key(format!("chord-wrap-gap-{paragraph}-{}", visual.start))
+                    .a11y_hidden()
+                    .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
+                        s.doc.edit.set_caret(caret_at);
+                        tx.focus("lyrics", false);
+                    }),
+            );
+        }
         let Some(kind) = section_kinds.get(slot.section).copied() else {
             continue;
         };
         let color = theme::section_color(kind, dark);
-        let lyrics = line_text(text, slot);
-        let row_text = visual.text(lyrics);
         let key = if visual.start == 0 {
             format!("chord-strip-{paragraph}")
         } else {
             format!("chord-strip-{paragraph}-wrap-{}", visual.start)
         };
-        let mut strip = row().key(key).data(visual).w_full().h(metrics::LANE_OFFSET);
-        let mut run_left = f32::INFINITY;
-        let mut run_right = 0.0_f32;
+        let mut strip = row().key(key).data(visual).w_full().h(m.lane_offset);
+        let mut run: Option<(f32, f32)> = None;
         let mut pills = Vec::new();
         for (index, chord) in line.chords.iter().enumerate() {
             let at = bounded_rel(lyrics, chord.at as usize);
@@ -776,9 +815,12 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
             // and the fan offset alone separates them into hit-testable pills.
             let x = anchor_x + cluster_offset_with(lyrics, &line.chords, index, cstyle, display);
             let name = display.name(&chord.name);
-            run_left = run_left.min(x);
-            run_right = run_right.max(x + chip_width(&name, cstyle));
-            let y = (metrics::LANE_OFFSET - metrics::CHIP_H) * 0.5;
+            let right = x + chip_width(&name, cstyle);
+            run = Some(match run {
+                Some((left, old_right)) => (left.min(x), old_right.max(right)),
+                None => (x, right),
+            });
+            let y = (m.lane_offset - m.chip_h) * 0.5;
             let selected = s.chords.selected == Some((paragraph, index));
             let hidden = hide_dragged(s, paragraph, index);
             let paint = ChipPaint {
@@ -795,6 +837,7 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
                 geometry,
                 paint,
                 LanePaint { scheme, dark },
+                m,
             ));
         }
         let selected_here = s.chords.selected.is_some_and(|(selected, index)| {
@@ -803,8 +846,11 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
                     visual.contains(bounded_rel(lyrics, chord.at as usize), lyrics.len())
                 })
         });
-        if (selected_here || s.chords.hover_line == Some(paragraph)) && run_right > run_left {
-            let rail_y = (metrics::CHIP_H - 1.0) * 0.5;
+        if (selected_here || s.chords.hover_line == Some(paragraph))
+            && let Some((run_left, run_right)) = run
+            && run_right > run_left
+        {
+            let rail_y = (m.chip_h - 1.0) * 0.5;
             strip = strip.child(
                 el().absolute(run_left, rail_y)
                     .w(run_right - run_left)
@@ -829,6 +875,7 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
                 rel - visual.start,
                 color,
                 style,
+                m,
             ));
         }
         if let Some(drag) = &s.chords.drag
@@ -842,6 +889,7 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
                 target_rel as usize - visual.start,
                 color,
                 style,
+                m,
             ));
         }
         strip = strip
@@ -854,7 +902,11 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
                 let Some(point) = tx.press_point() else {
                     return;
                 };
-                press_lane(s, visual, point.x, tx);
+                if !press_lane(s, visual, [point.x, point.y], m, tx) {
+                    // The lane overlay covers the lyric gap, so a press away from the insertion
+                    // marker must still reach the field instead of swallowing the click.
+                    tx.focus("lyrics", false);
+                }
             })
             .on_hover_change(move |s: &mut AppState, inside: bool, _tx| {
                 if inside {
@@ -863,29 +915,33 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
                     clear_lane_hover(s, paragraph);
                 }
             });
-
-        if paragraph == 0 && visual.start == 0 {
-            // The top lane is a zero-height overlay above the field: its strip paints (and takes
-            // presses) in the field's top padding.
-            top = top.child(
-                strip
-                    .absolute(0.0, -metrics::LANE_OFFSET)
-                    .w_full()
-                    .h(metrics::LANE_OFFSET),
-            );
-        } else {
-            // Rune puts a widget *after* the row holding its anchor. Use the prior
-            // paragraph's newline for a hard break, or a byte on the preceding visual row.
-            let at = if visual.start == 0 {
-                slot.start - 1
-            } else {
-                text.floor_char_boundary(slot.lyrics_start + visual.start - 1)
-            };
-            field = field.line_widget(at, metrics::LANE_OFFSET, strip);
-        }
+        strips.push((strip, row_y - m.lane_offset, visual));
     }
 
-    overlay = overlay.child(top).child(field);
+    // Each absolutely positioned row strip lives in a frame keyed by the row's extent and
+    // laid-out geometry: when a wrap or text-size change moves or reflows a row, its frame (and
+    // the handlers that close over that row's byte range) remounts instead of keeping stale
+    // absolute geometry. The inner strip keeps the stable key tests and drag picking address.
+    let mut lane_layer = el().key("chord-lanes").absolute(0.0, 0.0).w_full().h(0.0);
+    for (strip, y, visual) in strips {
+        let frame_key = format!(
+            "chord-strip-frame-{}-{}-{}-{:x}-{:x}-{:x}",
+            visual.paragraph,
+            visual.start,
+            visual.end,
+            m.scale.to_bits(),
+            strip_width.to_bits(),
+            y.to_bits(),
+        );
+        lane_layer = lane_layer.child(
+            el().key(frame_key)
+                .absolute(0.0, y)
+                .w(strip_width)
+                .h(m.lane_offset)
+                .child(strip.w_full().h(m.lane_offset)),
+        );
+    }
+    overlay = overlay.child(field).child(lane_layer);
 
     // Section rules are absolute in the sheet content, from the keyed anchor's
     // unscrolled layout. The wrapper shares the field's origin, so subtracting the field origin
@@ -893,18 +949,28 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
     // Each section rule is a one-point line positioned from its section anchor.
     if !composing && field_width > 0.0 {
         for (anchor_index, anchor) in s.doc.anchors.iter().enumerate() {
-            let Some(top) = section_top(cx, anchor_index, anchor.line) else {
+            let Some(top) = section_top(cx, anchor_index, anchor.line, m) else {
                 continue;
             };
-            let y = top - field_y - metrics::RULE_OFFSET;
+            let y = top - field_y - m.rule_offset;
             let color = theme::section_color(anchor.kind, dark);
+            let frame_key = format!(
+                "section-rule-frame-{anchor_index}-{:x}-{:x}",
+                field_width.to_bits(),
+                y.to_bits()
+            );
             overlay = overlay.child(
-                el().key(format!("section-rule-{anchor_index}"))
+                el().key(frame_key)
                     .absolute(0.0, y)
                     .w(field_width)
                     .h(1.0)
-                    .fill(color.alpha(0.55))
-                    .a11y_hidden(),
+                    .child(
+                        el().key(format!("section-rule-{anchor_index}"))
+                            .w_full()
+                            .h(1.0)
+                            .fill(color.alpha(0.55))
+                            .a11y_hidden(),
+                    ),
             );
         }
     }
@@ -918,9 +984,6 @@ fn hide_dragged(s: &AppState, line: usize, index: usize) -> bool {
         .as_ref()
         .is_some_and(|drag| drag.moved && drag.line == line && drag.index == index)
 }
-
-/// Hit padding around the insertion marker.
-const MARKER_HIT_PAD: f32 = 6.0;
 
 /// The insertion marker's absolute byte. Only a drop can target the append slot on a
 /// non-empty line; an empty line can still accept a chord at byte zero.
@@ -957,46 +1020,70 @@ fn clear_lane_hover(s: &mut AppState, paragraph: usize) {
 }
 
 /// Pressing the insertion marker or its hit padding opens an empty chord editor. The marker
-/// and hit test both use `x` relative to the lyric field.
-fn press_lane(s: &mut AppState, visual: VisualRow, x: f32, tx: &mut rune::Tx) {
+/// hit test uses the pointer in the strip's own points (`[x, y]`, field-relative x). Returns
+/// whether the press opened the chord editor; otherwise the caller keeps the lyric field
+/// focused.
+fn press_lane(
+    s: &mut AppState,
+    visual: VisualRow,
+    [x, y]: [f32; 2],
+    m: SheetMetrics,
+    tx: &mut rune::Tx,
+) -> bool {
     if s.chords.editing.is_some() {
-        return;
+        return false;
     }
     let Some(slot) = slot_for(s, visual.paragraph) else {
-        return;
+        return false;
     };
     let lyrics = line_text(&s.doc.edit.text, &slot);
     let Some(abs) = marker_at(s, visual, lyrics, x) else {
-        return;
+        return false;
     };
     let rel = abs as usize - slot.lyrics_start - visual.start;
-    let centre = chip_x(visual.text(lyrics), rel, lyric_style(s)) + metrics::HOVER_MARKER * 0.5;
-    if (x - centre).abs() > metrics::HOVER_MARKER * 0.5 + MARKER_HIT_PAD {
-        return;
+    let centre_x = chip_x(visual.text(lyrics), rel, lyric_style(s)) + m.hover_marker * 0.5;
+    let centre_y = m.lane_offset * 0.5;
+    if (x - centre_x).hypot(y - centre_y) > m.hover_marker * 0.5 + m.marker_hit_pad {
+        return false;
     }
     super::begin_add(s, visual.paragraph, abs as usize, tx);
+    true
 }
 
-/// The hover insertion marker: an 8 pt outline in the section colour at the slot the chip would
-/// occupy.
-fn marker(paragraph: usize, lyrics: &str, rel: usize, color: Color, style: TextStyle) -> El {
+/// The hover insertion marker: an 8 pt (at 1.0×) outline in the section colour at the slot the
+/// chip would occupy.
+fn marker(
+    paragraph: usize,
+    lyrics: &str,
+    rel: usize,
+    color: Color,
+    style: TextStyle,
+    m: SheetMetrics,
+) -> El {
     let x = chip_x(lyrics, rel, style);
     el().key(format!("chord-marker-{paragraph}"))
-        .absolute(x, (metrics::LANE_OFFSET - metrics::HOVER_MARKER) * 0.5)
-        .size(metrics::HOVER_MARKER, metrics::HOVER_MARKER)
-        .radius(metrics::HOVER_MARKER * 0.5)
+        .absolute(x, (m.lane_offset - m.hover_marker) * 0.5)
+        .size(m.hover_marker, m.hover_marker)
+        .radius(m.hover_marker * 0.5)
         .border(1.5, color)
         .a11y_hidden()
 }
 
 /// A short underline in the rail at the drag's snapped target character.
-fn drop_target(paragraph: usize, lyrics: &str, rel: usize, color: Color, style: TextStyle) -> El {
+fn drop_target(
+    paragraph: usize,
+    lyrics: &str,
+    rel: usize,
+    color: Color,
+    style: TextStyle,
+    m: SheetMetrics,
+) -> El {
     let x = chip_x(lyrics, rel, style);
     el().key(format!("chord-drop-target-{paragraph}"))
-        .absolute(x, metrics::CHIP_H - 3.0)
-        .w(12.0)
-        .h(2.0)
-        .radius(1.0)
+        .absolute(x, m.chip_h - 3.0 * m.scale)
+        .w(12.0 * m.scale)
+        .h(2.0 * m.scale)
+        .radius(m.scale)
         .fill(color)
         .a11y_hidden()
 }
@@ -1033,6 +1120,7 @@ fn pill(
     geometry: FieldGeometry,
     paint: ChipPaint,
     theme: LanePaint,
+    m: SheetMetrics,
 ) -> El {
     let LanePaint { scheme, dark } = theme;
     let ChipPaint {
@@ -1047,10 +1135,10 @@ fn pill(
         .key(format!("chord-pill-{line}-{index}"))
         .absolute(x, y)
         .w(width)
-        .h(metrics::CHIP_H)
+        .h(m.chip_h)
         .items_center()
         .justify_center()
-        .radius(metrics::CHIP_RADIUS)
+        .radius(m.chip_radius)
         .fill(theme::chip_bg(dark))
         .cursor(rune::Cursor::Grab)
         .role("button")
@@ -1112,12 +1200,12 @@ fn pill(
 /// no glyph, so its highlight has no rect — a section added from Song Details would then draw no
 /// rule. The paragraph's lane strip always exists and sits one lane above the line, so it answers
 /// the same y.
-fn section_top(cx: &Cx<AppState>, index: usize, line: usize) -> Option<f32> {
+fn section_top(cx: &Cx<AppState>, index: usize, line: usize, m: SheetMetrics) -> Option<f32> {
     if let Some(rect) = cx.layout(&format!("section-{index}")) {
         return Some(rect[1]);
     }
     cx.layout(&format!("chord-strip-{line}"))
-        .map(|rect| rect[1] + metrics::LANE_OFFSET)
+        .map(|rect| rect[1] + m.lane_offset)
 }
 
 /// A drag ghost's absolute rect for the overlay layer.
@@ -1126,6 +1214,7 @@ pub(super) fn ghost(s: &AppState, dark: bool) -> Option<El> {
     if !drag.moved {
         return None;
     }
+    let m = SheetMetrics::new(s.text_scale);
     let style = chord_style(s);
     let display = s
         .doc
@@ -1145,15 +1234,12 @@ pub(super) fn ghost(s: &AppState, dark: bool) -> Option<El> {
     Some(
         row()
             .key("chord-drag-ghost")
-            .absolute(
-                drag.point[0] - width * 0.5,
-                drag.point[1] - metrics::CHIP_H * 0.5,
-            )
+            .absolute(drag.point[0] - width * 0.5, drag.point[1] - m.chip_h * 0.5)
             .w(width)
-            .h(metrics::CHIP_H)
+            .h(m.chip_h)
             .items_center()
             .justify_center()
-            .radius(metrics::CHIP_RADIUS)
+            .radius(m.chip_radius)
             .fill(theme::chip_bg(dark).alpha(0.9))
             .border(1.0, outline)
             .a11y_hidden()

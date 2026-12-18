@@ -1317,8 +1317,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
         ));
     }
 
-    // Body 15 / line height 22 comes from the theme; vertical rhythm comes from paragraph gaps,
-    // never from line spacing (a taller line inflates the caret).
+    // Body 15 / line height 22 comes from the theme; vertical rhythm comes from paragraph gaps
+    // scaled with the text size (#42), never from line spacing (a taller line inflates the caret).
     let mut field = text_input(&s.doc.edit, theme::body_style(s.text_scale, s.mono_lyrics))
         .key("lyrics")
         .label("Lyrics")
@@ -1389,11 +1389,14 @@ pub fn standalone(s: &AppState, cx: &mut Cx<AppState>) -> El {
     view(s, cx, k)
 }
 
-/// `(newline byte, gap height)` for every paragraph break: 16 pt, 28 pt before a section.
+/// `(newline byte, gap height)` for every paragraph break: 16 pt, 28 pt before a section,
+/// scaled with the Settings text size (#42).
 ///
 /// Rune has no paragraph-spacing property, so the rhythm is a `line_widget` gap below each
-/// paragraph's last visual line — the same mechanism the chord lane uses.
-fn paragraph_gaps(s: &AppState) -> Vec<(usize, f32)> {
+/// paragraph's last visual line. The chord lane paints in an absolute overlay over that gap
+/// rather than reserving a second line widget on top of it.
+pub(super) fn paragraph_gaps(s: &AppState) -> Vec<(usize, f32)> {
+    let m = theme::SheetMetrics::new(s.text_scale);
     let starts = paragraph_starts(&s.doc.edit.text);
     let mut anchors = s.doc.anchors.iter().peekable();
     let mut gaps = Vec::with_capacity(starts.len().saturating_sub(1));
@@ -1402,9 +1405,9 @@ fn paragraph_gaps(s: &AppState) -> Vec<(usize, f32)> {
             anchors.next();
         }
         let gap = if anchors.peek().is_some_and(|anchor| anchor.line == index) {
-            metrics::PARA_GAP_SECTION
+            m.para_gap_section
         } else {
-            metrics::PARA_GAP
+            m.para_gap
         };
         gaps.push((start.saturating_sub(1), gap));
     }
@@ -1947,6 +1950,77 @@ mod tests {
             moved_y > chorus_y,
             "the chorus line moved down the sheet ({chorus_y} -> {moved_y})"
         );
+    }
+
+    /// The shipped rhythm is 22 pt rows plus the 16/28 pt paragraph gaps once: 38 pt between
+    /// ordinary paragraphs and 50 pt before a section, scaling with the Settings text size.
+    #[test]
+    fn sheet_pitch_is_38_and_50_pt_and_scales_with_text_size() {
+        let root = TempRoot::new("sheet-pitch");
+        let mut rt = headless(&root, Some(fixtures::small_song()));
+
+        // small_song paragraph starts: Verse (mark), ordinary line, Pre-Chorus (mark), Chorus
+        // (mark), ordinary line, Bridge (mark).
+        let kinds = [16.0, 28.0, 28.0, 16.0, 28.0];
+        let assert_pitch = |rt: &Runtime<AppState>, scale: f32| {
+            let starts = paragraph_starts(&rt.state.doc.edit.text);
+            let m = theme::SheetMetrics::new(scale);
+            let ys: Vec<f32> = starts
+                .iter()
+                .map(|&at| {
+                    rt.text_line("lyrics", at)
+                        .unwrap_or_else(|| panic!("paragraph at {at} is laid out"))
+                        .rect[1]
+                })
+                .collect();
+            for (index, gap) in kinds.iter().enumerate() {
+                let pitch = ys[index + 1] - ys[index];
+                let expected = m.line_h + gap * scale;
+                assert!(
+                    (pitch - expected).abs() <= 0.75,
+                    "at {scale}x, paragraph {}->{} pitch is {pitch}, expected {} + {} = {expected}",
+                    index,
+                    index + 1,
+                    m.line_h,
+                    gap * scale
+                );
+            }
+            for (index, &y) in ys.iter().enumerate() {
+                let strip = rt
+                    .find(&format!("chord-strip-{index}"))
+                    .unwrap_or_else(|| panic!("paragraph {index}'s lane strip is laid out"));
+                let expected_center = y - m.lane_offset * 0.5;
+                assert!(
+                    (strip.1 - expected_center).abs() <= 1.0,
+                    "at {scale}x, paragraph {index}'s lane sits above its row: \
+                     strip center {} vs row {y}",
+                    strip.1
+                );
+            }
+            for (index, anchor) in rt.state.doc.anchors.iter().enumerate() {
+                let rule = rt
+                    .find(&format!("section-rule-{index}"))
+                    .unwrap_or_else(|| panic!("section rule {index} is laid out"));
+                let expected = ys[anchor.line] - m.rule_offset + 0.5;
+                assert!(
+                    (rule.1 - expected).abs() <= 1.0,
+                    "at {scale}x, section rule {index} clears its line by {}: \
+                     rule center {} vs {expected}",
+                    m.rule_offset,
+                    rule.1
+                );
+            }
+        };
+
+        assert_pitch(&rt, 1.0);
+        rt.update(|s, _| s.text_scale = 1.1);
+        for _ in 0..4 {
+            rt.frame(0.0);
+        }
+        assert_pitch(&rt, 1.1);
+        let m = theme::SheetMetrics::new(1.1);
+        assert!((m.line_h + m.para_gap - 41.8).abs() < 0.01);
+        assert!((m.line_h + m.para_gap_section - 55.0).abs() < 0.01);
     }
 
     #[test]

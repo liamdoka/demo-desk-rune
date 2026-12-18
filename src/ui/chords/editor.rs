@@ -173,6 +173,7 @@ pub(super) fn layer(s: &AppState, cx: &mut Cx<AppState>) -> Vec<El> {
 
 fn inline_editor(s: &AppState, cx: &mut Cx<AppState>, scheme: usize, dark: bool) -> Option<El> {
     let edit = s.chords.editing.as_ref()?;
+    let m = theme::SheetMetrics::new(s.text_scale);
     // The anchor comes from the chord's byte (`Tx::text_line` + `lane::chip_x`), so it also works
     // for an empty slot that has no chip highlight to read. The keyed anchor highlight is the
     // fallback for an editor restored without a handler (the dev scenes).
@@ -180,8 +181,7 @@ fn inline_editor(s: &AppState, cx: &mut Cx<AppState>, scheme: usize, dark: bool)
         cx.window_layout("chord-editor-anchor").map(|rect| {
             [
                 rect[0] - metrics::CHIP_INSET,
-                rect[1] - metrics::LANE_OFFSET + (metrics::LANE_OFFSET - metrics::CHIP_H) * 0.5
-                    - 3.0,
+                rect[1] - m.lane_offset + (m.lane_offset - m.chip_h) * 0.5 - m.editor_lift,
             ]
         })
     })?;
@@ -211,11 +211,11 @@ fn inline_editor(s: &AppState, cx: &mut Cx<AppState>, scheme: usize, dark: bool)
         .key("inline-chord-field")
         .absolute(x, y)
         .w(width)
-        .h(22.0)
+        .h(m.editor_h)
         .px(6.0)
         .fill(kit.c.bg_base)
         .color(ink)
-        .radius(metrics::CHIP_RADIUS + 1.0)
+        .radius(m.chip_radius + 1.0)
         .border(1.0, outline)
         .autofocus()
         .select_all_on_focus(true)
