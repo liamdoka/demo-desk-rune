@@ -46,6 +46,10 @@ not move this number; the earlier 104 ms sample is a faster/quieter run of the s
 `typing_latency_on_a_2000_line_sheet` budget remains unmet on this machine and is still the
 `virtual_rows` follow-up.
 
+A 2026-12-18 re-run after the #42 chord-lane overlay measured **0.48 ms** mean / 0.54 ms p95 on the
+shipped six-line sheet and **96.21 ms** mean / 94.52 ms p95 on the 2 000-line stress sheet: the
+overlay did not regress the documented long-sheet baseline.
+
 ## Commit budget
 
 `RUNE_COMMIT_BUDGET_MS=8 scripts/screens.sh out` (or a manual loop over `--list-scenes`) produced

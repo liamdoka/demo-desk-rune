@@ -462,7 +462,7 @@ fn lyrics(s: &AppState, k: &Kit) -> El {
                 setting_row(
                     k,
                     "Text size",
-                    "Scales the lyric sheet and the window chrome.",
+                    "Scales the lyric sheet, its chord lane and the window chrome.",
                     size_slider(
                         k,
                         "settings-size-lyrics",
@@ -624,7 +624,8 @@ fn percent_text(scale: f32) -> String {
     )
 }
 
-/// Move the lyrics size: the sheet body and the window chrome follow it; chord chips do not.
+/// Move the lyrics size: the sheet body, its lane/chip geometry and the window chrome follow it;
+/// the chord glyph size stays on the independent Chord size slider.
 pub fn set_lyrics_scale(s: &mut AppState, value: f32) {
     s.text_scale = theme::snap_text_scale(value);
     let mut prefs = crate::store::Prefs::open();
@@ -639,9 +640,10 @@ pub fn set_chord_scale(s: &mut AppState, value: f32) {
 }
 
 /// A live sample of the sheet in the chosen faces and sizes: a chord chip over two lyric lines
-/// with a section rule between them, exactly as the sheet paints them. The chip keeps the fixed
-/// chip height at every chord size, so the lyric lines only move with the lyrics size.
+/// with a section rule between them, exactly as the sheet paints them. The chip's width follows
+/// the chord size; its box height follows the lyrics text size with the rest of the sheet lane.
 fn preview(s: &AppState, k: &Kit) -> El {
+    let m = theme::SheetMetrics::new(s.text_scale);
     let style = theme::body_style(s.text_scale, s.mono_lyrics);
     let chord = theme::chord_style(s.chord_scale);
     let chip_w = rune::text::measure("Am7", &[], chord, None).0 + theme::metrics::CHIP_INSET * 2.0;
@@ -655,9 +657,9 @@ fn preview(s: &AppState, k: &Kit) -> El {
             row()
                 .key("settings-preview-chord")
                 .w(chip_w)
-                .h(theme::metrics::CHIP_H)
+                .h(m.chip_h)
                 .px(theme::metrics::CHIP_INSET)
-                .radius(theme::metrics::CHIP_RADIUS)
+                .radius(m.chip_radius)
                 .fill(theme::chip_bg(k.dark))
                 .center_y()
                 .child(text("Am7").font(chord).color(k.c.text_base)),
@@ -2048,11 +2050,15 @@ mod tests {
         );
         let chord_after = rect_of(&rt, "settings-preview-chord");
         assert!(
-            (chord_after[2] - chord_before[2]).abs() < 0.5
-                && (chord_after[3] - chord_before[3]).abs() < 0.5,
-            "the preview chip does not follow the lyrics size: {chord_before:?} -> {chord_after:?}"
+            (chord_after[2] - chord_before[2]).abs() < 0.5,
+            "the preview chip keeps its chord glyph width: {chord_before:?} -> {chord_after:?}"
         );
-        assert_eq!(rt.state.chord_scale, 1.0, "chords are untouched");
+        assert!(
+            chord_after[3] > chord_before[3] + 1.0,
+            "the chip box follows the lyrics text size with the sheet lane: \
+             {chord_before:?} -> {chord_after:?}"
+        );
+        assert_eq!(rt.state.chord_scale, 1.0, "chord glyphs are untouched");
     }
 
     #[test]

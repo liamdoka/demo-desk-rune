@@ -14,7 +14,6 @@ use rune::{Key, KeyEvent, Mods, PointerPress, TextEdit, TextStyle, Tx};
 
 use crate::app::AppState;
 use crate::domain::Chord;
-use crate::theme::metrics;
 
 /// One chord mutation, newest last. Enough to reverse a set, a clear or a move; the log is capped
 /// so a long editing session cannot grow it without bound.
@@ -985,9 +984,10 @@ fn anchor_edit(s: &AppState, line: usize, index: Option<usize>, at: u32, tx: &mu
         None => 0.0,
     };
     let style = lane::lyric_style(s);
+    let m = crate::theme::SheetMetrics::new(s.text_scale);
     let expected_index = index.unwrap_or(NEW_CHIP);
     let abs = slot.lyrics_start + rel;
-    let y_in_lane = (metrics::LANE_OFFSET - metrics::CHIP_H) * 0.5;
+    let y_in_lane = (m.lane_offset - m.chip_h) * 0.5;
     tx.text_line("lyrics", abs, move |s: &mut AppState, line_rect, _| {
         let Some(rect) = line_rect else {
             return;
@@ -1008,7 +1008,7 @@ fn anchor_edit(s: &AppState, line: usize, index: Option<usize>, at: u32, tx: &mu
             + fan;
         edit.anchor = Some([
             rect.rect[0] + x,
-            rect.rect[1] - metrics::LANE_OFFSET + y_in_lane - 3.0,
+            rect.rect[1] - m.lane_offset + y_in_lane - m.editor_lift,
         ]);
     });
 }

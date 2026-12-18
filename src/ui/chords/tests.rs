@@ -9,12 +9,15 @@ use crate::theme;
 use crate::ui::chords::{self, DragState, lane};
 
 fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let field = text_input(&s.doc.edit, theme::body_style(1.0, false))
+    let mut field = text_input(&s.doc.edit, theme::body_style(s.text_scale, false))
         .key("lyrics")
         .label("Song lyrics and chords")
         .w(680.0)
         .color(theme::kit(crate::schemes::DEFAULT, true).c.text_base)
         .on_edit(|s: &mut AppState| &mut s.doc.edit);
+    for (at, gap) in crate::ui::sheet::paragraph_gaps(s) {
+        field = field.line_widget(at, gap, col().a11y_hidden());
+    }
     let body = col()
         .key("sheet-body")
         .w_full()
@@ -904,9 +907,17 @@ fn continuation_rails_follow_real_lyric_rows_without_changing_the_song() {
     let mut row = rt.text_line("lyrics", 0).unwrap();
     let first = row;
     let mut continuations = 0;
+    let pitch = theme::SheetMetrics::new(1.0).line_h + theme::SheetMetrics::new(1.0).para_gap;
     while let Some(next) = row.next.filter(|&next| next < hard_break) {
         let rail = rt.find(&format!("chord-strip-0-wrap-{next}")).unwrap();
+        let previous_y = row.rect[1];
         row = rt.text_line("lyrics", next).unwrap();
+        assert!(
+            (row.rect[1] - previous_y - pitch).abs() <= 0.75,
+            "a wrapped continuation row keeps the {pitch} pt ordinary pitch: {} -> {}",
+            previous_y,
+            row.rect[1]
+        );
         assert!((rail.1 - (row.rect[1] - theme::metrics::LANE_OFFSET / 2.0)).abs() < 1.0);
         continuations += 1;
     }
@@ -926,6 +937,42 @@ fn continuation_rails_follow_real_lyric_rows_without_changing_the_song() {
         (rt.find("chord-pill-0-0").unwrap().1 - rt.find("chord-pill-0-1").unwrap().1).abs() < 1.0
     );
     assert_eq!(rt.state.doc.song, song, "reflow is never a document edit");
+}
+
+#[test]
+fn wrapped_rows_and_lanes_scale_with_the_lyrics_text_size() {
+    let mut rt = wrap_runtime(
+        LONG_LYRIC,
+        &[Chord::new(0, "C"), Chord::new(LONG_LYRIC.len() as u32, "G")],
+    );
+    rt.update(|s, _| s.text_scale = 1.1);
+    for _ in 0..4 {
+        rt.frame(0.0);
+    }
+    let m = theme::SheetMetrics::new(1.1);
+    let first = rt.text_line("lyrics", 0).expect("first row");
+    let next = first.next.expect("the long lyric wraps");
+    let second = rt.text_line("lyrics", next).expect("continuation row");
+    let pitch = second.rect[1] - first.rect[1];
+    assert!(
+        (pitch - (m.line_h + m.para_gap)).abs() <= 0.75,
+        "at 1.1x the wrapped pitch is {} + {}: {pitch}",
+        m.line_h,
+        m.para_gap
+    );
+    let strip = rt
+        .find(&format!("chord-strip-0-wrap-{next}"))
+        .expect("the continuation strip");
+    assert!(
+        (strip.1 - (second.rect[1] - m.lane_offset * 0.5)).abs() <= 1.0,
+        "the scaled continuation strip sits above its row: {strip:?}, row {:?}",
+        second.rect
+    );
+    let pill = rect(&rt, "chord-pill-0-0");
+    assert!(
+        (pill[3] - m.chip_h).abs() <= 0.5,
+        "the wrapped line's pill scales with the text size: {pill:?}"
+    );
 }
 
 #[test]
@@ -993,6 +1040,179 @@ fn continuation_chords_can_be_dragged_and_edited_then_scrolled_horizontally() {
     assert_eq!(
         rt.state.doc.song, song,
         "switching modes and scrolling never edit the song"
+    );
+}
+
+/// Equal-x chips on different wrapped rows keep separate lanes and hit-test their own row:
+/// hover, click-to-add, drag and edit all resolve the row under the pointer (#42).
+#[test]
+fn equal_x_chips_on_different_wrapped_rows_hit_their_own_row() {
+    let probe = wrap_runtime(LONG_LYRIC, &[]);
+    let first_row = probe.text_line("lyrics", 0).unwrap();
+    let second_start = first_row.next.expect("the long lyric wraps");
+    let second_row = probe.text_line("lyrics", second_start).unwrap();
+    let third_start = second_row.next.expect("the long lyric wraps twice");
+    assert!(third_start > second_start);
+
+    let state = {
+        let mut s = AppState {
+            mono_lyrics: false,
+            ..AppState::default()
+        };
+        let mut song = fixtures::empty_song();
+        song.lines[0].lyrics = LONG_LYRIC.into();
+        song.lines[0].chords = vec![Chord::new(0, "C"), Chord::new(second_start as u32, "G")];
+        song.lines.push(Line::new("A deliberate line break"));
+        s.doc.open(song);
+        s
+    };
+    let mut rt = Runtime::new(
+        state,
+        |s, cx| rune_kit::root(crate::ui::sheet::standalone(s, cx), chords::layer(s, cx)),
+        (310.0, 500.0),
+        Env::new(true, 2.0),
+    );
+    for _ in 0..4 {
+        rt.frame(0.0);
+    }
+
+    let first_pill = rect(&rt, "chord-pill-0-0");
+    let second_pill = rect(&rt, "chord-pill-0-1");
+    assert!(
+        (first_pill[0] - second_pill[0]).abs() <= 0.5,
+        "the two chips share an x column: {first_pill:?} vs {second_pill:?}"
+    );
+    assert!(
+        second_pill[1] > first_pill[1] + 20.0,
+        "the chips paint on different wrapped rows: {first_pill:?} vs {second_pill:?}"
+    );
+    let row1 = rt.text_line("lyrics", 0).unwrap();
+    let row2 = rt.text_line("lyrics", second_start).unwrap();
+
+    // Hover the second row's lane at a free column; the marker belongs to row 2.
+    let row2_lyrics = &LONG_LYRIC[second_start..second_row.next.unwrap()];
+    let (add_local, _) = row2_lyrics.char_indices().nth(4).unwrap();
+    let (x, y) = char_centre(row2_lyrics, row2.rect, add_local, -8.0);
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    assert!(
+        rt.find("chord-marker-0").is_some(),
+        "the second wrapped row shows the insertion marker"
+    );
+    let marker = rect(&rt, "chord-marker-0");
+    assert!(
+        marker[1] > row1.rect[1] + 20.0 && marker[1] < row2.rect[1],
+        "the marker anchors to row 2's lane, not row 1: marker {marker:?}, row2 {row2:?}"
+    );
+    click(&mut rt, x, y);
+    assert!(
+        rt.state
+            .chords
+            .editing
+            .as_ref()
+            .is_some_and(|edit| edit.line == 0),
+        "clicking row 2's lane opens the editor on the wrapped line"
+    );
+    key(&mut rt, Key::Text("Am".to_string()));
+    key(&mut rt, Key::Enter);
+    assert!(
+        offsets_of(&rt.state, 0)
+            .iter()
+            .any(|(name, at)| name == "Am" && *at == (second_start + add_local) as u32),
+        "the new chord lands at row 2's byte {}: {:?}",
+        second_start + add_local,
+        offsets_of(&rt.state, 0)
+    );
+
+    // Edit the second row's chip by double-clicking its pill; its editor anchors on row 2.
+    rt.click("chord-pill-0-1");
+    key(&mut rt, Key::Enter);
+    let editor = rect(&rt, "inline-chord-field");
+    assert!(
+        editor[1] > row1.rect[1] + 10.0,
+        "the inline editor opens over row 2's lane: editor {editor:?}, row2 {row2:?}"
+    );
+    key(&mut rt, Key::Escape);
+
+    // Drag the first row's chip within row 1 without disturbing the second row's chord.
+    let (drag_local, _) = LONG_LYRIC[..first_row.next.unwrap()]
+        .char_indices()
+        .nth(7)
+        .unwrap();
+    let from = (
+        first_pill[0] + first_pill[2] * 0.5,
+        first_pill[1] + first_pill[3] * 0.5,
+    );
+    let target = char_centre(
+        &LONG_LYRIC[..first_row.next.unwrap()],
+        row1.rect,
+        drag_local,
+        -8.0,
+    );
+    drag(&mut rt, from, target);
+    assert!(
+        offsets_of(&rt.state, 0)
+            .iter()
+            .any(|(name, at)| name == "C" && *at == drag_local as u32),
+        "the first row's chip drags to row 1's column: {:?}",
+        offsets_of(&rt.state, 0)
+    );
+    assert!(
+        offsets_of(&rt.state, 0)
+            .iter()
+            .any(|(name, at)| name == "G" && *at == second_start as u32),
+        "the second row's chip stays put: {:?}",
+        offsets_of(&rt.state, 0)
+    );
+}
+
+/// At 1.1× text scale the lane, chip box, paragraph gaps and inline editor scale with the
+/// lyrics line height; the chip stays in its lane and the editor keeps the same clearance (#42).
+#[test]
+fn lane_and_editor_metrics_scale_with_the_lyrics_text_size() {
+    let mut s = fixture();
+    s.text_scale = 1.1;
+    let m = theme::SheetMetrics::new(1.1);
+    let mut rt = runtime(s);
+
+    let row = rt.text_line("lyrics", 0).expect("first line laid out").rect;
+    let strip = rect(&rt, "chord-strip-0");
+    let pill = rect(&rt, "chord-pill-0-1");
+    assert!(
+        (strip[3] - m.lane_offset).abs() <= 0.5,
+        "lane scales: {strip:?}"
+    );
+    assert!(
+        (strip[1] + strip[3] - row[1]).abs() <= 0.5,
+        "lane sits above row: {strip:?}, row {row:?}"
+    );
+    assert!(
+        (pill[3] - m.chip_h).abs() <= 0.5,
+        "chip height scales: {pill:?}"
+    );
+    assert!(
+        pill[1] + pill[3] <= row[1] + 0.5,
+        "the chip clears the lyric row: pill {pill:?}, row {row:?}"
+    );
+
+    rt.update(|s, tx| chords::begin_edit(s, 0, 1, None, tx));
+    for _ in 0..3 {
+        rt.frame(0.0);
+    }
+    let editor = rect(&rt, "inline-chord-field");
+    assert!(
+        (editor[3] - m.editor_h).abs() <= 0.5,
+        "the inline editor height scales to {}: {editor:?}",
+        m.editor_h
+    );
+    let expected_top = pill[1] - m.editor_lift;
+    assert!(
+        (editor[1] - expected_top).abs() <= 1.0,
+        "the editor keeps its scaled lift above the chip: {editor:?} vs {expected_top}"
+    );
+    assert!(
+        editor[1] + editor[3] < row[1] + m.line_h * 0.25,
+        "the scaled editor clears the lyric glyphs: editor {editor:?}, row {row:?}"
     );
 }
 

@@ -43,17 +43,24 @@ pub mod metrics {
     pub const PARA_GAP_SECTION: f32 = 28.0;
     /// The text container's inset: `(horizontal, vertical)`.
     pub const TEXT_INSET: (f32, f32) = (36.0, 44.0);
-    /// Chip height; the mono chip type is [`super::chord_style`].
+    /// Chip height at 1.0×; the mono chip type is [`super::chord_style`].
     pub const CHIP_H: f32 = 16.0;
     pub const CHIP_RADIUS: f32 = 3.0;
     /// Horizontal padding inside a chip.
     pub const CHIP_INSET: f32 = 4.0;
+    /// Vertical hit padding a chip highlight adds around the glyph.
+    pub const CHIP_VPAD: f32 = 2.5;
     /// Chips sit this far above the glyph's top.
     pub const LANE_OFFSET: f32 = 17.0;
     /// The section rule sits this far above the line.
     pub const RULE_OFFSET: f32 = 30.0;
     /// The insertion marker's diameter.
     pub const HOVER_MARKER: f32 = 8.0;
+    /// Hit padding around the insertion marker.
+    pub const MARKER_HIT_PAD: f32 = 2.0;
+    /// The inline chord editor is a 22 pt field, lifted slightly above the chip.
+    pub const EDITOR_H: f32 = LINE_H;
+    pub const EDITOR_LIFT: f32 = 3.0;
     /// Rail opacity while a line is hovered (invisible at rest).
     pub const RAIL_HOVER: f32 = 0.45;
     /// Selection ring: width and inset.
@@ -262,6 +269,55 @@ pub fn snap_text_scale(scale: f32) -> f32 {
     ((scale / TEXT_SCALE_STEP).round() * TEXT_SCALE_STEP).clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX)
 }
 
+/// Vertical sheet and chord-lane metrics at the Settings text size (#42).
+///
+/// One scale drives the lyric line height, paragraph gaps, the chord lane and chip box, the
+/// section rule and the inline editor, so growing the lyrics text grows its lane with it instead
+/// of spilling into fixed 17/16/22 pt geometry. The chord glyph size and horizontal chip padding
+/// stay on the independent Chord Size setting (#84).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SheetMetrics {
+    pub scale: f32,
+    pub line_h: f32,
+    pub para_gap: f32,
+    pub para_gap_section: f32,
+    pub chip_h: f32,
+    pub chip_radius: f32,
+    pub lane_offset: f32,
+    pub rule_offset: f32,
+    pub hover_marker: f32,
+    pub chip_vpad: f32,
+    pub editor_h: f32,
+    pub editor_lift: f32,
+    pub marker_hit_pad: f32,
+}
+
+impl SheetMetrics {
+    /// Metrics for `text_scale`, clamped to the Settings slider range; non-finite reads as 1.0.
+    pub fn new(text_scale: f32) -> Self {
+        let scale = if text_scale.is_finite() {
+            text_scale.clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX)
+        } else {
+            1.0
+        };
+        Self {
+            scale,
+            line_h: metrics::LINE_H * scale,
+            para_gap: metrics::PARA_GAP * scale,
+            para_gap_section: metrics::PARA_GAP_SECTION * scale,
+            chip_h: metrics::CHIP_H * scale,
+            chip_radius: metrics::CHIP_RADIUS * scale,
+            lane_offset: metrics::LANE_OFFSET * scale,
+            rule_offset: metrics::RULE_OFFSET * scale,
+            hover_marker: metrics::HOVER_MARKER * scale,
+            chip_vpad: metrics::CHIP_VPAD * scale,
+            editor_h: metrics::EDITOR_H * scale,
+            editor_lift: metrics::EDITOR_LIFT * scale,
+            marker_hit_pad: metrics::MARKER_HIT_PAD * scale,
+        }
+    }
+}
+
 /// The sheet's body style at a text scale, optionally monospaced.
 ///
 /// `TextStyle` has no size setter, so the scale is applied when the style is built.
@@ -277,8 +333,9 @@ pub fn body_style(scale: f32, mono: bool) -> rune::TextStyle {
 /// The chord-chip style at the chord text scale (#84): mono bold 10 pt × scale.
 ///
 /// The line height is a compact 1.2 × size rather than [`type_::mono`]'s 1.4, so at the 1.3
-/// maximum the 13 pt chip's 15.6 pt line still fits inside the fixed 16 pt [`metrics::CHIP_H`]
-/// pill — the chip height, lane offset and hit targets therefore never change with the scale.
+/// maximum the 13 pt chip's 15.6 pt line still fits inside the 16 pt base chip box. The pill's
+/// vertical box follows [`SheetMetrics`] at the Text Size setting; its chord glyph and horizontal
+/// width stay on this independent Chord Size scale.
 pub fn chord_style(scale: f32) -> rune::TextStyle {
     let scale = scale.clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX);
     let size = 10.0 * scale;
@@ -610,6 +667,39 @@ mod tests {
         let scaled = with_text_scale(base, 1.5);
         assert!(scaled.ty.body.size > base.ty.body.size);
         assert_eq!(scaled.radius.lg, base.radius.lg);
+    }
+
+    #[test]
+    fn sheet_metrics_scale_together_with_the_lyrics_text_size() {
+        let base = SheetMetrics::new(1.0);
+        assert_eq!(base.line_h, 22.0);
+        assert_eq!(base.para_gap, 16.0);
+        assert_eq!(base.para_gap_section, 28.0);
+        assert_eq!(base.chip_h, 16.0);
+        assert_eq!(base.lane_offset, 17.0);
+        assert_eq!(base.editor_h, 22.0);
+
+        let large = SheetMetrics::new(1.1);
+        for (actual, expected) in [
+            (large.line_h, 24.2),
+            (large.para_gap, 17.6),
+            (large.para_gap_section, 30.8),
+            (large.chip_h, 17.6),
+            (large.lane_offset, 18.7),
+            (large.rule_offset, 33.0),
+            (large.hover_marker, 8.8),
+            (large.chip_vpad, 2.75),
+            (large.editor_h, 24.2),
+            (large.editor_lift, 3.3),
+            (large.marker_hit_pad, 2.2),
+        ] {
+            assert!(
+                (actual - expected).abs() < 0.001,
+                "expected {expected}, got {actual}"
+            );
+        }
+        assert_eq!(SheetMetrics::new(9.0), SheetMetrics::new(TEXT_SCALE_MAX));
+        assert_eq!(SheetMetrics::new(f32::NAN), base);
     }
 
     /// Rec. 709 relative luminance of a linear-light `Color`.
