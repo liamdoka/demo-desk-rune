@@ -68,7 +68,7 @@ library.
 - `src/theme.rs`, `src/schemes.rs` — appearance resolution, theme kits/tokens, and color schemes.
 - `src/domain/` — song documents, chord names and transposition, trim descriptors, export, naming.
 - `src/store/` — all document and audio filesystem work (`song.json`, atomic writes, scanning,
-  migration, session lock, preferences).
+  session lock, preferences).
 - `src/audio/` — capture, playback, waveform peaks, and the native macOS backend.
 - `src/import/` — local Apple Vision screenshot OCR, sheet-markup parsing, and import drafts.
 - `src/actions.rs`, `src/keys.rs`, `src/menus.rs`, `src/shortcuts.rs` — actions, key handling,
@@ -91,8 +91,6 @@ library.
 - **Follow view conventions.** Resolve appearance through `ui::dark` and colors through theme
   kits/tokens, not `cx.system_dark()`. Keep interactive elements keyed with stable `.key(...)`
   values. `rune.toml` hot-patches only `src/ui/**/*.rs`, `src/theme.rs`, and `src/main.rs`.
-- **Never modify the SwiftData source.** Migration copies a backup first and leaves the original
-  untouched.
 
 ## Features
 

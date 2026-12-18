@@ -188,7 +188,7 @@ pub fn parse_timestamp(text: &str) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(text, &Rfc3339).ok()
 }
 
-/// Format an RFC3339 timestamp for persistence/migration.
+/// Format an RFC3339 timestamp for persistence.
 pub fn format_timestamp(value: OffsetDateTime) -> Timestamp {
     value.format(&Rfc3339).unwrap_or_default()
 }

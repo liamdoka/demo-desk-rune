@@ -90,7 +90,7 @@ pub(super) fn submit(s: &mut AppState, job: Job) {
                 let _ = sender.send(result);
             })
         } else {
-            // Legacy direct fixture calls run Rune's thread-local fake microphone in place.
+            // Direct fixture calls run Rune's thread-local fake microphone in place.
             let outcome = job.perform(backend.as_mut());
             land(s, backend, outcome, None);
             return;

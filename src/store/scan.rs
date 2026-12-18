@@ -2,8 +2,8 @@
 //!
 //! Read-only and tolerant. One unreadable document loses one song, never the library: corrupt
 //! files and folders without a document are reported in [`ScanReport::skipped`] and the rest
-//! still load. Only folders whose name is a UUID are songs — `Backup/`, `_orphaned/` and the
-//! marker file are not.
+//! still load. Only folders whose name is a UUID are songs — `_orphaned/` and other non-UUID
+//! entries are ignored.
 
 use std::fs;
 use std::io;
@@ -69,8 +69,8 @@ pub fn scan(root: &Path) -> Result<Vec<SongSummary>, StoreError> {
 
 /// Scan with the skipped list attached.
 ///
-/// Newest first (the shipped sidebar order), unparseable dates last, id as the tie-break so the
-/// order is stable across launches.
+/// Newest first, unparseable dates last, id as the tie-break so the order is stable across
+/// launches.
 pub fn scan_report(root: &Path) -> Result<ScanReport, StoreError> {
     let mut report = ScanReport::default();
 

@@ -1,5 +1,4 @@
-//! Chord anchors: normalization, the text-edit rebase, and the one-time UTF-16 → UTF-8
-//! conversion used by the SwiftData migration.
+//! Chord anchors: normalization and the text-edit rebase.
 //!
 //! A chord normally decorates one character. The plain rebase never drops a chord for the
 //! edit around it: a deletion with no replacement text clamps chords toward the deletion point
@@ -7,7 +6,7 @@
 //! at the point itself when no forward spot is free by default. A replacement stacks
 //! selected chords on its first character unless the edit policy removes them.
 //! Paragraph operations and pixel placement live in the sheet and chord lane.
-//! Migration converts TextKit's UTF-16 offsets; the document uses UTF-8 byte offsets.
+//! Chord offsets are UTF-8 byte offsets into the line text.
 
 use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
@@ -354,38 +353,4 @@ impl LyricSpan {
         }
         finish_placement(placed)
     }
-}
-
-/// Convert one UTF-16 code-unit offset (TextKit) into a UTF-8 byte offset.
-///
-/// Offsets that land inside a surrogate pair round down to the start of the scalar, because a
-/// byte offset cannot address half an emoji. Offsets past the end clamp to `text.len()`.
-pub fn utf16_to_byte_offset(text: &str, utf16: u32) -> u32 {
-    let mut units = 0u32;
-    for (at, ch) in text.char_indices() {
-        if units >= utf16 {
-            return at as u32;
-        }
-        units += ch.len_utf16() as u32;
-        if units > utf16 {
-            return at as u32;
-        }
-    }
-    text.len() as u32
-}
-
-/// Convert a batch of UTF-16 offsets. The migration uses this per line.
-#[cfg(test)]
-pub fn utf16_to_byte_offsets(text: &str, offsets: &[u32]) -> Vec<u32> {
-    offsets
-        .iter()
-        .map(|offset| utf16_to_byte_offset(text, *offset))
-        .collect()
-}
-
-/// Inverse conversion, for diagnostics and round-trip tests. Snaps down to a scalar boundary.
-#[cfg(test)]
-pub fn byte_to_utf16_offset(text: &str, byte: u32) -> u32 {
-    let at = floor_char_boundary(text, byte as usize);
-    text[..at].chars().map(|ch| ch.len_utf16() as u32).sum()
 }

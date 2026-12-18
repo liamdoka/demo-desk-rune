@@ -194,7 +194,7 @@ fn main() -> std::process::ExitCode {
         ..AppSpec::new("Demo Desk", (1180.0, 760.0), AppState::default, ui::view)
     };
 
-    // The handle lets background work (scan, save, migration) land state on the UI thread.
+    // The handle lets background work (scan, save) land state on the UI thread.
     let app = rune::App::new(spec);
     let handle = app.handle();
     let app = menus::items().into_iter().fold(app, rune::App::menu_item);
@@ -221,7 +221,7 @@ fn main() -> std::process::ExitCode {
         state.mono_lyrics = prefs.mono_lyrics();
         state.wrap_lyrics = prefs.wrap_lyrics();
         state.lyric_edit_policy = prefs.lyric_edit_policy();
-        // The legacy `text_size` pref seeds the lyrics size; both sizes snap onto their grid.
+        // Both text sizes snap onto their grid.
         state.text_scale = crate::theme::snap_text_scale(prefs.lyrics_text_size().unwrap_or(1.0));
         state.chord_scale = crate::theme::snap_text_scale(prefs.chord_text_size().unwrap_or(1.0));
         ui::console::restore_preferences(&mut state, &prefs);

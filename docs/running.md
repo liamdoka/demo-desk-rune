@@ -88,12 +88,11 @@ open "dist/Demo Desk.app"
 ```
 
 `--local` applies the sandbox and `audio-input` entitlements but skips notarization, so the app
-prompts for the microphone. On first launch the one-time
-SwiftData import runs automatically on the launch worker, before the library scan; there is no
-import prompt. It requires an installed `Apple Development:` identity; none or several candidates
-fail early with the hash and name of every installed identity. An explicit `IDENT` must match
-exactly one installed identity (full display name or certificate hash) and carry the mode's prefix;
-`IDENT="…"` pins one. A release build requires an installed `Developer ID Application:` identity.
+prompts for the microphone. It requires an installed `Apple Development:` identity; none or several
+candidates fail early with the hash and name of every installed identity. An explicit `IDENT` must
+match exactly one installed identity (full display name or certificate hash) and carry the mode's
+prefix; `IDENT="…"` pins one. A release build requires an installed `Developer ID Application:`
+identity.
 
 `cargo run` is the fast UI loop, but a bare binary has no bundle: no usage string, no microphone.
 
@@ -116,8 +115,7 @@ VERSION=1.0.0 BUILD=1 scripts/release-mac.sh
 ```
 
 The script signs inside-out with the hardened runtime + timestamp + entitlements, verifies,
-`ditto` zips, submits with `notarytool --wait`, staples and runs `spctl`. It does **not** touch the
-SwiftData store.
+`ditto` zips, submits with `notarytool --wait`, staples and runs `spctl`.
 
 Manual checks that remain (no CI substitute):
 

@@ -3,8 +3,8 @@
 use time::{Duration, OffsetDateTime};
 
 use super::chords::{
-    LyricEditPolicy, LyricSpan, byte_to_utf16_offset, mark_repeated, normalize_chords,
-    rebase_chords, rebase_chords_anchored, utf16_to_byte_offset, utf16_to_byte_offsets,
+    LyricEditPolicy, LyricSpan, mark_repeated, normalize_chords, rebase_chords,
+    rebase_chords_anchored,
 };
 use super::document::{Chord, ENTIRE_SONG, Line, SCHEMA, SectionKind, SectionMark, Song, Take};
 use super::fixtures::{empty_song, long_song, small_song};
@@ -36,7 +36,7 @@ fn fixed_now() -> OffsetDateTime {
 // --- section taxonomy -------------------------------------------------------
 
 #[test]
-fn section_kinds_match_the_swift_raw_values() {
+fn section_kinds_have_stable_display_names() {
     let names: Vec<&str> = SectionKind::ALL.iter().map(|k| k.display_name()).collect();
     assert_eq!(
         names,
@@ -58,14 +58,14 @@ fn section_kind_defaults_to_verse() {
 }
 
 #[test]
-fn section_kind_serializes_to_the_swift_raw_value() {
+fn section_kind_serializes_with_pre_chorus_hyphenated() {
     let Ok(json) = serde_json::to_string(&SectionKind::PreChorus) else {
         panic!("SectionKind must serialize");
     };
     assert_eq!(json, "\"Pre-Chorus\"");
 
     let Ok(kind) = serde_json::from_str::<SectionKind>("\"PreChorus\"") else {
-        panic!("the Swift enum case name must remain readable");
+        panic!("the PreChorus alias must remain readable");
     };
     assert_eq!(kind, SectionKind::PreChorus);
 }
@@ -430,7 +430,7 @@ fn export_has_section_headers_and_blank_lines_between_sections() {
 }
 
 #[test]
-fn export_of_small_song_is_byte_identical_to_the_v1_container_output() {
+fn export_of_small_song_matches_expected_text() {
     let song = small_song();
     assert_eq!(
         song.plain_text(false),
@@ -1118,42 +1118,6 @@ fn rebase_preserves_occurrences_and_scalar_anchors_across_edits() {
     }
 }
 
-// --- UTF-16 → UTF-8 (migration) ---------------------------------------------
-
-#[test]
-fn utf16_to_byte_offsets_handle_emoji_and_surrogate_pairs() {
-    // "Hi 👋" is 5 UTF-16 units and 7 UTF-8 bytes; the emoji is a surrogate pair.
-    let text = "Hi 👋";
-    assert_eq!(
-        utf16_to_byte_offsets(text, &[0, 1, 2, 3, 4, 5, 99]),
-        [0, 1, 2, 3, 3, 7, 7]
-    );
-    assert_eq!(utf16_to_byte_offset(text, 4), 3, "round down inside a pair");
-}
-
-#[test]
-fn utf16_to_byte_offsets_handle_combining_marks() {
-    let text = "e\u{301}x";
-    assert_eq!(utf16_to_byte_offsets(text, &[0, 1, 2, 3]), [0, 1, 3, 4]);
-}
-
-#[test]
-fn utf16_to_byte_offsets_clamp_past_the_end() {
-    assert_eq!(utf16_to_byte_offset("abc", 9), 3);
-    assert_eq!(utf16_to_byte_offset("", 4), 0);
-}
-
-#[test]
-fn byte_to_utf16_offset_inverts_on_char_boundaries() {
-    let text = "Hi 👋e\u{301}";
-    for at in byte_boundaries(text) {
-        assert_eq!(
-            utf16_to_byte_offset(text, byte_to_utf16_offset(text, at)),
-            at
-        );
-    }
-}
-
 // --- fixtures ---------------------------------------------------------------
 
 #[test]
@@ -1188,7 +1152,7 @@ fn long_song_has_two_thousand_lines() {
     assert_eq!(line_ids.len(), 2_000, "every line id is unique");
 }
 
-// --- flat section marks (schema v2) ------------------------------------------
+// --- flat section marks -----------------------------------------------------
 
 #[test]
 fn section_marks_define_ranges_over_flat_lines() {

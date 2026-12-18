@@ -1,14 +1,13 @@
 //! Document value model — `Song` → flat `Line`s carrying optional section marks → `Chord`, plus
 //! `Take`.
 //!
-//! Schema v2 replaced the v1 container tree (`Section { lines }`) with flat lines: every line has
-//! exactly one owner, and the line that starts a section carries a [`SectionMark`]. The text
-//! buffer can therefore be authoritative — joining or splitting paragraphs inside a section never
-//! shifts a later section's lines, because there are no per-section line counts to rebuild.
-//! Schema v3 adds [`Song::transpose`]; chord names remain stored in the written key.
+//! Lines are flat: every line has exactly one owner, and the line that starts a section carries a
+//! [`SectionMark`]. The text buffer is therefore authoritative — joining or splitting paragraphs
+//! inside a section never shifts a later section's lines, because there are no per-section line
+//! counts to rebuild. Chord names remain stored in the written key; [`Song::transpose`] is a
+//! display/input offset.
 //!
 //! Chord offsets are **UTF-8 byte** offsets into `Line::lyrics`, not UTF-16 code units.
-//! Conversions happen once, in the store migration (see [`super::chords`]).
 //!
 //! Pure values only: no filesystem, no clock, no Rune types. Every derived rule lives in a
 //! sibling module (`naming`, `trim`, `export`, `chords`) so each rule plus its test reads as one
@@ -450,8 +449,7 @@ impl Song {
 
     /// Rename a section and rewrite the snapshot on every take that starts there.
     ///
-    /// The title is trimmed; a blank title is refused, matching `M9Store.updateSection`.
-    /// Returns whether the section existed.
+    /// The title is trimmed; a blank title is refused. Returns whether the section existed.
     pub fn rename_section(&mut self, id: SectionId, title: &str) -> bool {
         let clean = title.trim();
         if clean.is_empty() {
@@ -481,8 +479,8 @@ impl Song {
 
     /// Delete a section: its marked line and every line the section owns. The last section is
     /// refused; takes anchored there lose their anchor but keep their snapshot, so the derived
-    /// name survives (`M9Store.deleteSection`). When the first section goes, the next marked
-    /// line becomes line 0 already carrying its own mark.
+    /// name survives. When the first section goes, the next marked line becomes line 0 already
+    /// carrying its own mark.
     pub fn delete_section(&mut self, id: SectionId) -> bool {
         let view = self.section(id);
         let Some(view) = view else {
@@ -547,6 +545,7 @@ impl Song {
     }
 
     /// Normalize every line's chords. Editors run this before persisting.
+    #[cfg(test)]
     pub fn normalize(&mut self) {
         for line in &mut self.lines {
             line.normalize_chords();
