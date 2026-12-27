@@ -1497,7 +1497,7 @@ mod tests {
         }
 
         // The mounted page reads back the map's titles and keycaps, not a stale label.
-        fn walk(node: &serde_json::Value, out: &mut Vec<String>) {
+        fn walk(node: &rune::rune_json::Value, out: &mut Vec<String>) {
             if let Some(name) = node["name"].as_str() {
                 out.push(name.to_owned());
             }
@@ -1505,7 +1505,10 @@ mod tests {
                 walk(child, out);
             }
         }
-        fn node<'a>(tree: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        fn node<'a>(
+            tree: &'a rune::rune_json::Value,
+            key: &str,
+        ) -> Option<&'a rune::rune_json::Value> {
             if tree["key"].as_str() == Some(key) {
                 return Some(tree);
             }

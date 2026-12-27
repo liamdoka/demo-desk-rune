@@ -78,7 +78,7 @@ pub(super) fn drag_chip(
                 hit_x,
                 point[1],
                 move |s: &mut AppState, offset, _| {
-                    resolve_drag(s, offset, x, geometry.wrap_width, picked_row.get());
+                    resolve_drag(s, offset, x, geometry, picked_row.get());
                 },
             );
         }
@@ -106,10 +106,10 @@ pub(super) fn resolve_drag(
     s: &mut AppState,
     offset: Option<usize>,
     x: f32,
-    wrap_width: Option<f32>,
+    geometry: lane::FieldGeometry,
     rail: Option<lane::VisualRow>,
 ) {
-    let target = drag_target(s, offset, x, wrap_width, rail);
+    let target = drag_target(s, offset, x, geometry, rail);
     if let Some(drag) = s.chords.drag.as_mut() {
         drag.target = target;
     }
@@ -119,7 +119,7 @@ fn drag_target(
     s: &AppState,
     offset: Option<usize>,
     x: f32,
-    wrap_width: Option<f32>,
+    geometry: lane::FieldGeometry,
     rail: Option<lane::VisualRow>,
 ) -> Option<(usize, u32)> {
     let drag = s.chords.drag.as_ref()?;
@@ -136,12 +136,14 @@ fn drag_target(
     let caret = offset
         .unwrap_or(slot.lyrics_start)
         .saturating_sub(slot.lyrics_start);
-    let row = rail.or_else(|| {
-        lane::visual_rows(line, lyrics, wrap_width, style)
-            .find(|row| row.contains(caret, lyrics.len()))
-    })?;
+    let row = rail
+        .or_else(|| lane::cached_row(s, geometry, line, caret, lyrics.len()))
+        .or_else(|| {
+            lane::visual_rows(line, lyrics, geometry.wrap_width, style)
+                .find(|row| row.contains(caret, lyrics.len()))
+        })?;
     lyrics.get(row.start..row.end)?;
-    let rel = if rail.is_some() || wrap_width.is_some() {
+    let rel = if rail.is_some() || geometry.wrap_width.is_some() {
         row.column(lyrics, x, style)
     } else {
         row.start + lane::column_at(row.text(lyrics), x, caret - row.start, style)

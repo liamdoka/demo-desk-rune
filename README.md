@@ -78,9 +78,9 @@ library.
 
 ## Working in the repo
 
-- **Keep the Rune pin consistent.** `rune`, `rune-kit`, and every `[patch.crates-io]` entry in
-  `Cargo.toml` must use the same URL and `rev`; `scripts/check-pins.sh Cargo.toml` enforces it. Don't
-  bump the pin unless it's a reviewed Rune update.
+- **Keep the Rune pin consistent.** `rune` and `rune-kit` in `Cargo.toml` must use the same URL
+  and `rev`; `scripts/check-pins.sh Cargo.toml` enforces it. Don't bump the pin unless it's a
+  reviewed Rune update.
 - **Keep lints clean.** `unsafe_code = "deny"` and Clippy's `unwrap_used`/`expect_used` warnings are
   promoted to errors in CI. Production code must not add `unwrap`/`expect`.
 - **Keep I/O in `src/store`.** All document filesystem work lives there; view code never reads or

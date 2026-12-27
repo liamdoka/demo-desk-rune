@@ -604,7 +604,17 @@ fn drag_to_occupied_column_is_rejected() {
         moved: true,
     });
     // Byte 1 is on the fully occupied first line, at x 4 (inside its first character).
-    chords::editor::resolve_drag(&mut s, Some(1), 4.0, None, None);
+    chords::editor::resolve_drag(
+        &mut s,
+        Some(1),
+        4.0,
+        lane::FieldGeometry {
+            window_x: 0.0,
+            field_width: 0.0,
+            wrap_width: None,
+        },
+        None,
+    );
     let drag = match s.chords.drag.as_ref() {
         Some(drag) => drag,
         None => panic!("the drag is armed"),
@@ -904,6 +914,32 @@ fn continuation_rails_follow_real_lyric_rows_without_changing_the_song() {
     );
     let song = rt.state.doc.song.clone();
     let hard_break = LONG_LYRIC.len() + 1;
+    let cached: Vec<_> = rt
+        .state
+        .chords
+        .row_geometry
+        .cached_rows()
+        .into_iter()
+        .filter(|(paragraph, _, _)| *paragraph == 0)
+        .map(|(_, start, end)| (start, end))
+        .collect();
+    let mut expected = Vec::new();
+    let mut cursor = Some(0usize);
+    while let Some(at) = cursor.filter(|&at| at < hard_break) {
+        let line = rt
+            .text_line("lyrics", at)
+            .unwrap_or_else(|| panic!("row at byte {at} is laid out"));
+        let end = line
+            .next
+            .filter(|&next| next < hard_break)
+            .unwrap_or(LONG_LYRIC.len());
+        expected.push((line.start, end));
+        cursor = line.next;
+    }
+    assert_eq!(
+        cached, expected,
+        "the lane uses Rune's shaped row byte ranges, not a re-measured partition"
+    );
     let mut row = rt.text_line("lyrics", 0).unwrap();
     let first = row;
     let mut continuations = 0;
@@ -933,6 +969,20 @@ fn continuation_rails_follow_real_lyric_rows_without_changing_the_song() {
         rt.frame(0.0);
     }
     assert_eq!(rt.text_line("lyrics", 0).unwrap().next, Some(hard_break));
+    let refreshed: Vec<_> = rt
+        .state
+        .chords
+        .row_geometry
+        .cached_rows()
+        .into_iter()
+        .filter(|(paragraph, _, _)| *paragraph == 0)
+        .map(|(_, start, end)| (start, end))
+        .collect();
+    assert_eq!(
+        refreshed,
+        vec![(0, LONG_LYRIC.len())],
+        "the cached rows follow the widened field"
+    );
     assert!(
         (rt.find("chord-pill-0-0").unwrap().1 - rt.find("chord-pill-0-1").unwrap().1).abs() < 1.0
     );

@@ -9,8 +9,8 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use rune::rune_json::Value;
 use rune::{El, Env, Key, KeyEvent, Live, MicPermission, Mods, Runtime};
-use serde_json::Value;
 use uuid::Uuid;
 
 use super::machine::app_error;

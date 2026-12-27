@@ -1,9 +1,12 @@
 //! Chord chips and section rules.
 //!
-//! Keyed text highlights supply painted chip positions. Placement and dragging measure the text
-//! prefix to find the nearest character.
+//! Rune's shaped visual rows position the lane and anchor interactions; placement and dragging
+//! measure the glyph prefix within a row to find the nearest character.
 
-use rune::text::{RichLayoutOptions, measure, measure_lines_with};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use rune::text::{Affinity, RichLayoutOptions, measure, measure_lines_with};
 use rune::{Color, Cx, El, TextHighlight, TextStyle, col, el, row, text};
 
 use crate::app::AppState;
@@ -95,7 +98,419 @@ pub(super) struct VisualRow {
 #[derive(Clone, Copy)]
 pub(super) struct FieldGeometry {
     pub window_x: f32,
+    pub field_width: f32,
     pub wrap_width: Option<f32>,
+}
+
+/// One visual row from Rune's shaped text layout, positioned relative to the field's top-left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CachedRow {
+    paragraph: usize,
+    start: usize,
+    end: usize,
+    y: f32,
+}
+
+/// The view-side inputs that determine Rune's visual row geometry for the lyric field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RowSignals {
+    text_generation: u64,
+    text_scale: u32,
+    mono: bool,
+    wrap: bool,
+}
+
+/// The layout the cached rows were queried for, including the field width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RowKey {
+    signals: RowSignals,
+    width: u32,
+}
+
+/// Rune-derived visual rows for the current field layout. The view uses these once the query
+/// lands, instead of relying on its own re-measured wrap partition for placement.
+#[derive(Default)]
+pub(crate) struct RowGeometry {
+    key: Option<RowKey>,
+    generation: u64,
+    rows: Vec<CachedRow>,
+}
+
+impl RowGeometry {
+    fn matches(&self, key: RowKey) -> bool {
+        self.key == Some(key) && !self.rows.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(super) fn cached_rows(&self) -> Vec<(usize, usize, usize)> {
+        self.rows
+            .iter()
+            .map(|row| (row.paragraph, row.start, row.end))
+            .collect()
+    }
+}
+
+fn row_signals(s: &AppState) -> RowSignals {
+    RowSignals {
+        text_generation: s.doc.text_generation,
+        text_scale: s.text_scale.max(0.0).to_bits(),
+        mono: s.mono_lyrics,
+        wrap: s.wrap_lyrics,
+    }
+}
+
+fn row_key(s: &AppState, width: f32) -> RowKey {
+    RowKey {
+        signals: row_signals(s),
+        width: width.max(0.0).to_bits(),
+    }
+}
+
+/// The Rune-derived visual row containing lyric-relative byte `rel`, when the cached layout
+/// still matches this field.
+pub(super) fn cached_row(
+    s: &AppState,
+    geometry: FieldGeometry,
+    paragraph: usize,
+    rel: usize,
+    line_len: usize,
+) -> Option<VisualRow> {
+    if !s
+        .chords
+        .row_geometry
+        .matches(row_key(s, geometry.field_width))
+    {
+        return None;
+    }
+    s.chords.row_geometry.rows.iter().find_map(|row| {
+        if row.paragraph != paragraph {
+            return None;
+        }
+        let visual = VisualRow {
+            paragraph,
+            start: row.start,
+            end: row.end,
+        };
+        visual.contains(rel, line_len).then_some(visual)
+    })
+}
+
+#[derive(Clone, Copy)]
+struct RowSlot {
+    paragraph: usize,
+    lyrics_start: usize,
+    lyrics_len: usize,
+}
+
+struct PendingPart {
+    rects: Vec<[f32; 4]>,
+    starts: Vec<Option<usize>>,
+    slot: RowSlot,
+    remaining: usize,
+}
+
+struct GeometryBuild {
+    generation: u64,
+    total: usize,
+    finished: usize,
+    origin_y: f32,
+    done: Vec<Vec<CachedRow>>,
+    pending: Vec<Option<PendingPart>>,
+}
+
+impl GeometryBuild {
+    fn complete_part(&mut self, index: usize) {
+        let Some(part) = self.pending[index].take() else {
+            return;
+        };
+        let len = part.slot.lyrics_len;
+        let mut starts: Vec<usize> = part
+            .starts
+            .iter()
+            .enumerate()
+            .map(|(row, start)| {
+                if row == 0 {
+                    0
+                } else {
+                    start.unwrap_or(0).min(len)
+                }
+            })
+            .collect();
+        for row in 1..starts.len() {
+            starts[row] = starts[row].max(starts[row - 1]);
+        }
+        let mut rows = Vec::with_capacity(part.rects.len());
+        for (row, rect) in part.rects.iter().enumerate() {
+            let end = starts.get(row + 1).copied().unwrap_or(len).min(len);
+            rows.push(CachedRow {
+                paragraph: part.slot.paragraph,
+                start: starts[row],
+                end: end.max(starts[row]),
+                y: rect[1] - self.origin_y,
+            });
+        }
+        self.done[index] = rows;
+        self.finished += 1;
+    }
+
+    fn take_rows_if_complete(&mut self) -> Option<Vec<CachedRow>> {
+        if self.finished != self.total {
+            return None;
+        }
+        Some(
+            std::mem::take(&mut self.done)
+                .into_iter()
+                .flatten()
+                .collect(),
+        )
+    }
+}
+
+fn commit_geometry(s: &mut AppState, generation: u64, build: &Rc<RefCell<GeometryBuild>>) -> bool {
+    if s.chords.row_geometry.generation != generation {
+        return false;
+    }
+    let rows = {
+        let mut inner = build.borrow_mut();
+        if inner.generation != generation {
+            return false;
+        }
+        let Some(rows) = inner.take_rows_if_complete() else {
+            return false;
+        };
+        rows
+    };
+    s.chords.row_geometry.rows = rows;
+    true
+}
+
+fn on_empty_row(
+    s: &mut AppState,
+    generation: u64,
+    build: Rc<RefCell<GeometryBuild>>,
+    index: usize,
+    slot: RowSlot,
+    rect: Option<[f32; 4]>,
+) {
+    if s.chords.row_geometry.generation != generation {
+        return;
+    }
+    let Some(rect) = rect else {
+        return;
+    };
+    {
+        let mut inner = build.borrow_mut();
+        if inner.generation != generation {
+            return;
+        }
+        inner.done[index] = vec![CachedRow {
+            paragraph: slot.paragraph,
+            start: 0,
+            end: 0,
+            y: rect[1] - inner.origin_y,
+        }];
+        inner.finished += 1;
+    }
+    commit_geometry(s, generation, &build);
+}
+
+fn on_row_start(
+    s: &mut AppState,
+    generation: u64,
+    build: Rc<RefCell<GeometryBuild>>,
+    index: usize,
+    row: usize,
+    offset: Option<usize>,
+    slot: RowSlot,
+) {
+    if s.chords.row_geometry.generation != generation {
+        return;
+    }
+    let Some(offset) = offset else {
+        return;
+    };
+    {
+        let mut inner = build.borrow_mut();
+        if inner.generation != generation {
+            return;
+        }
+        let Some(part) = inner.pending[index].as_mut() else {
+            return;
+        };
+        let relative = offset
+            .saturating_sub(slot.lyrics_start)
+            .min(slot.lyrics_len);
+        if row < part.starts.len() {
+            part.starts[row] = Some(relative);
+        }
+        part.remaining = part.remaining.saturating_sub(1);
+        if part.remaining == 0 {
+            inner.complete_part(index);
+        }
+    }
+    commit_geometry(s, generation, &build);
+}
+
+fn on_range_rects(
+    s: &mut AppState,
+    generation: u64,
+    build: Rc<RefCell<GeometryBuild>>,
+    index: usize,
+    slot: RowSlot,
+    rects: Vec<[f32; 4]>,
+    tx: &mut rune::Tx,
+) {
+    if s.chords.row_geometry.generation != generation {
+        return;
+    }
+    if rects.is_empty() {
+        let byte = slot.lyrics_start.min(s.doc.edit.text.len());
+        let fallback = Rc::clone(&build);
+        tx.text_caret_geometry(
+            "lyrics",
+            byte,
+            Affinity::Downstream,
+            move |s: &mut AppState, geometry, _tx| {
+                on_empty_row(
+                    s,
+                    generation,
+                    Rc::clone(&fallback),
+                    index,
+                    slot,
+                    geometry.map(|g| g.rect),
+                );
+            },
+        );
+        return;
+    }
+    if rects.len() == 1 {
+        {
+            let mut inner = build.borrow_mut();
+            if inner.generation != generation {
+                return;
+            }
+            inner.done[index] = vec![CachedRow {
+                paragraph: slot.paragraph,
+                start: 0,
+                end: slot.lyrics_len,
+                y: rects[0][1] - inner.origin_y,
+            }];
+            inner.finished += 1;
+        }
+        commit_geometry(s, generation, &build);
+        return;
+    }
+    let mut starts = vec![None; rects.len()];
+    starts[0] = Some(0);
+    let remaining = rects.len().saturating_sub(1);
+    {
+        let mut inner = build.borrow_mut();
+        if inner.generation != generation {
+            return;
+        }
+        inner.pending[index] = Some(PendingPart {
+            rects: rects.clone(),
+            starts,
+            slot,
+            remaining,
+        });
+    }
+    for (row, rect) in rects.iter().enumerate().skip(1) {
+        let x = rect[0];
+        let y = rect[1] + rect[3] * 0.5;
+        let offset_build = Rc::clone(&build);
+        tx.text_offset_at("lyrics", x, y, move |s: &mut AppState, offset, _tx| {
+            on_row_start(
+                s,
+                generation,
+                Rc::clone(&offset_build),
+                index,
+                row,
+                offset,
+                slot,
+            );
+        });
+    }
+}
+
+/// Ask Rune for the field's real shaped visual rows when the text, style or width changes.
+/// `signals` comes from the view that produced this layout, not the handler-time state.
+fn request_row_geometry(
+    s: &mut AppState,
+    tx: &mut rune::Tx,
+    rect: [f32; 4],
+    signals: RowSignals,
+    wanted: bool,
+) {
+    let width = rect[2];
+    if !wanted || !(width.is_finite() && width > 0.0) {
+        tx.live_only();
+        return;
+    }
+    let key = RowKey {
+        signals,
+        width: width.to_bits(),
+    };
+    if s.chords.row_geometry.key == Some(key) {
+        tx.live_only();
+        return;
+    }
+    let generation = s.chords.row_geometry.generation.wrapping_add(1);
+    s.chords.row_geometry.generation = generation;
+    s.chords.row_geometry.key = Some(key);
+    s.chords.row_geometry.rows.clear();
+    let slots = line_slots(s);
+    if slots.is_empty() {
+        return;
+    }
+    let build = Rc::new(RefCell::new(GeometryBuild {
+        generation,
+        total: slots.len(),
+        finished: 0,
+        origin_y: rect[1],
+        done: vec![Vec::new(); slots.len()],
+        pending: (0..slots.len()).map(|_| None).collect(),
+    }));
+    for (index, slot) in slots.into_iter().enumerate() {
+        let lyrics_len = slot.end.saturating_sub(slot.lyrics_start);
+        let row_slot = RowSlot {
+            paragraph: slot.paragraph,
+            lyrics_start: slot.lyrics_start,
+            lyrics_len,
+        };
+        if lyrics_len == 0 {
+            let empty_build = Rc::clone(&build);
+            tx.text_caret_geometry(
+                "lyrics",
+                slot.start,
+                Affinity::Downstream,
+                move |s: &mut AppState, geometry, _tx| {
+                    on_empty_row(
+                        s,
+                        generation,
+                        Rc::clone(&empty_build),
+                        index,
+                        row_slot,
+                        geometry.map(|g| g.rect),
+                    );
+                },
+            );
+        } else {
+            let range_build = Rc::clone(&build);
+            let range = slot.lyrics_start..slot.end;
+            tx.text_range_rects("lyrics", range, move |s: &mut AppState, rects, tx| {
+                on_range_rects(
+                    s,
+                    generation,
+                    Rc::clone(&range_build),
+                    index,
+                    row_slot,
+                    rects,
+                    tx,
+                );
+            });
+        }
+    }
 }
 
 impl VisualRow {
@@ -601,13 +1016,13 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
     let m = SheetMetrics::new(s.text_scale);
     let field_rect = cx.layout("lyrics");
     let field_x = field_rect.map(|rect| rect[0]).unwrap_or(0.0);
-    let field_y = field_rect.map(|rect| rect[1]).unwrap_or(0.0);
     let field_width = field_rect.map(|rect| rect[2]).unwrap_or(0.0);
     let field_window_x = cx
         .window_layout_with("lyrics", |rect| rect[0])
         .unwrap_or(field_x);
     let geometry = FieldGeometry {
         window_x: field_window_x,
+        field_width,
         wrap_width: (s.wrap_lyrics && field_width > 0.0).then_some(field_width),
     };
     let slots = line_slots(s);
@@ -714,15 +1129,57 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
         }
     }
 
+    let measured_rows: Vec<(LineSlot, VisualRow)> = slots
+        .iter()
+        .flat_map(|slot| {
+            visual_rows(
+                slot.paragraph,
+                line_text(text, slot),
+                geometry.wrap_width,
+                style,
+            )
+            .map(move |visual| (*slot, visual))
+        })
+        .collect();
+    // Rune's row-geometry cache is most valuable where rows actually wrap. Skip queueing one
+    // query per paragraph on huge unwrapped stress sheets; the measured fallback is exact there.
+    let has_wrap = measured_rows
+        .iter()
+        .any(|(slot, visual)| visual.end < line_text(text, slot).len());
+    let wanted = has_wrap || slots.len() <= 256;
+
+    // The field's own layout report covers width/style changes. A zero-height absolute probe
+    // whose width changes with the text generation catches same-height rewrites that change wrap
+    // breaks without moving the field's outer rect.
+    let field_width_for_probe = field_width;
+    let signals = row_signals(s);
+    let probe = el()
+        .key("chord-geometry-probe")
+        .absolute(0.0, 0.0)
+        .w(1.0 + (s.doc.text_generation % 64) as f32)
+        .h(0.0)
+        .inert()
+        .a11y_hidden()
+        .on_layout_tx(move |s: &mut AppState, rect, tx| {
+            request_row_geometry(
+                s,
+                tx,
+                [rect[0], rect[1], field_width_for_probe, 0.0],
+                signals,
+                wanted,
+            );
+        });
+    field = field.on_layout_tx(move |s: &mut AppState, rect, tx| {
+        request_row_geometry(s, tx, rect, signals, wanted);
+    });
+
     // Paint a strip above every visual row, including empty rows, as an absolute overlay in the
     // sheet content. The lane no longer reserves a line widget on top of the paragraph gap, so
     // the shipped 38/50 pt row pitch survives (#42). Each soft-wrapped continuation row gets the
     // ordinary 16 pt gap as a line widget after it, leaving the same room for its lane.
-    let mut overlay = col().key("chord-decor").w_full();
+    let mut overlay = col().key("chord-decor").w_full().child(probe);
     let strip_width = if field_width > 0.0 { field_width } else { 1.0 };
     let mut strips: Vec<(El, f32, VisualRow)> = Vec::new();
-    let mut row_top = 0.0_f32;
-    let mut previous_paragraph: Option<usize> = None;
     // Owning-section kinds by mark ordinal, resolved once for the whole lane.
     let section_kinds: Vec<crate::domain::SectionKind> = s
         .doc
@@ -731,44 +1188,51 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
         .map(|song| song.sections().iter().map(|view| view.kind).collect())
         .unwrap_or_default();
 
-    let rows = slots.iter().flat_map(|slot| {
-        visual_rows(
-            slot.paragraph,
-            line_text(text, slot),
-            geometry.wrap_width,
-            style,
-        )
-        .map(move |visual| (slot, visual))
-    });
-    let display = s
-        .doc
-        .song
-        .as_ref()
-        .map(ChordDisplay::for_song)
-        .unwrap_or_else(ChordDisplay::identity);
-    for (slot, visual) in rows {
-        let Some(song) = s.doc.song.as_ref() else {
-            continue;
-        };
-        let Some(line) = song.lines.get(slot.line) else {
-            continue;
-        };
+    let cached_rows = s.chords.row_geometry.matches(row_key(s, field_width));
+    let mut drawn_rows: Vec<(LineSlot, VisualRow, f32)> = Vec::new();
+    if cached_rows {
+        for row in &s.chords.row_geometry.rows {
+            let Some(slot) = slots.iter().find(|slot| slot.paragraph == row.paragraph) else {
+                continue;
+            };
+            drawn_rows.push((
+                *slot,
+                VisualRow {
+                    paragraph: row.paragraph,
+                    start: row.start,
+                    end: row.end,
+                },
+                row.y,
+            ));
+        }
+    } else {
+        let mut row_top = 0.0_f32;
+        let mut previous_paragraph: Option<usize> = None;
+        for (slot, visual) in &measured_rows {
+            let paragraph = slot.paragraph;
+            if previous_paragraph != Some(paragraph) {
+                if previous_paragraph.is_some() {
+                    row_top += gap_before_paragraph(s, paragraph, m);
+                }
+                previous_paragraph = Some(paragraph);
+            }
+            let row_y = row_top;
+            row_top += m.line_h;
+            if visual.end < line_text(text, slot).len() {
+                row_top += m.para_gap;
+            }
+            drawn_rows.push((*slot, *visual, row_y));
+        }
+    }
+    // Continuation gaps still need a byte anchor for `line_widget`. Use Rune's cached row starts
+    // once available; the measured rows are the first-frame/stale fallback.
+    for (slot, visual, _) in &drawn_rows {
         let paragraph = slot.paragraph;
         let lyrics = line_text(text, slot);
-        let row_text = visual.text(lyrics);
-        if previous_paragraph != Some(paragraph) {
-            if previous_paragraph.is_some() {
-                row_top += gap_before_paragraph(s, paragraph, m);
-            }
-            previous_paragraph = Some(paragraph);
-        }
-        let row_y = row_top;
-        row_top += m.line_h;
         if visual.end < lyrics.len() {
             // A soft-wrapped continuation: reserve the ordinary gap below this row so its lane
             // has the same clearance as a paragraph row, and keep presses in the gap inside the
             // field instead of dropping them.
-            row_top += m.para_gap;
             let at = slot.lyrics_start + visual.start;
             let caret_at = slot.lyrics_start + visual.end;
             field = field.line_widget(
@@ -781,6 +1245,27 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
                         tx.focus("lyrics", false);
                     }),
             );
+        }
+    }
+    let display = s
+        .doc
+        .song
+        .as_ref()
+        .map(ChordDisplay::for_song)
+        .unwrap_or_else(ChordDisplay::identity);
+    let mut paragraph_tops = vec![None; slots.len()];
+    for (slot, visual, row_y) in drawn_rows {
+        let Some(song) = s.doc.song.as_ref() else {
+            continue;
+        };
+        let Some(line) = song.lines.get(slot.line) else {
+            continue;
+        };
+        let paragraph = slot.paragraph;
+        let lyrics = line_text(text, &slot);
+        let row_text = visual.text(lyrics);
+        if visual.start == 0 && paragraph_tops.get(paragraph).is_some() {
+            paragraph_tops[paragraph] = Some(row_y);
         }
         let Some(kind) = section_kinds.get(slot.section).copied() else {
             continue;
@@ -799,16 +1284,16 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
             if composing || !visual.contains(at, lyrics.len()) {
                 continue;
             }
-            let key = format!("chord-{}-{index}", paragraph);
-            let anchor_x = match cx.layout(&key) {
-                Some(rect) => rect[0] - field_x,
-                // A chord past the last character has no glyph to key a highlight to; its pill
-                // sits at the measured end of the line, the x the drop and collision rules use.
-                // An empty line's only slot is byte 0, so its pill paints at lane x 0.
-                None if at == lyrics.len() => chip_x(row_text, row_text.len(), style),
-                // The first frame has no highlight layout yet; the next sees it.
-                None => continue,
+            // The row's real byte range comes from Rune's shaped layout; measure only the
+            // glyph prefix within that row so the pill stays on its own wrapped row. A chord at
+            // the append slot measures the row end (x 0 on an empty row).
+            let local = at.saturating_sub(visual.start).min(row_text.len());
+            let local = if row_text.is_char_boundary(local) {
+                local
+            } else {
+                row_text.floor_char_boundary(local)
             };
+            let anchor_x = chip_x(row_text, local, style);
             // Same-offset chords fan right from the anchor (#83): the first pill is byte-identical
             // to the single-chord geometry, each next pill clears its predecessor by the gap.
             // Every cluster member's highlight covers the same glyph, so their layout x agrees
@@ -949,10 +1434,10 @@ pub(super) fn decorate(s: &AppState, cx: &mut Cx<AppState>, mut field: El) -> El
     // Each section rule is a one-point line positioned from its section anchor.
     if !composing && field_width > 0.0 {
         for (anchor_index, anchor) in s.doc.anchors.iter().enumerate() {
-            let Some(top) = section_top(cx, anchor_index, anchor.line, m) else {
+            let Some(&Some(top)) = paragraph_tops.get(anchor.line) else {
                 continue;
             };
-            let y = top - field_y - m.rule_offset;
+            let y = top - m.rule_offset;
             let color = theme::section_color(anchor.kind, dark);
             let frame_key = format!(
                 "section-rule-frame-{anchor_index}-{:x}-{:x}",
@@ -1191,21 +1676,6 @@ fn pill(
                 .color(theme::kit(scheme, dark).c.text_base),
         );
     chip
-}
-
-/// The window-space top of a section's first line.
-///
-/// The keyed `section-{index}` highlight is the anchor: it covers the line's first character.
-/// A section that opens with an empty line holds only the zero-width [`ANCHOR`], which shapes to
-/// no glyph, so its highlight has no rect — a section added from Song Details would then draw no
-/// rule. The paragraph's lane strip always exists and sits one lane above the line, so it answers
-/// the same y.
-fn section_top(cx: &Cx<AppState>, index: usize, line: usize, m: SheetMetrics) -> Option<f32> {
-    if let Some(rect) = cx.layout(&format!("section-{index}")) {
-        return Some(rect[1]);
-    }
-    cx.layout(&format!("chord-strip-{line}"))
-        .map(|rect| rect[1] + m.lane_offset)
 }
 
 /// A drag ghost's absolute rect for the overlay layer.

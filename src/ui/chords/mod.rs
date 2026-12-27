@@ -128,6 +128,8 @@ pub struct ChordUi {
     pub hover_marker: Option<(usize, u32)>,
     /// The sheet text generation shared by all deltas in this log.
     text_generation: u64,
+    /// Rune-derived visual rows for the current lyric field layout.
+    pub(super) row_geometry: lane::RowGeometry,
     pub(crate) scratch: TextEdit,
 }
 
@@ -144,6 +146,7 @@ impl Default for ChordUi {
             hover_line: None,
             hover_marker: None,
             text_generation: 0,
+            row_geometry: lane::RowGeometry::default(),
             scratch: TextEdit::default(),
         }
     }
@@ -947,11 +950,11 @@ fn move_without_log(
 
 // --- editing ----------------------------------------------------------------
 
-/// Anchor the editor from the chord's byte: the line's window rect plus [`lane::chip_x`]. The
-/// chip's keyed highlight cannot anchor a chip that does not exist yet; the byte anchor also
-/// works before a chip exists. Editing a pill inside a same-offset cluster adds that pill's fan
-/// offset (#83), so the editor opens over the addressed chip rather than its first sibling; a new
-/// chip anchors at its free offset.
+/// Anchor the editor from the chord's byte with Rune's wrap-aware caret geometry. The chip's
+/// keyed highlight cannot anchor a chip that does not exist yet; the byte query also works
+/// before a chip exists and stays on the right wrapped row and scroll offset. Editing a pill
+/// inside a same-offset cluster adds that pill's fan offset (#83), so the editor opens over the
+/// addressed chip rather than its first sibling; a new chip anchors at its free offset.
 fn anchor_edit(s: &AppState, line: usize, index: Option<usize>, at: u32, tx: &mut Tx) {
     let Some(slot) = lane::slot_for(s, line) else {
         return;
@@ -983,34 +986,30 @@ fn anchor_edit(s: &AppState, line: usize, index: Option<usize>, at: u32, tx: &mu
             }),
         None => 0.0,
     };
-    let style = lane::lyric_style(s);
     let m = crate::theme::SheetMetrics::new(s.text_scale);
     let expected_index = index.unwrap_or(NEW_CHIP);
     let abs = slot.lyrics_start + rel;
     let y_in_lane = (m.lane_offset - m.chip_h) * 0.5;
-    tx.text_line("lyrics", abs, move |s: &mut AppState, line_rect, _| {
-        let Some(rect) = line_rect else {
-            return;
-        };
-        let Some(edit) = s.chords.editing.as_mut() else {
-            return;
-        };
-        if edit.line != line || edit.at != at || edit.index != expected_index {
-            return;
-        }
-        let start = rect.start.max(slot.lyrics_start);
-        let x = s
-            .doc
-            .edit
-            .text
-            .get(start..abs)
-            .map_or(0.0, |prefix| lane::chip_x(prefix, prefix.len(), style))
-            + fan;
-        edit.anchor = Some([
-            rect.rect[0] + x,
-            rect.rect[1] - m.lane_offset + y_in_lane - m.editor_lift,
-        ]);
-    });
+    tx.text_caret_geometry(
+        "lyrics",
+        abs,
+        rune::text::Affinity::Downstream,
+        move |s: &mut AppState, geometry, _| {
+            let Some(geometry) = geometry else {
+                return;
+            };
+            let Some(edit) = s.chords.editing.as_mut() else {
+                return;
+            };
+            if edit.line != line || edit.at != at || edit.index != expected_index {
+                return;
+            }
+            edit.anchor = Some([
+                geometry.rect[0] + fan,
+                geometry.rect[1] - m.lane_offset + y_in_lane - m.editor_lift,
+            ]);
+        },
+    );
 }
 
 /// Open the inline editor over the selected chip, optionally pre-filled with a typed character.

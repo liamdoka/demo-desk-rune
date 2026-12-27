@@ -17,8 +17,10 @@ native-file-dialog = ["rune/native-file-dialog"]
 
 [dependencies]
 unicode-segmentation = "1"
-rune = { git = "https://github.com/anomalyco/rune", rev = "bb17370ef225a824520c0a49044f45fda749a068", features = ["audio-decode", "tooling", "native-file-dialog"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "bb17370ef225a824520c0a49044f45fda749a068", default-features = false }
+rune = { git = "https://github.com/anomalyco/rune", rev = "86a741dd6a5555b234ee59ce659445e1140ee330", features = ["audio-decode", "tooling", "native-file-dialog"] }
+# Split Rune crates make optional kit families explicit: shortcut recorder (extra-widgets), menus,
+# and the shell's split view/sidebar/toolbar layout.'
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "86a741dd6a5555b234ee59ce659445e1140ee330", default-features = false, features = ["extra-widgets", "menu", "shell-layout"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
@@ -31,15 +33,6 @@ objc2-core-foundation = "0.3.2"
 objc2 = "0.6.4"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "NSRunningApplication"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSFileManager", "NSPathUtilities", "NSURL", "NSError", "NSString"] }
-
-# Cargo does not inherit [patch.crates-io] from a dependency. Every entry must use the
-# same URL and rev as `rune` above, or the build mixes two copies of the stack.
-[patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "bb17370ef225a824520c0a49044f45fda749a068" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "bb17370ef225a824520c0a49044f45fda749a068" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "bb17370ef225a824520c0a49044f45fda749a068" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "bb17370ef225a824520c0a49044f45fda749a068" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "bb17370ef225a824520c0a49044f45fda749a068" }
 
 [build-dependencies]
 cc = "1"
