@@ -18,7 +18,6 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -510,14 +509,56 @@ impl Prefs {
     }
 
     pub fn lyric_edit_policy(&self) -> crate::domain::LyricEditPolicy {
-        self.inner.get(KEY_LYRIC_EDIT_POLICY).unwrap_or_default()
+        let Some(stored) = self
+            .inner
+            .get::<BTreeMap<String, bool>>(KEY_LYRIC_EDIT_POLICY)
+        else {
+            return crate::domain::LyricEditPolicy::default();
+        };
+        let mut policy = crate::domain::LyricEditPolicy::default();
+        // Keep the JSON object shape the previous serde-backed store wrote; missing or
+        // malformed fields keep their defaults.
+        if let Some(&value) = stored.get("keep_replaced") {
+            policy.keep_replaced = value;
+        }
+        if let Some(&value) = stored.get("keep_whole_line_offsets") {
+            policy.keep_whole_line_offsets = value;
+        }
+        if let Some(&value) = stored.get("keep_deleted") {
+            policy.keep_deleted = value;
+        }
+        if let Some(&value) = stored.get("stick_at_insertion") {
+            policy.stick_at_insertion = value;
+        }
+        if let Some(&value) = stored.get("carry_joined") {
+            policy.carry_joined = value;
+        }
+        if let Some(&value) = stored.get("paste_chords") {
+            policy.paste_chords = value;
+        }
+        if let Some(&value) = stored.get("space_chords") {
+            policy.space_chords = value;
+        }
+        policy
     }
 
     pub fn set_lyric_edit_policy(
         &mut self,
         policy: crate::domain::LyricEditPolicy,
     ) -> Result<(), StoreError> {
-        self.set(KEY_LYRIC_EDIT_POLICY, &policy)
+        let stored = BTreeMap::from([
+            ("keep_replaced".to_owned(), policy.keep_replaced),
+            (
+                "keep_whole_line_offsets".to_owned(),
+                policy.keep_whole_line_offsets,
+            ),
+            ("keep_deleted".to_owned(), policy.keep_deleted),
+            ("stick_at_insertion".to_owned(), policy.stick_at_insertion),
+            ("carry_joined".to_owned(), policy.carry_joined),
+            ("paste_chords".to_owned(), policy.paste_chords),
+            ("space_chords".to_owned(), policy.space_chords),
+        ]);
+        self.set(KEY_LYRIC_EDIT_POLICY, &stored)
     }
 
     /// Whether the metronome click is on by default for a new take.
@@ -591,7 +632,11 @@ impl Prefs {
         }
     }
 
-    fn set<T: Serialize + ?Sized>(&mut self, key: &str, value: &T) -> Result<(), StoreError> {
+    fn set<T: rune::prefs::ToPrefsValue + ?Sized>(
+        &mut self,
+        key: &str,
+        value: &T,
+    ) -> Result<(), StoreError> {
         self.inner.set(key, value).map_err(settings_error)
     }
 }

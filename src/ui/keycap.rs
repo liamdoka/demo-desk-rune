@@ -148,7 +148,7 @@ mod tests {
             .rect
     }
 
-    fn a11y_walk<'a>(node: &'a serde_json::Value, out: &mut Vec<&'a serde_json::Value>) {
+    fn a11y_walk<'a>(node: &'a rune::rune_json::Value, out: &mut Vec<&'a rune::rune_json::Value>) {
         out.push(node);
         for child in node["children"].as_array().into_iter().flatten() {
             a11y_walk(child, out);

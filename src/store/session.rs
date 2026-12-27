@@ -1,11 +1,11 @@
 //! One app process may sweep and write a songs directory at a time.
 //!
-//! Rune's `single_instance` is deliberately not used here: at the pinned revision a process
-//! started from a macOS app bundle reports itself as the only instance, so `open -n` can still
-//! start a second writer. Its socket path also lets a later launch take over a peer that has
-//! stopped answering. The lock below is keyed by the songs directory itself instead, so every
-//! launch that would write the same library contends for it, bundled or not, and a hung owner
-//! keeps ownership until its process actually exits.
+//! Rune's `single_instance` is deliberately not used here: it is keyed by the app id rather
+//! than the songs directory, so separate `RUNE_DIRS_ROOT` libraries would contend, and its
+//! socket path lets a later launch take over a peer that has stopped answering. The lock below
+//! is keyed by the songs directory itself instead, so every launch that would write the same
+//! library contends for it, bundled or not, and a hung owner keeps ownership until its process
+//! actually exits.
 
 use std::fs::{self, File, TryLockError};
 use std::io::{Read, Write};

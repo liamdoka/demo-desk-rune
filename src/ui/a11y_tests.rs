@@ -6,8 +6,8 @@
 
 #[cfg(test)]
 mod tests {
+    use rune::rune_json::Value;
     use rune::{Env, FakeMicrophone, Key, KeyEvent, Mods, Runtime};
-    use serde_json::Value;
 
     use crate::app::AppState;
     use crate::audio::capture::RecorderBackend;
@@ -175,7 +175,7 @@ mod tests {
         // The assistive-technology path: an AccessKit press on the button carries no press
         // point either, and opens the same trigger-anchored menu.
         assert!(
-            rt.accessibility_action(&overflow, rune::accesskit::Action::Click, None),
+            rt.accessibility_action(&overflow, rune::rune_a11y::Action::Click, None),
             "the overflow button accepts an assistive-technology press"
         );
         rt.frame(0.0);
@@ -230,7 +230,7 @@ mod tests {
 
         // And an assistive-technology press on More, which likewise has no press point.
         assert!(
-            rt.accessibility_action("toolbar-more", rune::accesskit::Action::Click, None),
+            rt.accessibility_action("toolbar-more", rune::rune_a11y::Action::Click, None),
             "the toolbar More button accepts an assistive-technology press"
         );
         rt.frame(0.0);
@@ -299,7 +299,10 @@ mod tests {
         let meter = node(&tree, "level-meter").unwrap_or_else(|| panic!("the meter"));
         assert_eq!(meter["role"], "meter");
         assert_eq!(name(meter), "Input level");
-        let range = meter["range"].as_array().cloned().unwrap_or_default();
+        let range = meter["range"]
+            .as_array()
+            .map(|items| items.to_vec())
+            .unwrap_or_default();
         assert_eq!(range.len(), 4, "a meter carries a live numeric value");
         assert_eq!(range[1].as_f64(), Some(0.0));
         assert_eq!(range[2].as_f64(), Some(1.0));
@@ -348,7 +351,10 @@ mod tests {
             let slider = node(&review_tree, key).unwrap_or_else(|| panic!("{key} is adjustable"));
             assert_eq!(slider["role"], "slider");
             assert_eq!(name(slider), label);
-            let range = slider["range"].as_array().cloned().unwrap_or_default();
+            let range = slider["range"]
+                .as_array()
+                .map(|items| items.to_vec())
+                .unwrap_or_default();
             assert_eq!(range[3].as_f64(), Some(0.5), "{key} steps in 0.5 s");
         }
     }
@@ -575,7 +581,7 @@ mod tests {
     /// on the Tab path, and adjustable by assistive actions without touching each other.
     #[test]
     fn settings_size_sliders_announce_percent_values_and_step_independently() {
-        use rune::accesskit::{Action, ActionData};
+        use rune::rune_a11y::{Action, ActionData};
 
         let mut rt = Runtime::new(
             AppState::default(),
@@ -601,7 +607,10 @@ mod tests {
             assert_eq!(slider["role"], "slider", "{key} is a slider");
             assert_eq!(name(slider), label, "{key} is labelled");
             assert_eq!(slider["value"], "100%", "{key} announces its percent value");
-            let range = slider["range"].as_array().cloned().unwrap_or_default();
+            let range = slider["range"]
+                .as_array()
+                .map(|items| items.to_vec())
+                .unwrap_or_default();
             assert_eq!(
                 range.len(),
                 4,

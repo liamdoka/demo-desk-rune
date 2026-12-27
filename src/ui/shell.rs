@@ -316,8 +316,8 @@ fn pane(key: &'static str, body: El) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rune::rune_json::Value;
     use rune::{Env, Key, KeyEvent, Mods, Runtime};
-    use serde_json::Value;
 
     use crate::app::Selection;
     use crate::audio::playback::PlaybackState;
@@ -763,7 +763,10 @@ mod tests {
         let track = a11y_node(&tree, "strip-progress").expect("the track is a slider");
         assert_eq!(track["role"], "slider");
         assert_eq!(track["name"], "Playback position");
-        let range = track["range"].as_array().cloned().unwrap_or_default();
+        let range = track["range"]
+            .as_array()
+            .map(|items| items.to_vec())
+            .unwrap_or_default();
         assert_eq!(range.len(), 4, "a slider carries value, bounds and step");
         assert_eq!(range[0].as_f64(), Some(0.0));
         assert_eq!(range[1].as_f64(), Some(0.0));

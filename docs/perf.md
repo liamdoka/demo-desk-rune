@@ -50,6 +50,12 @@ A 2026-12-18 re-run after the #42 chord-lane overlay measured **0.48 ms** mean /
 shipped six-line sheet and **96.21 ms** mean / 94.52 ms p95 on the 2 000-line stress sheet: the
 overlay did not regress the documented long-sheet baseline.
 
+A 2026-12-27 re-run on the Rune pin that adds wrap-aware `text_caret_geometry` and
+`text_range_rects` (#9625) measured **0.49 ms** mean / 0.58 ms p95 on the shipped six-line sheet and
+**29.29 ms** mean / 32.66 ms p95 on the 2 000-line stress sheet. The shipped sheet is unchanged; the
+long-sheet fixture improved after the text/layout changes in the new Rune revision, and the cached
+row geometry does not regress it.
+
 ## Commit budget
 
 `RUNE_COMMIT_BUDGET_MS=8 scripts/screens.sh out` (or a manual loop over `--list-scenes`) produced
